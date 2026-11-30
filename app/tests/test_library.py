@@ -122,8 +122,15 @@ def test_source_inference() -> None:
     eq("wanmei", config.infer_source("wanmei arena", ""), "完美")
     eq("valve / matchmaking", config.infer_source("Valve Matchmaking", ""), "官匹")
     eq("starladder", config.infer_source("StarLadder StarSeries Fall 2026", ""), "StarLadder")
-    eq("filename fallback", config.infer_source("", "g123-5e-match.dem"), "5E")
+    eq("filename fallback", config.infer_source("", "g161-20261120205240053507484_de_inferno.dem"),
+       "5E")
     eq("faceit filename", config.infer_source("", "faceit_match_1.dem"), "FACEIT")
+    # 队名以 g+数字开头时不能当成 5E 的 g<matchid>-：PGL / HLTV 的 g2-vs-… 曾经被
+    # 整批判成 5E。5E 的真实命名连字符后面一定跟时间戳。
+    eq("team G2 is not 5E", config.infer_source("", "g2-vs-1win-m1-dust2.dem"), "本地")
+    eq("team G2 underscore", config.infer_source("", "g2_vs_spirit.dem"), "本地")
+    eq("team G2 with default server", config.infer_source("Counter-Strike 2",
+                                                          "g2-vs-liquid-mirage.dem"), "本地")
     eq("unknown -> local", config.infer_source("some random server", "x.dem"), "本地")
     eq("empty", config.infer_source("", ""), "本地")
 
