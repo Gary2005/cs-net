@@ -1,0 +1,110 @@
+# kill_position：(x, y, map, team) → 「站在这的人有多大概率能拿到击杀」的 256² 热力图。
+#
+#     python -m experiment.kill_position.run all -c experiment/kill_position/config.yaml
+#
+# 全部 8 张图里去掉 de_nuke / de_overpass，交付 6 张。
+# 训练用 train split，泛化看 valid + test（原始数据按整份 demo 切分，互不重叠）。
+#
+# 数据实测（文件名统计 + 抽样扫描，不是估的）：
+#
+#     315,422 个 npz / 9.52 GB   27.0M 采样帧   14,994 份 demo
+#     其中本配置的 6 张图（245,541 个 npz / 7.4 GB / 21.0M 帧）：
+#
+#         split     npz       采样帧      demo      ≈玩家行
+#         train  220,278   18,833,012   10,474     141M     ← 训练
+#         valid   13,088    1,114,023      625     8.4M     ┐ 只算指标
+#         test    12,175    1,036,688      579     7.8M     ┘ 不参与训练
+#
+#     （≈玩家行 = 帧数 × 10 人 × 存活率 0.75；扫描完会打印精确值）
+#
+# 耗时（RTX 3090 + 32 核 + F: 盘）：scan ≈ 8 min、train ≈ 8~15 min、export ≈ 1 min。
+# 峰值内存 ≈ 13 GB。
+# ⚠ scan 是一步到底的：中途 Ctrl-C 什么都不留（缓存只在扫完后写盘），那 8 分钟别中断；
+#   train / export 可以随便重跑（只读缓存）。
+
+data:
+  #: 数据根目录，下面要有 train/ valid/ test/ 三个子目录。
+  root: F:/BaiduNetdiskDownload/spatial_prediction
+
+  #: 训练用的 split。
+  splits: [train]
+  #: 泛化评估用的 split：**不参与训练、不进 mask、不影响交付的任何数组**，只算指标。
+  #: 留空 `[]` 就退回"从 train 里切 holdout"（`train.holdout_by`）。
+  eval_splits: [valid, test]
+
+  #: 产物目录（每张图一个子目录：mask/prob_ct/prob_t/grid.npz/meta.json/6 张 png）。
+  out: experiment/kill_position/out
+  #: scan 缓存：每张图两个文件（`.npz` = train 侧，`.eval.npz` = valid+test 侧）。
+  #: 141M + 16M 行 ≈ 1.8 GB。`.build/` 已经在 .gitignore 里。
+  cache: .build/kill_position/cache
+
+  #: 栅格分辨率：`[0,1]²` 切成 grid × grid。改它要清缓存（counts 是按 grid 存的）。
+  grid: 256
+
+  #: 标签 = 「这个位置的人会不会…」。可选：can_kill / next_kill / next_death / alive_end
+  #:   can_kill    这一帧之后他还会不会拿到击杀  ← 本实验的「可获得击杀」
+  #:   next_kill   下一个击杀者是不是他（更"即时"）
+  #:   next_death  下一个死的是不是他（"危险位置"）
+  label: can_kill
+
+  #: 交付哪几张图。null = 全部 8 张减去 exclude。
+  maps: null
+  #: 排除的图：它们的 map embedding 拿不到梯度（停在初始化），输出没有意义。
+  exclude: [de_nuke, de_overpass]
+
+  #: 每张图最多留多少行训练（0 = 全留，141M）。**不是"扫完再裁"**：每行按统一概率抽，
+  #: 内存只留约 `p × 全量`。嫌训练慢可以填 30000000（每图 5M 行，训练快 5 倍；热力图
+  #: 这种低维结构基本看不出差别；mask / 经验均值永远是全量）。
+  #: ⚠ 只作用于 train 侧，eval 侧永远全量（不然泛化数没意义）。
+  max_rows_per_map: 0
+
+  #: 并行解压几个 npz。zlib 会放 GIL，线程就够（不用多进程，省掉 Windows spawn）。
+  #: 全量实测 ≈565 文件/s；de_cache 单图上 8→16 线程是 874→1,090 文件/s，再往上不动。
+  threads: 16
+
+model:
+  #: 90,913 参数。Fourier(34) + map_emb(32) + team_emb(16) → 192×3 → 1 logit。
+  #: 复用 `training/aim/model.py::FourierFeatures`（和 spatial_prediction 同一个类）。
+  n_freq: 8
+  #: 频率范围（= 整个 [0,1] 区间的周期数）。f_max=128 → 最细分辨 10000/128 ≈ 78 HU ≈ 2 m。
+  f_min: 1.0
+  f_max: 128.0
+  #: 地图 embedding 宽度：6 张图共用一个主干，靠它区分"这是哪张图"。
+  d_map: 32
+  #: 队伍 embedding 宽度：同一个物理位置，CT 站和 T 站是两件事，交付也是两张图。
+  d_team: 16
+  hidden: 192
+  layers: 3
+  dropout: 0.1
+
+train:
+  #: 141M 行 × 12 epoch = 20.6 万步。余弦退火到底刚好收敛，再多是重复喂同一批位置。
+  epochs: 12
+  batch_size: 8192
+  lr: 3.0e-3
+  weight_decay: 1.0e-4
+  betas: [0.9, 0.95]
+  warmup_frac: 0.02
+  min_lr_frac: 0.1
+  grad_clip: 1.0
+
+  #: 下面两项**只在 `data.eval_splits` 为空时**才生效（没有外部 eval 才自己切）。
+  #: 默认按 demo 整份切；不要用 row —— 同回合相邻帧几乎重合，按行切 AUC 会虚高。
+  holdout_frac: 0.02
+  holdout_by: demo
+  seed: 0
+  device: auto
+
+#: 日志。默认 offline：不需要 wandb 账号，曲线写到本地 `.build/kill_position/wandb/`，
+#: 想传到云端就 `wandb sync <那个目录>`，或者先 `wandb login` 再把 mode 改成 online。
+#: `enabled: false` 就只看命令行 + 进度条。
+wandb:
+  enabled: true
+  mode: online            # offline / online
+  project: cs-net-kill-position
+  #: 留空 = 用 out 目录名 + 时间戳（`out-1203-2215`）。同一天跑多次靠它区分。
+  run_name: null
+  tags: [kill_position, spatial_prediction]
+  #: 本地 run 目录。wandb 会在它下面再建一个 `wandb/`（`offline-run-*` 之类），
+  #: 所以最终落在 `.build/kill_position/wandb/wandb/`。`.build/` 在 .gitignore 里。
+  dir: .build/kill_position
