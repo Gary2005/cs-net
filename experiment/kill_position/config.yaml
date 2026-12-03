@@ -33,6 +33,8 @@ data:
   eval_splits: [valid, test]
 
   #: 产物目录（每张图一个子目录：mask/prob_ct/prob_t/grid.npz/meta.json/6 张 png）。
+  #: ⚠ 一个标签一个子目录：换 `label` 时同时 `--set data.out=.../out/<label>`，
+  #: 否则新标签会盖掉旧标签的模型和热力图。`run compare` 把这里当根，按子目录名认标签。
   out: experiment/kill_position/out
   #: scan 缓存：每张图两个文件（`.npz` = train 侧，`.eval.npz` = valid+test 侧）。
   #: 141M + 16M 行 ≈ 1.8 GB。`.build/` 已经在 .gitignore 里。

@@ -20,12 +20,20 @@
 
 ## 一、交付物
 
-**当前状态：先交付 `de_inferno`（本地唯一有 demo 的图），其余 5 张等全量数据。**
-`out/manifest.json` 里 `maps` 是已经出了的、`maps_without_data` 是还缺数据的 ——
-现在分别是 `["de_inferno"]` 和另外 5 张。全量数据（`/data/spatial_prediction`）跑一遍
-`all` 之后，`maps` 会变成 6 张，`maps_without_data` 会变空；代码和输出格式都不变。
+6 张图已经全量跑完。**一个标签一个顶层目录**（`out/can_kill/`、`out/next_kill/` …），
+因为缓存、产物、wandb run 都是按标签建的，写在一起会互相覆盖：
 
-每张图一个目录 `out/<map>/`：
+    out/<label>/<map>/...        交付物（下面这张表）
+    out/<label>/manifest.json    全图汇总 + 统一色标 + 每图指标
+    out/<label>/metrics.json     训练指标（holdout 在 valid+test 上）
+    out/<label>/model.pt         87,809 参数的 MLP
+    out/<label>/config.used.json 实际生效的配置
+    out/compare/<map>.png        跨标签对比（`run compare` 生成，见 §三）
+
+`data.out` 指到 `<label>/` 这一层；`run compare` 把 `out/` 当根，按 `data.LABELS` 的顺序
+找子目录。（现在跑 `--set data.out=experiment/kill_position/out/next_kill` 就是这个约定。）
+
+每张图一个目录 `out/<label>/<map>/`：
 
 | 文件 | 内容 |
 |---|---|
@@ -38,9 +46,6 @@
 | `summary.png` | 2×3：雷达 / 能走的格子 / 实测 CT \| 模型 CT / 模型 T / 实测 T |
 | `grid.npz` | `xc` `yc` `mask` `prob_ct` `prob_t` `counts_ct` `counts_t` `empirical_ct` `empirical_t` |
 | `meta.json` | 坐标链、数组方向、数据来源、指标（含 `team_effect`）—— 给别的程序读 |
-
-顶层另有 `out/manifest.json`（全图汇总 + 统一色标）、`out/metrics.json`（训练指标）、
-`out/model.pt`（87,809 参数的 MLP）、`out/config.used.json`（**实际生效**的配置）。
 
 ### 数组方向（最容易踩的一点）
 
@@ -88,6 +93,39 @@
     next_death   下一个死的是不是他（画出来就是"危险位置"热力图）
     alive_end    他能不能活到回合结束
 
+### 换标签跑 + 跨标签对比
+
+缓存、产物、wandb run 都是**按标签**建的，所以换标签要各跑一遍（一次 `all` ≈ 30 min：
+scan 8 + eval scan 2 + train 20 + export 1），而且**别让两个标签写进同一个目录**：
+
+```bash
+# can_kill 已经跑过，产物在 out/can_kill/
+python -m experiment.kill_position.run all -c experiment/kill_position/config.yaml \
+    --set data.label=next_kill  --set data.out=experiment/kill_position/out/next_kill \
+    --set wandb.run_name=next_kill
+python -m experiment.kill_position.run all -c experiment/kill_position/config.yaml \
+    --set data.label=next_death --set data.out=experiment/kill_position/out/next_death \
+    --set wandb.run_name=next_death
+
+# 放一起看（只读 out/<label>/ 里的产物，不训练、不开 wandb）
+python -m experiment.kill_position.run compare -c experiment/kill_position/config.yaml
+```
+
+`compare` 写 `out/compare/<map>.png`：**一行一个标签**（按 `data.LABELS` 顺序），
+三列 = 模型 CT \| 模型 T \| **CT − T**（发散色标、0 居中：红 = CT 高，白 = 一样）。
+第三列就是"两个队伍分得开吗"最直接的图，`±p99|Δ|` 印在标题上。
+
+同时打印每张图 × 每个标签的 `mean|Δ|` / `max|Δ|` / `模型差 r` / `图内 r`，以及
+**两个标签的 CT 图之间**的 Pearson —— 这个数接近 1 就说明"换个标签没换来新东西"。
+
+⚠ 两件事别比错：
+
+* **每一行有自己的色标**（不同标签的概率范围差一个量级），跨行只能比结构和差值，
+  不能比颜色浓淡；
+* **logloss / acc 不能跨标签比**（`can_kill` 正例率 0.41、`next_kill` / `next_death`
+  只有 0.09 量级，基线本来就不同）。要比就比 AUC、`diff_vs_empirical.pearson`
+  和格子级 `cells_vs_empirical.pearson`。
+
 ## 队伍这一维：为什么两张图可能几乎一样
 
 `ctx_player_team` 是 **0 = CT / 1 = T / -1 = 未知**，`-1` 的行在 scan 时丢掉（实测这批
@@ -97,17 +135,25 @@
 * 交付 `prob_ct.npy` / `prob_t.npy` 两张图；
 * `mask.npy` **只有一张**（两队合并）—— 一个格子有人站过就算走过，和队伍无关。
 
-⚠ **但在单张图的训练数据上，这两张图会几乎重合**，原因是**可辨识性**而不是 bug：
-一个格子里通常只有一支队伍站过（CT 的架点 / T 的推进路线基本不重叠），"同一个人站在
-同一格、只换队伍"这件事在数据里**几乎不存在**，模型没有任何信息去区分它。de_inferno
-这一份（7,350 行 / 2,252 格）实测：
+**样本小的时候这两张图会几乎重合**，原因是**可辨识性**而不是 bug：一格通常只有一支
+队伍站过（CT 的架点 / T 的推进路线基本不重叠），"同一个人站在同一格、只换队伍"这件事
+在数据里没发生过，模型没有信息去区分它。本地冒烟那份（de_inferno，7,350 行 / 2,252 格）
+实测 `两队都站过的格子 552 个（各 ≥10 行的只有 1 个）、最大差 0.0027、r = 0.99999`
+—— 这就是"没有信息"的样子。
 
-    两队都站过的格子 552 个，其中两边都 ≥10 行的只有 1 个
-    两张图最大差 0.0027，r = 0.99999   ← 这就是"没有信息"的样子
+**全量数据上这条已经不是问题**（6 张图 / 1.4 亿行）：94%~99.8% 的可走格子两队都站过
+（4,283~6,167 格，其中各 ≥10 行的 4,233~5,807 格），两张图 `max|差|` 0.35~0.47、
+`mean|差|` 0.08~0.12，**模型差与训练数据经验差的相关系数 0.67~0.88** —— 队伍这一维
+真的学到了东西，不只是给整张图加了个常数。
 
-全量数据（每格几百上千行）里两队都走过的格子多得多，这条差才会长出来。
-`meta.json` 的 `metrics.team_effect` 就是给这件事用的：`cells_with_both_teams`、
-`max_abs_diff`、`pearson` 三个数一眼能看出这张图的队伍维有没有意义。
+读 `meta.json` 的 `metrics.team_effect`：
+
+* `cells_with_both_teams[_10rows]`：能辨识的格子有多少；
+* `diff_vs_empirical.pearson`：模型的**两队差** vs 数据的**两队差** —— "差得对不对"看这个；
+* `max_abs_diff` / `pearson`：只说明"差多少"。后者是同一格上两张图的相关系数
+  （`1` = 队伍完全不影响输出，`0` = 换队伍的差和换位置一样大），它由三个 std 决定
+  （`r = (σct²+σt²−σd²)/(2σctσt)`），**别当成"两张图像不像"**；实测 −0.09~0.30 是正常的，
+  因为 σd ≈ 0.12 已经和 σ ≈ 0.07~0.13 同量级。
 
 **所以图上把外推的部分涂灰**：`prob_ct.png` 里只有 CT 站过的格子是彩色的，其余能走的
 格子是中灰（= CT 从没有数据，值是模型外推的）。两张图靠这个才是"看着不一样"的，
@@ -177,10 +223,11 @@ wandb 默认 `mode: offline`：**不需要账号**，曲线写到 `.build/kill_p
     holdout/logloss   │
     lr, seconds       ┘
     map/<图>/summary  6 张图的 summary.png（训练完传上去）
-    team_effect/<图>/*  CT/T 两张图的最大差、两队各 ≥10 行的格子数
+    team_effect/<图>/*  两张图的最大差、两队各 ≥10 行的格子数、模型差 vs 数据差的 r
 
-`team_effect/*/cells_both_10rows` 是判断"CT/T 到底分不分得开"的硬指标，值得在面板里
-盯着它看 —— 单个 demo 时它是 1，全量数据上应该涨到几百上千。
+`team_effect/*/diff_r` 是判断"CT/T 差别是不是真的"的硬指标（模型差与经验差的相关系数，
+全量数据上实测 0.67~0.88）；`cells_both_10rows` 是它的分母规模 —— 这两个一起看，
+比看图像素靠谱。
 
 ### 训练用 train，泛化看 valid+test
 

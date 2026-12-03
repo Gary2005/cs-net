@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib
@@ -32,6 +33,8 @@ from experiment.kill_position.data import GRID, MapFrame, radar_rgba   # noqa: E
 
 #: `prob` 用的色表。turbo 是 esports 热力图那种蓝→红，比 viridis 更容易看出"热点"。
 CMAP_PROB = "turbo"
+#: 差值（CT − T）用的发散色表：红 = CT 高，蓝 = T 高，白 = 一样。
+CMAP_DIFF = "RdBu_r"
 #: `mask`（"能走"）的单色：琥珀色，压在雷达的灰蓝色上调子上一眼能分开。
 MASK_RGBA = np.array([255, 202, 61], dtype=np.float32)
 #: 叠加层的不透明度。太高就看不清雷达的墙，太低就看不清热力图。
@@ -60,9 +63,9 @@ def _prob_rgba(values: np.ndarray, vmin: float, vmax: float,
     `support`（可选，同形状的 bool）是"**这一队真的在这站过**"的格子：那里用色表上色，
     其余能走的格子涂成中性灰（外推）。不传就全都上色。
 
-    为什么需要它：一个格子里通常只有一支队伍站过，所以"同一个人、同一格、只换队伍"在
-    数据里几乎不存在（见 `export.team_effect`）。把外推的部分标出来，两张队伍图才不会
-    看起来是"复制粘贴"。
+    为什么需要它：全量数据上 94%~99.8% 的可走格子两队都站过，但**总有边角只有一队去过**
+    （6 张图各有 1~370 格，见 `export.team_effect`），那些格子的值纯靠模型外推。把外推的
+    部分标出来，读数时才知道哪块能信。
     """
     cmap = matplotlib.colormaps[CMAP_PROB]
     norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
@@ -75,6 +78,21 @@ def _prob_rgba(values: np.ndarray, vmin: float, vmax: float,
         rgba[extra, :3] = NO_SUPPORT_RGB.astype(np.uint8)
         rgba[..., 3] = np.where(extra, int(NO_SUPPORT_ALPHA * 255), rgba[..., 3])
     return rgba
+
+
+def _div_rgba(values: np.ndarray, vlim: float, *, alpha: float = ALPHA_PROB) -> np.ndarray:
+    """差值 → RGBA：发散色表、以 0 为中心（红 = 正、蓝 = 负），`NaN` 全透明。"""
+    norm = Normalize(vmin=-vlim, vmax=vlim, clip=True)
+    valid = np.isfinite(values)
+    rgba = (matplotlib.colormaps[CMAP_DIFF](norm(np.where(valid, values, 0.0))) * 255.0)
+    rgba = rgba.astype(np.uint8)
+    rgba[..., 3] = np.where(valid, int(alpha * 255), 0)
+    return rgba
+
+
+def _div_mappable(vlim: float) -> ScalarMappable:
+    return ScalarMappable(norm=Normalize(vmin=-vlim, vmax=vlim),
+                          cmap=matplotlib.colormaps[CMAP_DIFF])
 
 
 def _mask_rgba(values: np.ndarray) -> np.ndarray:
@@ -225,4 +243,57 @@ def figure_summary(frame: MapFrame, mask: np.ndarray, prob: dict[int, np.ndarray
     cb.set_label("P", fontsize=9)
     if subtitle:
         fig.suptitle(subtitle, fontsize=10, color="#9aa4b2", y=0.035)
+    return _save(fig, Path(path))
+
+
+def figure_labels(frame: MapFrame, probs: dict[str, dict[int, np.ndarray]],
+                  path: str | Path, *, labels: Sequence[str],
+                  scales: dict[str, tuple[float, float]], vlim: dict[str, float],
+                  grid: int = GRID, teams: tuple[str, ...] = ("CT", "T"),
+                  row_notes: dict[str, str] | None = None, note: str = "") -> Path:
+    """**跨标签**对比一张图：一行一个标签，三列 = 模型 CT | 模型 T | CT − T。
+
+    这张图的用途是回答"换个标签，两队分得开一点吗"：
+
+    * 前两列看**结构**（热区在不在同一个地方）；
+    * 第三列是**差值**，发散色表以 0 为中心 —— 白色就是"这格两队一样"，红/蓝越深差越大。
+      这一列是唯一能一眼看出"区分够不够大"的图；`±p99|Δ|` 写在标题里。
+
+    ⚠ **每一行有自己的色标**：不同标签的概率范围差一个量级（`can_kill` 0.03~0.6、
+    `next_kill` 0.005~0.15），共用一条色标就只剩一片同色。所以跨行只能比结构和差值，
+    不能比"颜色浓淡"；每行的范围印在色标条上。
+    """
+    radar = radar_rgba(frame)[..., :3]
+    n = len(labels)
+    fig, axes = plt.subplots(n, 3, figsize=(15.6, 4.8 * n), facecolor="#0b0e14",
+                             squeeze=False)
+    for ax in axes.ravel():
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for s in ax.spines.values():
+            s.set_color("#444")
+
+    for r, lab in enumerate(labels):
+        vmin, vmax = scales[lab]
+        for c, t in enumerate((0, 1)):
+            ax = axes[r, c]
+            ax.imshow(radar, interpolation="nearest")
+            ax.imshow(_prob_rgba(to_canvas(frame, probs[lab][t], grid), vmin, vmax),
+                      interpolation="nearest")
+            extra = f"  ·  {row_notes[lab]}" if c == 0 and row_notes else ""
+            ax.set_title(f"{lab}  ·  model {teams[t]}{extra}", fontsize=10)
+        cb = fig.colorbar(_prob_mappable(vmin, vmax), ax=[axes[r, 0], axes[r, 1]],
+                          fraction=0.035, pad=0.01)
+        cb.set_label(f"P ∈ [{vmin:.3f}, {vmax:.3f}]", fontsize=8)
+        cb.ax.tick_params(labelsize=7)
+
+        ax = axes[r, 2]
+        ax.imshow(radar, interpolation="nearest")
+        ax.imshow(_div_rgba(to_canvas(frame, probs[lab][0] - probs[lab][1], grid),
+                            vlim[lab]), interpolation="nearest")
+        ax.set_title(f"{lab}  ·  {teams[0]} − {teams[1]}  ·  ±{vlim[lab]:.3f} (p99)",
+                     fontsize=10)
+
+    if note:
+        fig.text(0.5, 0.02, note, ha="center", fontsize=8, color="#9aa4b2")
     return _save(fig, Path(path))

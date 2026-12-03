@@ -109,15 +109,22 @@ def cell_metrics(prob: np.ndarray, scan: MapScan, team: int) -> dict:
 
 
 def team_effect(prob: dict[int, np.ndarray], scan: MapScan) -> dict:
-    """两张图到底差多少 —— **这是判断"队伍这一维有没有意义"的唯一判据**。
+    """两张图到底差多少、差得对不对 —— 判断"队伍这一维有没有意义"的判据。
 
-    为什么可能几乎不差：**队伍和位置在数据里几乎是共线的**。一个格子里通常只有一支
-    队伍站过（CT 的架点 / T 的推进路线不重叠），所以"同一个人站在同一格、只换队伍"
-    这件事**在这份数据里根本没有发生过**，模型没有任何信息去区分它 —— 两张图自然一样。
-    这不是 bug，是**可辨识性**问题：全量数据（每格几百上千行）里两队都走过的格子多了，
-    这条差才会长出来。
+    为什么可能几乎不差：**队伍和位置在数据里共线**。样本小的时候一个格子里通常只有一支
+    队伍站过（CT 的架点 / T 的推进路线不重叠），"同一个人站在同一格、只换队伍"这件事
+    在数据里没发生过，模型没有任何信息去区分它 —— 两张图自然一样。这是**可辨识性**
+    问题，不是 bug。全量数据上这条已经不成立了：6 张图各有 **94%~99.8% 的可走格子
+    两队都站过**（4,283~6,167 格，其中各 ≥10 行的 4,233~5,807 格）。
 
-    `cells_with_both_teams` 就是"有多少格子两边都站过"，`max_abs_diff` 是两张图的最大差。
+    ⚠ `pearson` 不是"两张图像不像"，它由三个 std 唯一决定
+    （`r = (σct² + σt² − σd²) / (2σctσt)`）：`r = 1` 表示队伍完全不改变输出，
+    `r ≈ 0` 表示"换个队伍的差"和"换个位置的差"一样大。实测 σd ≈ 0.12、
+    σ ≈ 0.07~0.13，所以 r 落在 −0.09~0.30 是**应该的**，不代表队伍维失效。
+
+    要知道这个差**对不对**，看 `diff_vs_empirical`：模型的两队差 vs 训练数据的经验
+    两队差（只在两队各 ≥10 行的格子上比，否则经验差自己被抽样噪声主导）。实测
+    r = 0.67~0.88 —— 队伍这一维真的学到了东西，而不只是给整张图加了个常数。
     """
     ct, tt = prob[0], prob[1]
     ok = scan.mask & np.isfinite(ct) & np.isfinite(tt)
@@ -126,14 +133,21 @@ def team_effect(prob: dict[int, np.ndarray], scan: MapScan) -> dict:
     d = ct[ok] - tt[ok]
     both = (scan.counts[0] > 0) & (scan.counts[1] > 0)
     both10 = (scan.counts[0] >= 10) & (scan.counts[1] >= 10)
+    #: 两队各 ≥10 行 ⇒ 两个经验均值都有限，不用再挡 NaN
+    md, ed = (ct - tt)[both10], (scan.empirical(0) - scan.empirical(1))[both10]
     return {
         "cells_with_both_teams": int(both.sum()),
         "cells_with_both_teams_10rows": int(both10.sum()),
         "max_abs_diff": float(np.abs(d).max()),
         "mean_abs_diff": float(np.abs(d).mean()),
         "pearson": pearson(ct[ok], tt[ok]),
-        "note": ("队伍×位置在数据里近乎共线：一格通常只有一队站过，"
-                 "两张图只在两队都走过的格子上才有可辨识的差别"),
+        "diff_vs_empirical": {
+            "cells": int(both10.sum()),
+            "pearson": pearson(md, ed) if md.size >= 3 else None,
+            "mae": float(np.abs(md - ed).mean()) if md.size else None,
+        },
+        "note": ("pearson 是同一格上 CT/T 两图的相关系数：1 = 队伍不影响输出，"
+                 "0 = 换队伍的差和换位置一样大；差得对不对看 diff_vs_empirical"),
     }
 
 

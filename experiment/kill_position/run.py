@@ -13,6 +13,13 @@
     python -m experiment.kill_position.run train  -c ...
     python -m experiment.kill_position.run export -c ...
 
+    # 换标签：产物按标签分目录，别让两个标签互相覆盖
+    python -m experiment.kill_position.run all -c experiment/kill_position/config.yaml \\
+        --set data.label=next_kill --set data.out=experiment/kill_position/out/next_kill
+
+    # 跨标签对比（只读 out/<label>/ 里已有的产物，不训练）
+    python -m experiment.kill_position.run compare -c experiment/kill_position/config.yaml
+
     # 几何/标签的纯函数自检（不需要数据）
     python -m experiment.kill_position.run selftest
 
@@ -24,6 +31,8 @@
             经验均值 / 训练行，eval 侧只用来算泛化指标（见 `data.py` 的模块 docstring）。
     train   只读缓存，训 `KillPositionMLP`，存 `out/model.pt` + `out/metrics.json`。
     export  只读缓存 + checkpoint，算 256² 栅格、写 `out/<map>/` 下的 npy / npz / png。
+    compare 只读 `out/<label>/<map>/grid.npz`，把几个标签画到一张图上（每张图一行一个
+            标签）。缓存也是按标签存的，所以换标签要重新 scan 一遍。
 
 `--set a.b=c` 和 `training/spatial_prediction/train.py` 一个写法（值按 YAML 解析）。
 """
@@ -31,14 +40,18 @@
 from __future__ import annotations
 
 import argparse
+import json
 import time
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
 from experiment.kill_position import export as export_mod
+from experiment.kill_position import render
 from experiment.kill_position.data import (
     GRID,
+    LABELS,
     MAP_NAMES,
     MAP_TO_IDX,
     N_TEAMS,
@@ -55,13 +68,14 @@ from experiment.kill_position.train import (
     fit,
     load_checkpoint,
     load_config,
+    pearson,
     pick_device,
     save_checkpoint,
     write_json,
 )
 from experiment.kill_position.tracking import WandbRun
 
-STAGES = ("scan", "train", "export", "all")
+STAGES = ("scan", "train", "export", "compare", "all")
 
 #: `config.yaml` 里缺项时的兜底。**只有这些**，别在代码里另写一份超参。
 DEFAULTS = {
@@ -289,9 +303,12 @@ def stage_export(cfg: dict, *, draw: bool = True,
         te = metas[name]["metrics"]["team_effect"]
         print(f"    {name:<12} 可走 {c['walkable']:>5} 格  {rng}", flush=True)
         if te.get("max_abs_diff") is not None:
+            dc = te["diff_vs_empirical"]
             print(f"    {'':<12} CT vs T：最大差 {te['max_abs_diff']:.4f}  "
                   f"r={te['pearson']:.4f}  两队都站过的格子 {te['cells_with_both_teams']}"
                   f"（其中各≥10 行的 {te['cells_with_both_teams_10rows']}）", flush=True)
+            print(f"    {'':<12} 模型差 vs 数据差：r={dc['pearson']:.4f}  "
+                  f"mae {dc['mae']:.4f}  ({dc['cells']} 格)", flush=True)
             if te["max_abs_diff"] < 0.01:
                 both = int(te["cells_with_both_teams_10rows"])
                 why = ("一个格子都没有" if both == 0 else f"只有 {both} 个格子有")
@@ -313,6 +330,9 @@ def stage_export(cfg: dict, *, draw: bool = True,
                 "max_abs_diff") for n in metas},
             **{f"team_effect/{n}/cells_both_10rows": metas[n]["metrics"]["team_effect"].get(
                 "cells_with_both_teams_10rows") for n in metas},
+            #: "队伍这一维差得对不对"的硬指标（见 `export.team_effect`）
+            **{f"team_effect/{n}/diff_r": metas[n]["metrics"]["team_effect"][
+                "diff_vs_empirical"].get("pearson") for n in metas},
         })
 
     manifest = {
@@ -365,6 +385,80 @@ def stage_export(cfg: dict, *, draw: bool = True,
     write_json(out_dir / "manifest.json", manifest)
     print(f"[export] → {out_dir}", flush=True)
     return manifest
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 跨标签对比
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def stage_compare(cfg: dict) -> int:
+    """把 `out/<label>/` 下几个标签的产物放一起看：每张图一行一个标签。
+
+    目录约定：`data.out` 是**根**，每个标签一个子目录（`data.out/<label>/`，里面各有
+    自己的 `manifest.json` / `model.pt` / `<图>/grid.npz`）。所以跑新标签是
+
+        --set data.label=next_kill --set data.out=<根>/next_kill
+
+    比的是三件不同的事：
+
+        CT/T 结构     前两列，看两个标签的热区在不在同一个地方
+        两队差       第三列（发散色标、0 居中）—— "区分够不够大"就看它
+        标签间相关    命令行打印的 CT 图两两 Pearson —— 换标签到底换来多少新东西
+    """
+    root = Path(cfg["data"]["out"])
+    labels = [l for l in LABELS if (root / l / "manifest.json").is_file()]
+    if len(labels) < 2:
+        raise SystemExit(
+            f"{root} 下少于两个标签的产物（找到：{', '.join(labels) or '无'}），没法比。\n"
+            f"  先把要比的标签各跑一遍，比如：\n"
+            f"  --set data.label=next_kill --set data.out={root}/next_kill"
+        )
+    man = {l: json.loads((root / l / "manifest.json").read_text(encoding="utf-8"))
+           for l in labels}
+    maps = [m for m in man[labels[0]]["maps"] if all(m in man[l]["maps"] for l in labels)]
+    for l in labels:
+        gone = [m for m in man[l]["maps"] if m not in maps]
+        if gone:
+            print(f"  ⚠ {l} 没有 {', '.join(gone)}，只比 {len(maps)} 张都有的", flush=True)
+
+    #: 每行（标签）自己的色标：概率范围差一个量级，共用就只剩一片同色。
+    #: 概率用 `manifest.scale`（同一标签内跨图统一，和单张 PNG 一致）；差值用全图 p99|Δ|。
+    probs = {l: {m: {t: np.load(root / l / m / "grid.npz")[f"prob_{TEAM_NAMES[t].lower()}"]
+                    for t in range(N_TEAMS)} for m in maps} for l in labels}
+    scales = {l: (float(man[l]["scale"]["vmin"]), float(man[l]["scale"]["vmax"]))
+              for l in labels}
+    vlim = {l: float(np.nanpercentile(
+        np.concatenate([np.abs(probs[l][m][0] - probs[l][m][1]).ravel() for m in maps]), 99))
+        for l in labels}
+    hold = {l: float((man[l].get("holdout") or {}).get("auc", float("nan"))) for l in labels}
+
+    out = root / "compare"
+    print(f"[compare] {len(labels)} 个标签 × {len(maps)} 张图 → {out}", flush=True)
+    print("          " + "   ".join(f"{l}  holdout AUC {hold[l]:.3f}" for l in labels),
+          flush=True)
+
+    for m in maps:
+        render.figure_labels(
+            map_frame(m), {l: probs[l][m] for l in labels}, out / f"{m}.png",
+            labels=labels, scales=scales, vlim=vlim,
+            row_notes={l: f"holdout AUC {hold[l]:.3f}" for l in labels},
+            note=("each row has its own colour scale (printed on the bar)  ·  "
+                  "third column is CT−T, red = CT higher, white = same"),
+        )
+        print(f"  {m}", flush=True)
+        for l in labels:
+            te = man[l]["per_map"][m]["team_effect"]
+            print(f"    {l:<10} mean|Δ| {te['mean_abs_diff']:.4f}  max|Δ| "
+                  f"{te['max_abs_diff']:.4f}  模型差 r {te['diff_vs_empirical']['pearson']:+.3f}"
+                  f"  图内 r {te['pearson']:+.3f}", flush=True)
+        r = []
+        for a, b in combinations(labels, 2):
+            sel = np.isfinite(probs[a][m][0]) & np.isfinite(probs[b][m][0])
+            r.append(f"{a}↔{b} {pearson(probs[a][m][0][sel], probs[b][m][0][sel]):+.3f}")
+        print(f"    {'CT 图相关':<10} {'   '.join(r)}", flush=True)
+    print(f"[compare] → {out}", flush=True)
+    return 0
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -502,8 +596,21 @@ def main(argv: list[str] | None = None) -> int:
     # 再 resolve 一次：`--set` 可能只给了半截（比如 train.lr），DEFAULTS 要补齐
     cfg = resolve(cfg)
 
+    #: compare 只读已经导出的产物，不建目录、不写 config.used.json、不开 wandb。
+    if args.stage == "compare":
+        return stage_compare(cfg)
+
     out_dir = Path(cfg["data"]["out"])
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 同一个目录里不许混两个标签：产物是按标签分的，混着写等于悄悄覆盖上一轮的模型。
+    used = out_dir / "config.used.json"
+    if used.is_file():
+        old = (json.loads(used.read_text(encoding="utf-8")).get("data") or {}).get("label")
+        if old and old != str(cfg["data"]["label"]):
+            raise SystemExit(
+                f"{out_dir} 里是 {old} 的产物，这次要写 {cfg['data']['label']}。\n"
+                f"  换标签请换目录：--set data.out={out_dir.parent / str(cfg['data']['label'])}"
+            )
     write_json(out_dir / "config.used.json", cfg)
 
     # 整个 `all` 共用一个 wandb run：scan 的数据量、训练曲线、导出的热力图落在同一个
