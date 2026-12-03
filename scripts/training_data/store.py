@@ -18,6 +18,7 @@ from .constants import (
     FEATURES,
     MAX_PLAUSIBLE_INSTANCES,
     MIN_PLAUSIBLE_MEDIAN_SPAN,
+    N_PLAYERS,
     N_WEAPONS,
     REQUIRED_FORMAT,
     TEAM_TO_IDX,
@@ -413,29 +414,48 @@ class CszStore:
     # ── 体检 ───────────────────────────────────────────────────────────────
 
     def round_health(self, file_idx: int, round_id: int) -> str | None:
-        """None = 这个回合的 fire/smoke 可信；否则返回不合格原因。
+        """None = 这个回合可以进数据集；否则返回不合格原因。
 
-        体检是在**合并之后**做的（`data()` 里先合并），所以实测那三个回合
-        （inferno 18/19/20）现在是健康的——它们的碎片已经被拼回一条完整的
-        inferno（930 -> 4 条，span 回到 ~1281）。这里剩下的是**兜底**：
+        四条判据。前两条是**阵容**（脏了就没法修，一律丢），后两条是 fire/smoke
+        **兜底**（实测的碎片已经被合并全修回去了，这两条只拦"修不了"的）：
 
-        1. **合并自检失败**。`merge_split_instances` 有一条可验证的不变式
+        1. **必须正好 `N_PLAYERS` 人**。CS 只有 5v5，所以"人数不对"不可能是真的少打多，
+           它必然说明**名册坏了**：要么提取层漏了一个人（他的坐标、击杀、标签全丢），
+           要么名册里混进了不该有的东西。而 `_Round` 对这两种情况都不报错 —— 少的补
+           成空槽（`team=-1` / `alive=False` / `feat=0`），多的**静默截断**（按
+           `rnd["players"]` 的下标留前 10 个，不按队伍平衡，11 人的回合截完可能变
+           6v4）。所以这里一律判死。
+           实测（`spatial_prediction/train` 的 npz 抽 8 000 个文件，仓库里已经没有
+           原始 csz 了）：**193 个 / 2.41%** 的回合不是 5v5，占 **0.27%** 的行。队形
+           分布 `(5,4)×91 (4,5)×80 (4,4)×9 (3,5)×5 (5,3)×4 (3,3)×1 (3,4)×1
+           (4,2)×1 (3,6)×1` —— `(3,6)` / `(4,4)` / `(3,3)` 在 CS 里根本不可能出现，
+           所以这不是"某人掉线"（掉线的人本该仍在名册里、只是 `alive=False`），是名册
+           本身被解析坏了。也不是短回合末尾被截：缺人回合的帧数中位数 83，正常回合 87。
+           多于 10 人的情况**从产物里查不出来**（被截断的部分没留任何痕迹），只能回
+           csz 数。
+        2. **队伍必须全是 CT 或 T**。`-1` 会以一个独立类别进 `aim` 的
+           `team_emb`，在 `kill_position` 里则被整行丢掉 —— 两种都不该是"干净"
+           数据该有的样子。实测同一批文件里"活着且队伍未知"的行 **0**（另抽
+           3 000 个文件 / 2.57M 行复核过），所以这条现在不触发。留着是因为它
+           坏起来**不报错**，只会让 CT/T 两路的统计静默偏掉。
+        3. **合并自检失败**。`merge_split_instances` 有一条可验证的不变式
            （fold 每一步 `len(buf)` 都得等于记录自带的 `size`）。自检不过说明
            合并没修好，那就不能信。
-        2. **形状仍然不对**。碎片之间的缝如果超过 `merge_gap`（默认 8 tick）
-           就拼不起来，这时下面的两条老判据会兜住它：
+        4. **形状仍然不对**。碎片之间的缝如果超过 `merge_gap`（默认 8 tick）
+           就拼不起来，这时两条老判据兜住它：
              * 实例数 > 64 —— 正常回合最多 18 个 inferno / 17 个 smoke
              * span 中位数 < 100 tick —— 正常是 ~1285 (火) / ~1519 (烟)
 
-        为什么要留这两条：碎片化不是"要么全好要么全坏"，它是个连续谱。实测
+        判据 3/4 为什么留着：碎片化不是"要么全好要么全坏"，它是个连续谱。实测
         inferno 那个文件 23 个回合里有 12 个被切过，最轻的只切了一刀。合并把
         全谱都修了，但**修不了**的情况必须还有人喊。
 
-        玩家状态（位置/视角/速度/血量）**不受影响**，坏的只有 fire/smoke。
-        所以"要不要因为这条丢掉整个回合"是**调用方的策略**，不是 store 的策略 ——
-        这里只回答"健不健康"，不替你决定：`prepare.py` 在写盘前问一次
+        "要不要因为这条丢掉整个回合"是**调用方的策略**，不是 store 的策略 —— 这里
+        只回答"健不健康"，不替你决定：`prepare.py` 在写盘前问一次
         （`if store.round_health(fi, rid) is not None: 跳过`），`selftest.py` 只是列出来。
-        不做空间特征的话，随便你怎么处理。
+        代价是它**不区分任务**。严格说 `aim` 的 A/B 对少个第三方也还能造出样本，但名册
+        一旦少人，`kills()` 给的下标（`k["a"]` / `k["v"]`，都是 `rnd["players"]` 的
+        下标）到底还指不指向那个人就说不清了 —— 不做这种精细化豁免。
         """
         key = (file_idx, round_id)
         if key in self._health:
@@ -445,6 +465,24 @@ class CszStore:
         rnd = self.round(file_idx, round_id)
 
         why: str | None = self._merge_bad.get(key)
+        if why is None:
+            players = rnd.get("players") or ()
+            teams = tuple(rnd.get("teams") or ())
+            # 和 `_Round` 一样按 N_PLAYERS 对齐：少的当"未知"，多的截掉。
+            code = [
+                TEAM_TO_IDX.get(teams[p] if p < len(teams) else "?", TEAM_UNKNOWN)
+                for p in range(N_PLAYERS)
+            ]
+            if len(players) != N_PLAYERS:
+                n = min(len(players), N_PLAYERS)
+                why = (f"players: {len(players)} 人（必须 {N_PLAYERS}），"
+                       f"队形 CT {code[:n].count(0)} / T {code[:n].count(1)}"
+                       f" / 未知 {code[:n].count(-1)}")
+            else:
+                unknown = [p for p, c in enumerate(code) if c < 0]
+                if unknown:
+                    why = f"teams: 队伍未知的玩家下标 {unknown}"
+
         for kind in ("fire", "smoke"):
             if why is not None:
                 break

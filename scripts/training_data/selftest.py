@@ -121,7 +121,7 @@ def _selftest(csz_dir: str, data_dir: str, task: str) -> int:
         print(f"             造数据时这 {bad_rounds} 个必须跳过"
               f"（store.round_health(fi, rid) is not None）")
     else:
-        print("             全部健康 —— 切碎的 fire/smoke 已在 load 时合并回一条，"
+        print("             全部健康 —— 阵容（10 人 / 队伍已知）和 fire/smoke 都过了，"
               "prepare.py 里那行 continue 不会滤掉任何回合（细节见 README §5.2）")
 
     print("\n-- 任务 --")
