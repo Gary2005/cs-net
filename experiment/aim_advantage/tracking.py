@@ -55,14 +55,13 @@ class WandbRun:
             tags=[str(t) for t in w["tags"]] or None,
             mode=str(w["mode"]),
             dir=str(run_dir),
-            config={"label": cfg["data"]["label"]},
         )
         where = self.run.url or f"本地目录 {run_dir}（wandb sync 之后才上传）"
         print(f"  wandb: mode={w['mode']} project={self.run.project} "
               f"name={self.run.name} → {where}", flush=True)
 
     def log(self, data: dict[str, Any]) -> None:
-        """`None` 的值会让 wandb 报错，所以在这里滤掉（比如某张图没有 team_effect）。"""
+        """`None` 的值会让 wandb 报错，所以在这里滤掉。"""
         self.run.log({k: v for k, v in data.items() if v is not None})
 
     def log_config(self, cfg: dict) -> None:
