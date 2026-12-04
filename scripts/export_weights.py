@@ -11,8 +11,8 @@
 
 产物（和训练目录**同级**，不塞进 run 目录里，目录留给 wandb 之类）：
 
-    models/aim/20261119-013008/last.pt  →  models/aim/20261119-013008.pt
-    models/aim/20261119-013008/config.yaml →  models/aim/20261119-013008.yaml
+    models/aim/20261125-165627/last.pt  →  models/aim/20261125-165627.pt
+    models/aim/20261125-165627/config.yaml →  models/aim/20261125-165627.yaml
 
 `app/ai/models.py::pinned_run` 认两种布局：扁平（`<run>.pt` + `<run>.yaml`，
 推荐，网页用这个）和训练目录（`<run>/last.pt` + `<run>/config.yaml`，兜底）。
