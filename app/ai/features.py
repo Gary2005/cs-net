@@ -64,7 +64,8 @@ from scripts.training_data.tasks.aim import _Round  # noqa: E402
 #:
 #: 所以推理窗口取 193 帧（`[死前最后一帧 - 192, 死前最后一帧]`），最后一列是
 #: `k=192`，把"位置编码本身就是答案"的那一格彻底躲开。屏幕上的弧线画最后 2 秒
-#: （列 `64..192`），第一个点已经看了 64 帧 = 1 秒的历史，和 `KILL_PROBE_SEC` 对齐。
+#: （列 `64..192`），第一个点已经看了 64 帧 = 1 秒的历史；对枪评分探针取它后一帧
+#: （满窗口第 65 列，死前 2 秒）。
 #:
 #: 三个数一起改才成立：这里、`AimConfig.time_bins`（必须 ≥ 193），以及
 #: `scripts/training_data/tasks/aim.py::LOOKBACK`（训练窗口，仍是 4 s 257 帧）。
@@ -99,6 +100,7 @@ class RoundTensors:
     feat: np.ndarray           # (T, 10, 20) float32，AIM_FEATURES，全在 [0,1]
     alive: np.ndarray          # (T, 10) bool
     weapon: np.ndarray         # (T, 10) int8，全局武器下标，-1 = 无/死
+    inv: np.ndarray            # (T, 10, 43) uint8，背包多热（0/1，下标 = WEAPON_NAMES）
     team: np.ndarray           # (10,)   int8，0=CT 1=T -1=未知
     obstruction: np.ndarray    # (T, 10, 10) int8，0 通 / 1 烟 / 2 墙
     projectiles: np.ndarray    # (T, 32, 4) float32，xyz 全 [0,1]，第 4 列 = 已存在秒数/100
@@ -123,6 +125,7 @@ class RoundTensors:
                 self.team[None, :], (b, N_PLAYERS)
             ).astype(np.int8),
             "ctx_player_weapon": np.ascontiguousarray(self.weapon[idx], dtype=np.int8),
+            "ctx_player_inv": np.ascontiguousarray(self.inv[idx], dtype=np.uint8),
             "obstruction": np.ascontiguousarray(self.obstruction[idx], dtype=np.int8),
             "ctx_projectile": np.ascontiguousarray(self.projectiles[idx], dtype=np.float32),
             "ctx_projectile_id": np.ascontiguousarray(self.proj_id[idx], dtype=np.int8),
@@ -307,6 +310,8 @@ def build_round_tensors(
         feat=rr.feat[:, :n].transpose(1, 0, 2).copy(),   # (T,10,20)：窗口切片要连续内存
         alive=np.ascontiguousarray(rr.alive[:, :n].T),
         weapon=np.ascontiguousarray(rr.weapon[:, :n].T),
+        # 背包：和造训练数据走**同一个** `_Round.inventory_at`，所以两边不可能错开。
+        inv=rr.inventory_at(np.arange(n)),
         team=np.asarray(rr.team, dtype=np.int8),
         obstruction=obstruction,
         projectiles=projectiles,

@@ -172,12 +172,17 @@ SOURCE_FILENAME_RULES: list[tuple[str, str]] = [
 
 #: Filename *patterns* for the cases a substring test gets wrong.
 #:
-#: 5E names its replays ``g<matchid>-...`` and FACEIT uses ``<id>_team...``;
-#: neither contains a usable keyword.  Conversely a bare ``"5e"`` substring is
-#: too short to match safely anywhere in a name, so it is deliberately absent
-#: from the list above and handled by an anchored pattern here instead.
+#: 5E names its replays ``g<matchid>-<20 位时间戳>_<地图>.dem`` and FACEIT uses
+#: ``<id>_team...``; neither contains a usable keyword.  Conversely a bare
+#: ``"5e"`` substring is too short to match safely anywhere in a name, so it is
+#: deliberately absent from the list above and handled by an anchored pattern
+#: here instead.
+#:
+#: 5E 那条必须卡住连字符后面的时间戳。只写 ``^g\d+[-_]`` 会把队名开头的
+#: ``g2-vs-1win-m1-dust2.dem``（g + 数字 + 连字符，PGL / HLTV 的命名）当成 5E
+#: 回放 —— 一整届 PGL Major 的录像就是这么被标成 5E 的。
 SOURCE_FILENAME_PATTERNS: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"^g\d+[-_]", re.I), "5E"),
+    (re.compile(r"^g\d+[-_]\d{6,}", re.I), "5E"),
     (re.compile(r"^\d+_team", re.I), "FACEIT"),
     (re.compile(r"^5e[-_]", re.I), "5E"),
     (re.compile(r"^\d{4}-\d{2}-\d{2}_", re.I), "5E"),
