@@ -1,0 +1,350 @@
+{
+  "experiment": "aim_advantage",
+  "what": "每格 = 模型给'站在这里的人赢下这次对枪'的相对强度（logit − 该图中位数）",
+  "grid": 1024,
+  "cell_hu": 9.765625,
+  "scale": {
+    "vlim": 2.361612558364868,
+    "norm": "diverging around 0, red = stronger",
+    "how": "p99 of |z| over all delivered maps / walkable cells"
+  },
+  "prob_scale": {
+    "lo": 0.08614715975505449,
+    "hi": 0.9138528402449455,
+    "center": 0.5,
+    "how": "σ(±vlim) —— sigmoid.png 的色标两端，和 logit.png 共用同一个 vlim"
+  },
+  "center_rule": "median logit over this map's walkable cells",
+  "team_input": "none — one field shared by CT and T",
+  "counts": {
+    "train_pairs": 187769,
+    "train_rows": 48242532,
+    "eval_pairs": 21399,
+    "eval_rows": 5497916
+  },
+  "model": {
+    "params": 87808,
+    "best_epoch": 1,
+    "eval": {
+      "loss": 0.6894227244873334,
+      "acc": 0.5502050231396769,
+      "mean_p": 0.5134504779407082,
+      "mean_diff": 0.05715337023139
+    },
+    "eval_at_kill_frame": {
+      "n": 21399,
+      "loss": 0.6834246371785782,
+      "acc": 0.558624234777326,
+      "mean_p": 0.5152962170317901,
+      "mean_diff": 0.06501857936382294
+    },
+    "team_baseline": 0.535910939239641
+  },
+  "maps_delivered": [
+    "de_ancient",
+    "de_anubis",
+    "de_cache",
+    "de_dust2",
+    "de_inferno",
+    "de_mirage"
+  ],
+  "maps": {
+    "de_ancient": {
+      "name": "de_ancient",
+      "map_id": 0,
+      "grid": 1024,
+      "n_pairs": 3149,
+      "n_rows": 808459,
+      "center": -0.4456876218318939,
+      "vlim": 2.361612558364868,
+      "prob_scale": [
+        0.08614715975505449,
+        0.9138528402449455
+      ],
+      "cells_walkable": 65857,
+      "field": {
+        "mean": 0.03208264335989952,
+        "p1": -0.9406165480613708,
+        "p99": 1.369267463684082,
+        "pos_frac": 0.49999240779264165
+      },
+      "prob": {
+        "mean": 0.5066530108451843,
+        "p1": 0.2807758152484894,
+        "p99": 0.7972617745399475,
+        "above_half_frac": 0.49999240779264165
+      },
+      "duels": {
+        "CT": {
+          "n": 1642,
+          "mean": 0.0738523006439209,
+          "pos_frac": 0.6010962241169305
+        },
+        "T": {
+          "n": 1448,
+          "mean": -0.04031703993678093,
+          "pos_frac": 0.42955801104972374
+        }
+      },
+      "files": {
+        "mask": "mask.npy",
+        "logit": "logit.npy",
+        "sigmoid": "sigmoid.npy",
+        "grid": "grid.npz",
+        "figure": "logit.png",
+        "sigmoid_figure": "sigmoid.png",
+        "mask_figure": "mask.png"
+      },
+      "ct_minus_t": 0.11416934058070183
+    },
+    "de_anubis": {
+      "name": "de_anubis",
+      "map_id": 1,
+      "grid": 1024,
+      "n_pairs": 2940,
+      "n_rows": 755562,
+      "center": -0.5273138880729675,
+      "vlim": 2.361612558364868,
+      "prob_scale": [
+        0.08614715975505449,
+        0.9138528402449455
+      ],
+      "cells_walkable": 84427,
+      "field": {
+        "mean": 0.06201454624533653,
+        "p1": -0.8847481608390808,
+        "p99": 2.098276138305664,
+        "pos_frac": 0.4999940777239509
+      },
+      "prob": {
+        "mean": 0.5116250514984131,
+        "p1": 0.29219481348991394,
+        "p99": 0.8907355070114136,
+        "above_half_frac": 0.4999940777239509
+      },
+      "duels": {
+        "CT": {
+          "n": 1564,
+          "mean": 0.025734011083841324,
+          "pos_frac": 0.5006393861892583
+        },
+        "T": {
+          "n": 1371,
+          "mean": -0.005098607391119003,
+          "pos_frac": 0.4449307075127644
+        }
+      },
+      "files": {
+        "mask": "mask.npy",
+        "logit": "logit.npy",
+        "sigmoid": "sigmoid.npy",
+        "grid": "grid.npz",
+        "figure": "logit.png",
+        "sigmoid_figure": "sigmoid.png",
+        "mask_figure": "mask.png"
+      },
+      "ct_minus_t": 0.030832618474960327
+    },
+    "de_cache": {
+      "name": "de_cache",
+      "map_id": 2,
+      "grid": 1024,
+      "n_pairs": 3200,
+      "n_rows": 822375,
+      "center": -0.5273330211639404,
+      "vlim": 2.361612558364868,
+      "prob_scale": [
+        0.08614715975505449,
+        0.9138528402449455
+      ],
+      "cells_walkable": 108081,
+      "field": {
+        "mean": 0.16161464154720306,
+        "p1": -0.9045950770378113,
+        "p99": 3.0743086338043213,
+        "pos_frac": 0.4999953738399904
+      },
+      "prob": {
+        "mean": 0.5283714532852173,
+        "p1": 0.28810715675354004,
+        "p99": 0.9558204412460327,
+        "above_half_frac": 0.4999953738399904
+      },
+      "duels": {
+        "CT": {
+          "n": 1734,
+          "mean": 0.016054870560765266,
+          "pos_frac": 0.49769319492502884
+        },
+        "T": {
+          "n": 1450,
+          "mean": -0.08510258793830872,
+          "pos_frac": 0.34620689655172415
+        }
+      },
+      "files": {
+        "mask": "mask.npy",
+        "logit": "logit.npy",
+        "sigmoid": "sigmoid.npy",
+        "grid": "grid.npz",
+        "figure": "logit.png",
+        "sigmoid_figure": "sigmoid.png",
+        "mask_figure": "mask.png"
+      },
+      "ct_minus_t": 0.10115745849907398
+    },
+    "de_dust2": {
+      "name": "de_dust2",
+      "map_id": 3,
+      "grid": 1024,
+      "n_pairs": 3270,
+      "n_rows": 840286,
+      "center": -0.425261914730072,
+      "vlim": 2.361612558364868,
+      "prob_scale": [
+        0.08614715975505449,
+        0.9138528402449455
+      ],
+      "cells_walkable": 102486,
+      "field": {
+        "mean": 0.11750909686088562,
+        "p1": -0.9061671495437622,
+        "p99": 2.6516339778900146,
+        "pos_frac": 0.5
+      },
+      "prob": {
+        "mean": 0.5216487050056458,
+        "p1": 0.2877848148345947,
+        "p99": 0.9341116547584534,
+        "above_half_frac": 0.5
+      },
+      "duels": {
+        "CT": {
+          "n": 1672,
+          "mean": 0.01733778603374958,
+          "pos_frac": 0.47667464114832536
+        },
+        "T": {
+          "n": 1596,
+          "mean": -0.032317910343408585,
+          "pos_frac": 0.39348370927318294
+        }
+      },
+      "files": {
+        "mask": "mask.npy",
+        "logit": "logit.npy",
+        "sigmoid": "sigmoid.npy",
+        "grid": "grid.npz",
+        "figure": "logit.png",
+        "sigmoid_figure": "sigmoid.png",
+        "mask_figure": "mask.png"
+      },
+      "ct_minus_t": 0.049655696377158165
+    },
+    "de_inferno": {
+      "name": "de_inferno",
+      "map_id": 4,
+      "grid": 1024,
+      "n_pairs": 4220,
+      "n_rows": 1084057,
+      "center": -0.4109061360359192,
+      "vlim": 2.361612558364868,
+      "prob_scale": [
+        0.08614715975505449,
+        0.9138528402449455
+      ],
+      "cells_walkable": 80013,
+      "field": {
+        "mean": -0.05828430503606796,
+        "p1": -1.8926358222961426,
+        "p99": 1.2997832298278809,
+        "pos_frac": 0.49999375101546
+      },
+      "prob": {
+        "mean": 0.4877602756023407,
+        "p1": 0.13094422221183777,
+        "p99": 0.7857984900474548,
+        "above_half_frac": 0.49999375101546
+      },
+      "duels": {
+        "CT": {
+          "n": 2328,
+          "mean": 0.050707366317510605,
+          "pos_frac": 0.5502577319587629
+        },
+        "T": {
+          "n": 1892,
+          "mean": -0.07783061265945435,
+          "pos_frac": 0.3927061310782241
+        }
+      },
+      "files": {
+        "mask": "mask.npy",
+        "logit": "logit.npy",
+        "sigmoid": "sigmoid.npy",
+        "grid": "grid.npz",
+        "figure": "logit.png",
+        "sigmoid_figure": "sigmoid.png",
+        "mask_figure": "mask.png"
+      },
+      "ct_minus_t": 0.12853797897696495
+    },
+    "de_mirage": {
+      "name": "de_mirage",
+      "map_id": 5,
+      "grid": 1024,
+      "n_pairs": 4620,
+      "n_rows": 1187177,
+      "center": -0.5525439977645874,
+      "vlim": 2.361612558364868,
+      "prob_scale": [
+        0.08614715975505449,
+        0.9138528402449455
+      ],
+      "cells_walkable": 82191,
+      "field": {
+        "mean": 0.007632077671587467,
+        "p1": -0.9698074460029602,
+        "p99": 1.1677812337875366,
+        "pos_frac": 0.49999391660887443
+      },
+      "prob": {
+        "mean": 0.50168377161026,
+        "p1": 0.27491888403892517,
+        "p99": 0.7627437710762024,
+        "above_half_frac": 0.49999391660887443
+      },
+      "duels": {
+        "CT": {
+          "n": 2504,
+          "mean": 0.11954762786626816,
+          "pos_frac": 0.6509584664536742
+        },
+        "T": {
+          "n": 2105,
+          "mean": -0.023386657238006592,
+          "pos_frac": 0.43942992874109266
+        }
+      },
+      "files": {
+        "mask": "mask.npy",
+        "logit": "logit.npy",
+        "sigmoid": "sigmoid.npy",
+        "grid": "grid.npz",
+        "figure": "logit.png",
+        "sigmoid_figure": "sigmoid.png",
+        "mask_figure": "mask.png"
+      },
+      "ct_minus_t": 0.14293428510427475
+    }
+  },
+  "splits": {
+    "train": [
+      "train"
+    ],
+    "eval": [
+      "valid",
+      "test"
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "data": {
+    "root": "F:/BaiduNetdiskDownload/aim",
+    "splits": [
+      "train"
+    ],
+    "eval_splits": [
+      "valid",
+      "test"
+    ],
+    "out": "experiment/aim_advantage/out",
+    "cache": ".build/aim_advantage/cache",
+    "frames": "all",
+    "grid": 1024,
+    "maps": null,
+    "exclude": [
+      "de_nuke",
+      "de_overpass"
+    ],
+    "threads": 16,
+    "limit_files": null
+  },
+  "model": {
+    "n_freq": 8,
+    "f_min": 1.0,
+    "f_max": 64.0,
+    "d_map": 32,
+    "hidden": 192,
+    "layers": 3,
+    "dropout": 0.1
+  },
+  "train": {
+    "epochs": 2,
+    "batch_size": 4096,
+    "lr": 0.003,
+    "seed": 0,
+    "weight_decay": 0.0001,
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "warmup_frac": 0.02,
+    "min_lr_frac": 0.1,
+    "grad_clip": 1.0,
+    "device": "auto"
+  },
+  "wandb": {
+    "enabled": true,
+    "mode": "offline",
+    "project": "cs-net-aim-advantage",
+    "run_name": null,
+    "tags": [
+      "aim_advantage",
+      "aim"
+    ],
+    "dir": ".build/aim_advantage"
+  }
+}

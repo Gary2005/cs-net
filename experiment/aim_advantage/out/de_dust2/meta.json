@@ -1,0 +1,48 @@
+{
+  "name": "de_dust2",
+  "map_id": 3,
+  "grid": 1024,
+  "n_pairs": 3270,
+  "n_rows": 840286,
+  "center": -0.425261914730072,
+  "vlim": 2.361612558364868,
+  "prob_scale": [
+    0.08614715975505449,
+    0.9138528402449455
+  ],
+  "cells_walkable": 102486,
+  "field": {
+    "mean": 0.11750909686088562,
+    "p1": -0.9061671495437622,
+    "p99": 2.6516339778900146,
+    "pos_frac": 0.5
+  },
+  "prob": {
+    "mean": 0.5216487050056458,
+    "p1": 0.2877848148345947,
+    "p99": 0.9341116547584534,
+    "above_half_frac": 0.5
+  },
+  "duels": {
+    "CT": {
+      "n": 1672,
+      "mean": 0.01733778603374958,
+      "pos_frac": 0.47667464114832536
+    },
+    "T": {
+      "n": 1596,
+      "mean": -0.032317910343408585,
+      "pos_frac": 0.39348370927318294
+    }
+  },
+  "files": {
+    "mask": "mask.npy",
+    "logit": "logit.npy",
+    "sigmoid": "sigmoid.npy",
+    "grid": "grid.npz",
+    "figure": "logit.png",
+    "sigmoid_figure": "sigmoid.png",
+    "mask_figure": "mask.png"
+  },
+  "ct_minus_t": 0.049655696377158165
+}
