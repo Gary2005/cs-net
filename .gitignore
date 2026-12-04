@@ -38,9 +38,9 @@ visualizer/outputs/
 /data/
 /models/
 /runs/
-# `experiment/kill_position` 的产物（每张图 2 个 npy + 4 张 png，6 张图约 15 MB）是
-# 生成物，跑一遍就有，不进仓库；代码和 config 在 `experiment/kill_position/`。
-/experiment/kill_position/out/
+# `experiment/aim_advantage` 的产物（每张图 3 个 npy + 2 张 png，8 张图约 12 MB）是
+# 生成物，跑一遍就有，不进仓库；代码和 config 在 `experiment/aim_advantage/`。
+/experiment/aim_advantage/out/
 
 # huggingface_hub's local-directory metadata: `scripts/download_models.py` puts
 # the weights in models/ with `local_dir=<repo>`, and hub keeps etags / partial

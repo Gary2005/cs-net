@@ -1,0 +1,111 @@
+# aim_advantage：`(x, y, map)` → 「站在这的人对枪有多占优」的 1024² 热力图。
+#
+#     python -m experiment.aim_advantage.run all -c experiment/aim_advantage/config.yaml
+#
+# 数据 = `scripts/training_data/tasks/aim.py` 的产物（一次击杀一个 npz，257 帧轨迹），
+# **整条轨迹逐帧用**：一行 = 一帧，一对 (击杀者, 受害者) 的位置。`data.frames=last` 退回
+# 旧口径（只出击杀那一帧，一行 = 一次击杀）。
+#
+# **一片场**：模型不吃队伍，CT / T 共用同一个网络（见 model.py"为什么没有队伍输入"）。
+#
+# 数据实测（文件名统计，不是估的）：
+#
+#     280,194 个 npz / 17.5 GB    8 张图（交付 6 张，见 data.exclude）
+#
+#         split        npz        行（× 257）      ≈ 大小
+#         train    252,082     64,785,074     15,783 MB    ← 训练（六张图 ≈ 4,826 万行）
+#         valid     15,549      3,996,093        976 MB    ┐ 泛化评估，一行不进训练
+#         test      12,562      3,228,434        793 MB    ┘
+#
+#     每张图的 npz 数（三个 split 合计）：nuke 35,675 / anubis 35,501 / overpass 35,350 /
+#     mirage 35,082 / ancient 35,052 / cache 34,678 / dust2 34,571 / inferno 34,284。
+#
+# 耗时（F: 盘 / 16 线程）：scan ≈ 5~10 min（几乎全是解压 `ctx_player` 的 200 KB）、
+# train ≈ 3 min（4,826 万行 × 2 epoch）、export ≈ 1 min。缓存 ≈ 780 MB（`k`/`v` 各
+# 4,826 万行 float32，位置本身压不动）。
+
+data:
+  #: 数据根目录，下面要有 train/ valid/ test/ 三个子目录。
+  root: F:/BaiduNetdiskDownload/aim
+
+  #: 训练用的 split。
+  splits: [train]
+  #: 泛化评估用的 split：**不参与训练、不影响交付的任何数组**，只算指标。
+  #: 这份数据本来就按整份 demo 切好了，不要留空（留空会直接报错）。
+  eval_splits: [valid, test]
+
+  #: 产物目录（每张图一个子目录：mask/logit/grid.npz/meta.json/2 张 png）。
+  out: experiment/aim_advantage/out
+  #: scan 缓存：每张图两个文件（`train/` 和 `eval/`），**逐帧展平**，6 张图合计 ≈ 780 MB。
+  cache: .build/aim_advantage/cache
+
+  #: 一行 = 一帧（`all`，默认）还是只出击杀那一帧（`last`，旧口径，留作消融）。
+  #: `last` 只有 18.8 万行 —— 拿它当"数据量到底重不重要"的对照组。
+  frames: all
+
+  #: 栅格分辨率：`[0,1]²` 切成 grid × grid。1024 → 每格 10000/1024 ≈ 9.8 HU ≈ 0.25 m。
+  #: 和模型无关（模型是连续的），所以改它只要重跑 export，不用重训。
+  grid: 1024
+
+  #: 交付哪几张图。null = 全部 8 张减去 exclude。
+  maps: null
+  #: 不交付的图。它们**不扫、不训、不导出**，所以 map embedding 里那两行拿不到梯度、
+  #: 停在初始化上 —— 输出没有意义，别交付（和旧版实验同一条理由，只是这次是主动选的）。
+  exclude: [de_nuke, de_overpass]
+
+  #: 并行解压几个 npz。zlib 会放 GIL，线程就够（不用多进程，省掉 Windows spawn）。
+  #: 瓶颈是解压 + F: 盘顺序读，实测 16 线程 ≈ 700~900 文件/s。
+  threads: 16
+
+  #: 只扫前 N 个文件（冒烟用；正常留 null）。
+  limit_files: null
+
+model:
+  #: 87,808 参数。Fourier(34) + map_emb(32) → 192×3 → 1 个 logit（无 bias）。
+  #: 复用 `training/aim/model.py::FourierFeatures`（和 spatial_prediction 同一个类）。
+  n_freq: 8
+  #: 频率范围（= 整个 [0,1] 区间的周期数）。f_max=64 → 最细分辨 10000/64 ≈ 156 HU ≈ 4 m。
+  #: ⚠ 这条是试出来的，不是拍的：在子集上（5 张图，valid+test 16,779 对做 eval）
+  #:   128 / 64 / 32 三档的准确率是 0.5627 / 0.5702 / 0.5668 —— 2 m 那一档只在拟合噪声，
+  #:   4 m 最好。数据量上去之后（18.8 万对）高档位可能会宽容一些，想更锐就调回 128。
+  f_min: 1.0
+  f_max: 64.0
+  #: 地图 embedding 宽度：6 张图共用一个主干，靠它区分"这是哪张图"（表大小仍是 8，
+  #: 因为 map_id 来自 constants.MAP_TO_IDX；exclude 掉的两行没有梯度）。
+  d_map: 32
+  #: **没有队伍输入**：一张图只有一片场，CT / T 共用同一个网络。实测同一批缓存上 0.5743
+  #: （两片场，未钉 seed）→ 0.5702（一片场，seed 0），比 seed 抖动（0.5622~0.5702）还小 ——
+  #: 见 `model.py` 的"为什么没有队伍输入"。
+  hidden: 192
+  layers: 3
+  dropout: 0.1
+
+train:
+  #: 4,826 万行（交付的 6 张图 × 257 帧）× 2 epoch ≈ 23,570 步（batch 4096）。
+  #: 一轮就是 1,178 万次"位置对"的更新，比旧口径（18.8 万行）多 257 倍，所以只需要 2 轮；
+  #: 按 eval loss 留最好的一轮，多跑也只会更早开始背训练集。
+  #: ⚠ 换成 `data.frames=last`（18.8 万行）时步数会掉到 1/257，那种情况要把 epochs 调回
+  #: 30 —— 两个口径的"轮"不是一个东西。
+  epochs: 2
+  batch_size: 4096
+  lr: 3.0e-3
+  weight_decay: 1.0e-4
+  betas: [0.9, 0.95]
+  warmup_frac: 0.02
+  min_lr_frac: 0.1
+  grad_clip: 1.0
+  seed: 0
+  device: auto
+
+#: 日志。默认 offline：不需要 wandb 账号，曲线写到本地 `.build/aim_advantage/wandb/`，
+#: 想传到云端就 `wandb sync <那个目录>`，或者先 `wandb login` 再把 mode 改成 online。
+#: `enabled: false` 就只看命令行 + 进度条（重导出用 `--set wandb.enabled=false`）。
+wandb:
+  enabled: true
+  mode: offline           # offline / online
+  project: cs-net-aim-advantage
+  #: 留空 = 用 out 目录名 + 时间戳（`out-1204-1230`）。同一天跑多次靠它区分。
+  run_name: null
+  tags: [aim_advantage, aim]
+  #: 本地 run 目录。wandb 会在它下面再建一个 `wandb/`（`offline-run-*` 之类）。
+  dir: .build/aim_advantage
