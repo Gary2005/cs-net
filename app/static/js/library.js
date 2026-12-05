@@ -1065,12 +1065,16 @@ async function refreshJobs() {
     badge.textContent = pending;
     badge.classList.toggle('hidden', pending === 0);
 
-    // 有任务完成时刷新列表（签名变化 = 状态变了）。
+    // 有任务完成时刷新列表（签名变化 = 状态变了）。AI 批量分析也是任务，
+    // 所以「还有几场没缓存」的数字跟着一起刷新。
     const sig = (r.jobs || []).map((j) => `${j.id}:${j.state}`).join('|');
     if (S.lastJobSig && sig !== S.lastJobSig) {
       const finished = (r.jobs || []).some((j) =>
         (j.state === 'done' || j.state === 'error'));
-      if (finished) load({ keepSelection: true });
+      if (finished) {
+        load({ keepSelection: true });
+        loadAiStatus();
+      }
     }
     S.lastJobSig = sig;
 
@@ -1266,6 +1270,84 @@ const MAP_BANNER = setupBanner({
   },
 });
 
+// ── AI 预分析：一键补齐库里缺的缓存 ─────────────────────────────────────────
+//
+// 回放页和统计页都是"点哪算哪"：一个回合冷分析十几秒，一整场几分钟。顶栏这个
+// 按钮把库里还没缓存的 Demo 排进 AI 队列（后台逐个算，中途点开回放最多等当前
+// 这一场），算完就落盘。状态来自 /api/library/ai：它只碰文件系统，所以页面
+// 一打开就能问，不会为了一个数字去加载模型。
+
+async function loadAiStatus() {
+  let st = null;
+  try {
+    st = await api('/api/library/ai');
+  } catch {
+    return null;   // 老后端 / 网络抖动：按钮留在默认态，页面照常用
+  }
+  renderAiStatus(st);
+  return st;
+}
+
+function renderAiStatus(st) {
+  const btn = $('btn-ai-all');
+  const badge = $('ai-badge');
+  if (!btn || !badge) return;
+  const pending = Number(st.pending || 0);
+  const job = st.job || null;
+  const running = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+
+  badge.textContent = pending;
+  badge.classList.toggle('hidden', pending <= 0);
+  // 没有权重时**不**禁掉按钮：点一下就能从 503 里拿到"去下权重"的那句人话，
+  // 比一个灰按钮 + 悬停提示更容易发现。
+  btn.disabled = running || pending <= 0;
+  if (running) {
+    const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
+    btn.title = `${t('lib.topbar.aiRunning')}${pct} · ${job.step || ''}`;
+  } else {
+    btn.title = st.ok ? t('lib.topbar.aiTitle') : (st.reason || t('lib.topbar.aiTitle'));
+  }
+}
+
+async function runAiAll() {
+  const btn = $('btn-ai-all');
+  btn.disabled = true;
+  try {
+    const r = await post('/api/library/ai/prewarm');
+    if (!r.job_id) {
+      toast(t('lib.toast.aiNone'), 'ok');
+      await loadAiStatus();
+      return;
+    }
+    toast(r.already
+      ? t('lib.toast.aiAlready', { n: r.pending || 0 })
+      : t('lib.toast.aiQueued', { n: r.queued || 0 }));
+    openDrawer();
+    startJobPolling();
+    pollJobUntilDone(r.job_id, (job) => {
+      if (job.state === 'running' || job.state === 'queued') {
+        const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
+        btn.title = `${t('lib.topbar.aiRunning')}${pct} · ${job.step || ''}`;
+        return;
+      }
+      if (job.state === 'done') {
+        const s = job.result || {};
+        const failed = Number(s.failed || 0);
+        toast(t('lib.toast.aiDone', { ok: s.ok || 0 })
+          + (failed ? t('lib.toast.failedTail', { n: failed }) : ''),
+          failed ? 'error' : 'ok');
+        load();
+      } else if (job.state === 'error') {
+        toast(t('lib.toast.aiFail', { msg: job.error || job.step }), 'error');
+      }
+      loadAiStatus();
+    });
+  } catch (err) {
+    toast(t('lib.toast.aiFail', { msg: err.message }), 'error');
+    loadAiStatus();
+  }
+}
+
 // ── 设置弹窗 ──────────────────────────────────────────────────────────────
 
 let CFG = null;
@@ -1285,6 +1367,7 @@ async function openSettings() {
   $('sampling-interval').value = s.interval ?? 0.25;
   $('sampling-stride').value = s.stride ?? 8;
   $('auto-extract').checked = CFG.auto_extract !== false;
+  $('auto-ai').checked = CFG.auto_ai !== false;
   $('make-thumbnails').checked = CFG.make_thumbnails !== false;
   $('fetch-avatars').checked = CFG.fetch_avatars !== false;
   $('avatar-ttl').value = CFG.avatar_ttl_days ?? 7;
@@ -1389,6 +1472,7 @@ async function saveSettings() {
         stride: Number($('sampling-stride').value) || 8,
       },
       auto_extract: $('auto-extract').checked,
+      auto_ai: $('auto-ai').checked,
       make_thumbnails: $('make-thumbnails').checked,
       fetch_avatars: $('fetch-avatars').checked,
       avatar_ttl_days: Number($('avatar-ttl').value) || 7,
@@ -1448,6 +1532,7 @@ function bindEvents() {
   $('btn-delete-selected').onclick = deleteSelected;
 
   $('btn-scan').onclick = scanNow;
+  $('btn-ai-all').onclick = runAiAll;
   $('btn-upload').onclick = () => $('file-input').click();
   $('btn-upload-more').onclick = () => $('file-input').click();
   $('file-input').onchange = (ev) => {
@@ -1542,8 +1627,9 @@ async function init() {
   bindEvents();
   $('sort').value = S.sort;
   await load();
-  // 仓库里缺的东西（AI 权重 / 地图几何）各问一次本地状态，缺了就出横幅
-  await Promise.all([MODEL_BANNER.load(), MAP_BANNER.load()]);
+  // 仓库里缺的东西（AI 权重 / 地图几何）各问一次本地状态，缺了就出横幅；
+  // 顺手问一次"还有几场 Demo 没有 AI 缓存"，顶栏那个按钮的角标就是它。
+  await Promise.all([MODEL_BANNER.load(), MAP_BANNER.load(), loadAiStatus()]);
   // 打开页面时后台可能还有任务在跑（比如上次的提取），把轮询接上
   const jobs = await refreshJobs();
   if (jobs.pending > 0) startJobPolling();

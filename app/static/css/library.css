@@ -83,6 +83,8 @@ body {
 }
 .btn-glass:hover { background: rgba(56,189,248,0.14); border-color: rgba(56,189,248,0.4); }
 .btn-glass.accent { border-color: rgba(56,189,248,0.3); }
+.btn-glass:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-glass:disabled:hover { background: rgba(255,255,255,0.05); border-color: var(--panel-border); }
 
 .btn-primary {
   color: #04121c; font-weight: 600;

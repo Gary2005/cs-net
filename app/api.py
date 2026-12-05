@@ -531,6 +531,42 @@ def api_refresh(demo_id: int):
     return jsonify({"job_id": job.id})
 
 
+# ── AI 预分析：一键补齐库里缺的缓存 ──────────────────────────────────────────
+#
+# 回放页和统计页都是"点哪算哪"，第一次冷分析一个回合要十几秒、一整场要几分钟。
+# 这两个接口把"库里还没有 AI 缓存的 Demo"一次排进 AI 队列，算完就落盘，之后
+# 点开任何一场都是现成的（见 app/ai/prewarm.py 为什么是逐个提交而不是一个大任务）。
+
+
+@bp.get("/api/library/ai")
+def api_ai_status():
+    """还有几场没缓存、批量任务在不在跑。
+
+    只碰文件系统，不加载权重：库页面一打开就会问，这里不能有秒级的 import。
+    """
+    from .ai import prewarm
+
+    return jsonify(prewarm.status(stride=request.args.get("stride", type=int)))
+
+
+@bp.post("/api/library/ai/prewarm")
+def api_ai_prewarm():
+    """把库里所有还没有 AI 缓存的 Demo 排进 AI 队列。
+
+    连点两下返回同一个 `job_id`（`already: true`）；全都缓存过了就
+    `job_id: null`。没有权重 / 没有 torch → 503 + `kind="models"`，界面拿去
+    引导用户下载权重。
+    """
+    from .ai import prewarm
+    from .ai.models import ModelUnavailable
+
+    try:
+        result = prewarm.queue_batch(stride=request.args.get("stride", type=int))
+    except ModelUnavailable as exc:
+        return jsonify({"error": str(exc), "kind": "models"}), 503
+    return jsonify(result)
+
+
 # ── upload ───────────────────────────────────────────────────────────────────
 
 
@@ -789,7 +825,7 @@ def api_config_get():
 def api_config_put():
     body = _body()
     allowed = {
-        "watched_players", "sampling", "auto_extract",
+        "watched_players", "sampling", "auto_extract", "auto_ai",
         "make_thumbnails", "watch_enabled", "watch_interval_sec",
         "fetch_avatars", "avatar_ttl_days",
     }
@@ -840,16 +876,22 @@ def _job_queues():
     """(名字, 管理器) —— 抽屉里要看到的**所有**后台队列。
 
     提取/扫描/头像/下载在 `app.jobs.manager`；AI 分析（单回合、整场统计、玩家
-    数据）在 `app.ai.queue.manager`。两个队列各有自己的 worker（AI 一算就是几
-    分钟，不能排在 60 秒的提取后面），但用户只该在**一个**地方看到它们，所以
-    列表和计数在这里合并。
+    数据）在 `app.ai.queue.manager`；库页面「AI 分析」的批量控制器在
+    `app.ai.prewarm.manager`（它只是在等 AI 队列，自己不算东西）。三个队列各有
+    自己的 worker（AI 一算就是几分钟，不能排在 60 秒的提取后面），但用户只该在
+    **一个**地方看到它们，所以列表和计数在这里合并。
 
     懒 import `app.ai.queue`：它只 import `app.jobs`，不会把 torch 拖进库页面的
-    启动路径。
+    启动路径。`app.ai.prewarm` 同理（判断"有没有缓存"只碰文件系统）。
     """
+    from .ai import prewarm
     from .ai import queue as ai_queue
 
-    return (("extract", jobs.manager), ("ai", ai_queue.manager))
+    return (
+        ("extract", jobs.manager),
+        ("ai", ai_queue.manager),
+        ("ai-batch", prewarm.manager),
+    )
 
 
 @bp.get("/api/library/jobs")

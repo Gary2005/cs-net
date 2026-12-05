@@ -62,14 +62,19 @@ y 个 T，每个 CT `+d[k]/x`、每个 T `-d[k]/y`（涨落之后才死的人也
 
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
 from visualizer.stats import duel_kills
+
+from .cache import (
+    CACHE_VERSION,
+    MATCH_VERSION,
+    match_cache_path,
+    read_match_cache,
+    write_match_cache,
+)
 
 #: 对枪评分取"击杀发生前几秒"的模型预测。
 KILL_PROBE_SEC = 2.0
@@ -401,56 +406,10 @@ def combine(entries: list[dict]) -> dict:
 # ═══════════════════════════════════════════════════════════════════════════
 # 一场比赛：把每个回合的预测接起来 + 落盘缓存
 # ═══════════════════════════════════════════════════════════════════════════
-
-#: 比赛级缓存的格式版本。`service.CACHE_VERSION` 变了（回合载荷换口径）时这个
-#: 汇总也会过期，所以文件里连那个版本号一起存，读的时候比一下。
-#:   v3：回合影响力记到「涨落之前」那一帧的存活名单上，某队全灭后沿用最后一个
-#:       还有人活着的帧
-MATCH_VERSION = 3
-
-
-def match_cache_path(demo: str, model_key: str, stride: int,
-                     root=None):
-    """`app/data/ai/<demo>/<models>_s<stride>_match.json`。
-
-    和回合缓存放在同一个目录：一场比赛的全部分析产物（回合载荷 + 汇总）在一起，
-    删 `app/data/ai` 就一起没了。
-    """
-    from .service import cache_root
-
-    base = Path(root) if root is not None else cache_root()
-    return base / demo / f"{model_key}_s{stride}_match.json"
-
-
-def read_match_cache(path: Path, *, round_version: int):
-    """读比赛级缓存；版本不对 / 文件坏了 / 回合缓存已经换代 → None。"""
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    if payload.get("version") != MATCH_VERSION:
-        return None
-    if int(payload.get("round_version") or 0) != int(round_version):
-        return None
-    if not payload.get("ok"):
-        return None
-    payload["cached"] = True
-    return payload
-
-
-def write_match_cache(path: Path, payload: dict) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        os.replace(tmp, path)
-    except OSError as exc:  # 缓存写不进去不该让统计失败
-        print(f"[ai] 比赛级缓存写入失败（不影响本次结果）：{exc}", flush=True)
+#
+# 比赛级缓存的路径 / 版本 / 读写都在 `app.ai.cache`（`MATCH_VERSION` 也在那儿）：
+# 库里"还有哪几场没有 AI 缓存"的查询要读同一份文件，不该为此 import numpy 和
+# 这里的统计代码。上面的 import 把三个名字原样留在这个模块里。
 
 
 def predict_match(
@@ -510,7 +469,7 @@ def predict_match(
         "ok": True,
         "cached": False,
         "version": MATCH_VERSION,
-        "round_version": service.CACHE_VERSION,
+        "round_version": CACHE_VERSION,
         "stride": stride,
         "model_key": service.Predictor.instance().model_key,
         "map": (data.get("meta") or {}).get("map"),

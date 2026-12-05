@@ -115,6 +115,10 @@ side-channel binary, browser, unrar); run it if something looks off.
    person stays highlighted whichever platform (or in-game name) they play under.
 5. **Turn on AI** — bottom of the replay page: **AI 预测面板** (round win chance,
    per-player five heads) and **AI 对枪** (who wins the next duel, as an arc).
+   Demos that have never been analyzed can be cached in one go from the library's
+   top bar: **AI analysis / AI 分析** (the badge counts what is still missing).
+   **Run AI analysis after ingest** in Settings is on by default, so a freshly
+   extracted demo is queued right away and replays / stats open without waiting.
 6. **Share** — the match stats dialog and the player profile both have a
    **分享图片 / Share image** button that exports a PNG with the logo and the
    project link. Warmup kills are excluded from every number: some platforms

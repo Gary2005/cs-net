@@ -469,6 +469,27 @@ def unfinished_ids(db_path: Optional[Path] = None) -> list[int]:
     ]
 
 
+def ai_analysis_rows(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Rows AI analysis can work on: the ones whose ``.csz`` is on disk.
+
+    Newest first, because "打开刚打完的一场看看" is the common case and the
+    prewarm job walks this list in order.  ``total_rounds`` is only used to
+    decide whether every round's cache file is present, so a hand-edited or
+    unknown value does not exclude a row.
+
+    The status is deliberately *not* filtered: a row that failed extraction can
+    still have a usable ``.csz`` from an earlier run, and refusing to analyze it
+    would be a worse outcome than analyzing it.
+    """
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, filename, display_name, map_name, csz_path, total_rounds "
+            "FROM demo_files WHERE csz_path IS NOT NULL AND csz_path <> '' "
+            "ORDER BY added_at DESC, id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows if Path(r["csz_path"]).is_file()]
+
+
 def all_md5(db_path: Optional[Path] = None) -> set[str]:
     with connect(db_path) as conn:
         return {

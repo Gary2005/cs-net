@@ -72,6 +72,10 @@ Step 'AI prediction (pairing / windows / cache / api)' 'app/tests/test_ai.py'
 # per-match aggregate + its disk cache, and the two player-profile endpoints.
 # Uses hand-computed fixtures, so no GPU and no real checkpoints.
 Step 'AI stats (impact / position / duel score)'       'app/tests/test_ai_stats.py'
+# 库页面「AI 分析」：库里哪些 Demo 还没有缓存、批量排队（逐个提交、可去重）、
+# 入库后自动分析，以及 /api/library/ai* 两条路由。模型入口换成假的，
+# 所以既不加载权重也不跑推理。
+Step 'AI prewarm (one-click cache / auto after ingest)' 'app/tests/test_ai_prewarm.py'
 # scripts/download_models.py (mirror fallback, resume, size checks) and the two
 # /api/ai/models* routes.  A local HTTP server impersonates the HF repo, so this
 # neither downloads 665 MB nor needs the real checkpoints.

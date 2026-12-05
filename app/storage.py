@@ -26,11 +26,20 @@ from typing import Any, Iterable
 from . import config, db
 
 #: Everything the settings page is allowed to wipe, in display order.
-CLEANABLE = ("csz", "thumbs", "avatars", "recycle")
+CLEANABLE = ("csz", "thumbs", "avatars", "ai", "recycle")
 
 
 def recycle_dir() -> Path:
     return config.DATA_DIR / "recycle"
+
+
+def ai_cache_dir() -> Path:
+    """`app/data/ai/`：逐回合的 AI 预测 + 每场的汇总（见 :mod:`app.ai.cache`）。
+
+    是个函数而不是常量：测试把 ``DATA_DIR`` 指到临时目录时，模块常量早就定死
+    在 import 那一刻了。
+    """
+    return Path(config.DATA_DIR) / "ai"
 
 
 def _measure(root: Path) -> tuple[int, int]:
@@ -105,6 +114,7 @@ def overview() -> dict[str, Any]:
         _entry("csz", "提取文件 .csz", config.CSZ_DIR, "清掉后需要重新提取"),
         _entry("thumbs", "雷达缩略图", config.THUMB_DIR, "清掉后会按需重建"),
         _entry("avatars", "Steam 头像", config.AVATAR_DIR, "清掉后会重新从 Steam 取"),
+        _entry("ai", "AI 预测缓存", ai_cache_dir(), "清掉后打开 AI 面板会重新计算"),
         _entry("recycle", "回收站", recycle_dir(), "清掉后无法恢复"),
         _db_entry(),
     ]
@@ -167,10 +177,17 @@ def _clean_recycle() -> dict[str, Any]:
     return _unlink_tree(recycle_dir())
 
 
+def _clean_ai() -> dict[str, Any]:
+    # The cache directory *is* the cache: nothing on the rows points at it, and
+    # the next prediction recomputes whatever it needs (see app/ai/cache.py).
+    return _unlink_tree(ai_cache_dir())
+
+
 _CLEANERS = {
     "csz": _clean_csz,
     "thumbs": _clean_thumbs,
     "avatars": _clean_avatars,
+    "ai": _clean_ai,
     "recycle": _clean_recycle,
 }
 

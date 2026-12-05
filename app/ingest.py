@@ -352,6 +352,30 @@ def scan_roots(
 # ── the extraction pipeline ──────────────────────────────────────────────────
 
 
+def _queue_auto_ai(demo_id: int, job: Optional[jobs.Job] = None,
+                   cfg: Optional[config.Config] = None) -> Optional[str]:
+    """入库之后自动排一次 AI 分析（设置项 ``auto_ai``，默认开）。
+
+    单独一个函数只为了能直接测：``run_extraction`` 本身要真的解析一份 demo。
+    没下权重 / 没装 torch 时 :func:`app.ai.prewarm.queue_demo` 安静返回 ``None``
+    —— AI 的可用性不该拖垮提取，装好权重后在库页面点一次「AI 分析」就能把历史
+    的补上。任何意外也只打印，提取已经成功了。
+    """
+    cfg = config.Config() if cfg is None else cfg
+    if not cfg.get("auto_ai", True):
+        return None
+    try:
+        from .ai import prewarm
+
+        job_id = prewarm.queue_demo(demo_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ai] demo {demo_id} 排队失败：{type(exc).__name__}: {exc}")
+        return None
+    if job_id and job is not None:
+        job.set_step("已排队 AI 分析", 0.98)
+    return job_id
+
+
 def _ticker(job: jobs.Job, base: str):
     """Context manager that keeps a job's step text counting up while it blocks.
 
@@ -509,6 +533,11 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
         avatars.queue_sync()
     except Exception as exc:  # noqa: BLE001 - a face must never fail an extract
         print(f"[avatars] 排队失败：{type(exc).__name__}: {exc}")
+
+    # AI 预测：设置里的「入库后自动运行 AI」（`auto_ai`，默认开）就是这一行。
+    # 排队而不是在这里算：一整场要几分钟，而提取队列还要收下一个 demo；推理在
+    # 另一个队列里跑（见 app/ai/queue.py）。
+    _queue_auto_ai(demo_id, job, cfg)
 
     job.set_step("完成", 1.0)
     return {
@@ -704,11 +733,18 @@ def delete_csz_if_unreferenced(csz_path: Optional[str],
         ).fetchone()["n"]
     if others:
         return False
+    from . import obstruction as _obstruction
+    from .ai import cache as _ai_cache
+
+    # AI 缓存目录名带 `.csz` 的 size+mtime，所以要在 unlink **之前**算出来。
+    # 不清的话每删一场就在 app/data/ai/ 里留一个再也访问不到的目录。
+    try:
+        _ai_cache.discard(csz_path)
+    except Exception as exc:  # noqa: BLE001 - 清缓存失败不该挡住删除
+        print(f"[ai] 缓存目录清理失败（不影响删除）：{type(exc).__name__}: {exc}")
     try:
         Path(csz_path).unlink(missing_ok=True)
     except OSError:
         return False
-    from . import obstruction as _obstruction
-
     _obstruction.discard(csz_path)
     return True

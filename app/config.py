@@ -281,6 +281,10 @@ DEFAULTS: dict[str, Any] = {
     "watched_players": [],      # names highlighted in the UI
     "sampling": {"mode": "tick", "interval": 0.25, "stride": 8},
     "auto_extract": True,       # extract to .csz as soon as a demo is ingested
+    # Also run the AI prediction for a freshly extracted demo and keep the result
+    # on disk (see app/ai/prewarm.py).  On by default: the point of the cache is
+    # that opening a replay or the stats page is instant.
+    "auto_ai": True,
     "make_thumbnails": True,
     "extract_workers": 1,
     # Steam avatars.  A demo carries SteamID64s, not pictures, so these are

@@ -992,6 +992,65 @@ def test_replay_ai_overlay() -> None:
           "/api/ai/round/<int:idx>" in served)
 
 
+def test_ai_prewarm_wiring() -> None:
+    """库页面的「AI 分析」按钮 + 设置里的「入库后自动运行 AI 分析」。
+
+    数据层在 ``app/tests/test_ai_prewarm.py``。这里只查"线接上了没有"：
+    按钮 / 角标 / 复选框都在模板里，``library.js`` 打的接口真的有人服务，
+    关掉后也真的会存回配置。少一根就是浏览器里"点了没反应"。
+    """
+    print("\nAI prewarm wiring")
+    html = LIB_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    css = LIB_CSS.read_text(encoding="utf-8")
+
+    check("the topbar has the one-click button", 'id="btn-ai-all"' in html)
+    check("with a pending-count badge", 'id="ai-badge"' in html)
+    check("the button label is translated", 'data-i18n="lib.topbar.ai"' in html)
+    check("and carries a translated tooltip", 'data-i18n-title="lib.topbar.aiTitle"' in html)
+
+    check("library.js reads the prewarm status", "api('/api/library/ai')" in js)
+    check("the button queues the batch",
+          "post('/api/library/ai/prewarm')" in js)
+    check("the button is bound", "$('btn-ai-all').onclick = runAiAll;" in js)
+    check("the status is asked for on page load", "loadAiStatus()" in js
+          and re.search(r"await Promise\.all\(\[[^\]]*loadAiStatus\(\)", js) is not None)
+    check("and refreshed when a job finishes",
+          re.search(r"if \(finished\) \{[\s\S]{0,120}?loadAiStatus\(\);", js) is not None)
+    check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
+
+    check("the settings modal has the auto-AI checkbox", 'id="auto-ai"' in html)
+    check("library.js reads the saved value", "CFG.auto_ai !== false" in js)
+    check("and sends it back", "auto_ai: $('auto-ai').checked" in js)
+    check("the option is explained", 'data-i18n="lib.settings.autoAiNote"' in html)
+
+    print("\nthe API behind the button")
+    saved = {k: getattr(config, k) for k in
+             ("DATA_DIR", "CONFIG_PATH", "LIBRARY_DB", "CSZ_DIR", "THUMB_DIR",
+              "AVATAR_DIR")}
+    with scratch() as tmp:
+        config.DATA_DIR = tmp
+        config.CONFIG_PATH = tmp / "config.json"
+        config.LIBRARY_DB = tmp / "library.db"
+        config.CSZ_DIR = tmp / "csz"
+        config.THUMB_DIR = tmp / "thumbs"
+        config.AVATAR_DIR = tmp / "avatars"
+        for d in (config.CSZ_DIR, config.THUMB_DIR, config.AVATAR_DIR):
+            d.mkdir(parents=True, exist_ok=True)
+        try:
+            from app.server import create_app
+            app = create_app(start_background=False)
+            served = flask_paths(app)
+        finally:
+            for k, v in saved.items():
+                setattr(config, k, v)
+
+    check("the server serves the status endpoint", "/api/library/ai" in served,
+          "not in the url_map")
+    check("the server serves the prewarm endpoint",
+          "/api/library/ai/prewarm" in served, "not in the url_map")
+
+
 def test_i18n_wiring() -> None:
     """中英切换：四页都接上同一个运行时，且默认仍然是中文。
 
@@ -1053,6 +1112,7 @@ def main() -> int:
     test_replay_has_no_upload_page()
     test_replay_stats_panel()
     test_replay_ai_overlay()
+    test_ai_prewarm_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")
     if _failed:

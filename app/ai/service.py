@@ -71,7 +71,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import threading
 import time
@@ -83,6 +82,15 @@ import numpy as np
 
 from . import models as model_lib
 from . import stats as stats_mod
+from .cache import (
+    CACHE_VERSION,
+    DEFAULT_STRIDE,
+    cache_path,
+    cache_root,
+    demo_key,
+    read_round_cache as _read_cache,
+    write_round_cache as _write_cache,
+)
 from .features import AIM_WINDOW, AiFeaturesError, RoundTensors, build_round_tensors
 from .models import ModelUnavailable
 
@@ -93,26 +101,9 @@ if str(_PKG_ROOT) not in sys.path:
 from scripts.training_data.features import round_events  # noqa: E402
 from scripts.training_data.tasks._util import last_alive  # noqa: E402
 
-#: 网页上的时间分辨率：每 16 个采样点（逐 tick 的 demo 就是 4 Hz）算一次。
-#: 4 Hz 对"看一眼谁要打起来"足够了，而代价是下面这些数的线性函数：
-#: 6800 采样的回合 ≈ 427 个预测点，spatial 约 2.5 s（aim 与采样点无关，一枪一次）。
-DEFAULT_STRIDE = 16
-
-#: 结果 JSON 的格式版本。改了 payload 结构就 +1，旧缓存自动作废。
-#:   v2：spatial 多了 `can_kill`、对枪改成"死前 3 秒的真实击杀双方"、去掉 `conf`
-#:   v3：回合结束那一枪（`t = ticks[-1] + 1`）也算一场对枪，见 `_round_kills`
-#:   v4：多了 `stats`（AI 数据统计：击杀/回合影响力、站位风险、对枪评分），
-#:       见 `app/ai/stats.py`
-#:   v5：回合影响力改成「逐采样点胜率涨落按在场人数均分」，`stats` 里的
-#:       `death_sum` / `death_n` 没了
-#:   v6：回合影响力改记到「涨落之前」那一帧的存活名单上，某队全灭后沿用最后一个
-#:       还有人活着的帧
-#:   v7：aim 改成一枪一条窗口（锚在击杀帧、193 帧）、弧线画死前 2 秒、对枪评分取
-#:       同一条窗口的第 65 列 —— 预测值全变了，旧缓存必须作废
-#:   v8：烟雾遮挡缓存修好了（烟散了不再按有烟算），`obstruction` 这个模型输入变了，
-#:       同一份 csz 的预测值跟着变 —— 旧缓存必须作废。顺带把 `app/ai/stats.py` 的
-#:       比赛级缓存一起作废（那边用同一个 `round_version`）。
-CACHE_VERSION = 8
+#: `DEFAULT_STRIDE` / `CACHE_VERSION` 在 `app.ai.cache` 里：缓存文件名带着它们，
+#: 而"库里哪些 Demo 已经有缓存"那个查询不该为了拿两个常数把整个推理栈 import
+#: 进来（实测 ~2 s）。这里重新 import 一遍，`service.DEFAULT_STRIDE` 照旧可用。
 
 #: 弧线在屏幕上画多长（秒）：从**死前 2 秒**画到击杀那一帧。
 #:
@@ -581,15 +572,8 @@ def probe_value(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 缓存
+# 缓存（路径 / 键 / 读写都在 `app.ai.cache`）
 # ═══════════════════════════════════════════════════════════════════════════
-
-
-def cache_root() -> Path:
-    """`app/data/ai/`（跟着 `config.DATA_DIR` 走，测试可以把它指到临时目录）。"""
-    from .. import config
-
-    return Path(config.DATA_DIR) / "ai"
 
 
 def _legacy_model_key(
@@ -645,71 +629,6 @@ def _migrate_legacy_model_prefix(
             moved += 1
     if moved:
         _log(f"AI 缓存前缀迁移 {old_key} -> {new_key}（{moved} 个文件）")
-
-
-def demo_key(csz_path: Optional[str | Path], data: dict) -> str:
-    """".csz 的 size+mtime" 的短哈希；没有文件时退回"内容形状"。
-
-    这一份**故意还带 mtime**（权重那一侧已经换成内容指纹了）：`.csz` 是本机
-    产物，"重新解析"就是真的换了文件，让缓存作废是对的。换成内容指纹要再搬一遍
-    `app/data/ai/<demo>/` 和 `app/data/stats/` 的目录名，收益只是"重提取出一份
-    一模一样的 .csz 也能命中" —— 不值。
-
-    形状回退只用于 `/api/load` 直接吃内存的情况（现在的流程都会落 .csz），
-    所以不追求唯一 —— 但同一个形状的两场比赛会共用缓存，这一点必须写在
-    docstring 里，别当成 bug。
-    """
-    path = Path(csz_path) if csz_path else None
-    try:
-        if path is not None and path.is_file():
-            st = path.stat()
-            raw = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
-            return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-    except OSError:
-        pass
-    rounds = data.get("rounds") or []
-    raw = "|".join(
-        [
-            str((data.get("meta") or {}).get("map")),
-            str(data.get("format")),
-            str(len(rounds)),
-            str(sum(len(r.get("ticks") or []) for r in rounds)),
-        ]
-    )
-    return "shape-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
-
-
-def cache_path(
-    demo: str, model_key: str, stride: int, round_idx: int, root: Optional[Path] = None
-) -> Path:
-    base = Path(root) if root is not None else cache_root()
-    return base / demo / f"{model_key}_s{stride}_r{round_idx}.json"
-
-
-def _read_cache(path: Path) -> Optional[dict[str, Any]]:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict) or payload.get("version") != CACHE_VERSION:
-        return None
-    if not payload.get("ok"):
-        return None
-    payload["cached"] = True
-    return payload
-
-
-def _write_cache(path: Path, payload: dict[str, Any]) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        os.replace(tmp, path)
-    except OSError as exc:  # 缓存写不进去不该让预测失败
-        _log(f"缓存写入失败（不影响本次结果）：{exc}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════

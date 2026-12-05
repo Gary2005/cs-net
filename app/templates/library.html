@@ -34,6 +34,10 @@
     <button id="btn-scan" class="btn-glass" data-i18n-title="lib.topbar.scanTitle" title="立即扫描所有已启用的监听目录">
       <span class="ico">⟳</span> <span data-i18n="lib.topbar.scan">扫描</span>
     </button>
+    <button id="btn-ai-all" class="btn-glass" data-i18n-title="lib.topbar.aiTitle" title="把库里还没有 AI 缓存的 Demo 一次分析完，结果写进缓存">
+      <span class="ico">✦</span> <span data-i18n="lib.topbar.ai">AI 分析</span>
+      <span id="ai-badge" class="badge hidden">0</span>
+    </button>
     <button id="btn-activity" class="btn-glass" data-i18n-title="lib.topbar.tasksTitle" title="后台任务">
       <span class="ico">⚙</span> <span data-i18n="lib.topbar.tasks">任务</span>
       <span id="job-badge" class="badge hidden">0</span>
@@ -223,8 +227,10 @@
         <p class="sect-note"><span data-i18n="lib.settings.samplingNote">下蹲过渡约 200 ms（13 tick），降采样会把它丢掉。想看完整蹲起就不要降采样。</span></p>
         <div class="row-inline">
           <label class="chk"><input type="checkbox" id="auto-extract"> <span data-i18n="lib.settings.autoExtract">发现新 demo 后自动提取</span></label>
+          <label class="chk"><input type="checkbox" id="auto-ai"> <span data-i18n="lib.settings.autoAi">入库后自动运行 AI 分析</span></label>
           <label class="chk"><input type="checkbox" id="make-thumbnails"> <span data-i18n="lib.settings.thumbnails">生成雷达缩略图</span></label>
         </div>
+        <p class="sect-note" data-i18n="lib.settings.autoAiNote">AI 分析排队进行，一场比赛要几分钟。算完打开回放和统计页就不用再等。</p>
       </section>
 
       <section class="sect">

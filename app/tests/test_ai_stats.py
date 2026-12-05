@@ -436,8 +436,12 @@ def test_routes() -> None:
 
         tmp = Path(tempfile.gettempdir()) / f"aistats-{uuid.uuid4().hex[:12]}"
         tmp.mkdir()
-        saved_root = service.cache_root
-        service.cache_root = lambda: tmp
+        # 缓存根只有 `app.ai.cache.cache_root()` 一个地方说了算（`service` 只是
+        # 把它 re-export 出来）；改 `service.cache_root` 不会再影响写盘路径。
+        from app.ai import cache as ai_cache
+
+        saved_root = ai_cache.cache_root
+        ai_cache.cache_root = lambda: tmp
         try:
             r = client.get("/api/ai/stats")
             check("整场统计 → 200", r.status_code == 200, str(r.status_code))
@@ -458,7 +462,7 @@ def test_routes() -> None:
             check("两次的结果一样",
                   payload2["players"][0]["duel_score"] == payload["players"][0]["duel_score"])
         finally:
-            service.cache_root = saved_root
+            ai_cache.cache_root = saved_root
 
         # ── 玩家页：传统统计 ──────────────────────────────────────────
         fake_stats = {
