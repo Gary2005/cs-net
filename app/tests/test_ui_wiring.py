@@ -495,18 +495,16 @@ def visible_text(path: Path) -> str:
 
 
 def test_delete_is_consistent() -> None:
-    """Single and batch delete must be the same operation.
+    """Single and batch delete go through one dialog, and it has one answer.
 
     They used to diverge: the per-card button deleted immediately while the
-    batch button asked, and the batch dialog abused ``confirm()`` so that
+    batch button asked, and the batch dialog abused `confirm()` so that
     "Cancel" meant "delete the record but keep the .dem".  Both now go through
     one dialog, and that dialog must be closable from every exit.
 
-    The dialog then offered two side-by-side buttons ("keep" / "move to
-    recycle"), which read as two options to pick between rather than a default
-    with an exception.  It is now one confirm button plus a checkbox that is
-    unchecked every time the dialog opens: the .dem survives unless the user
-    opts in.
+    The dialog no longer offers a checkbox at all: the library deletes only the
+    files it owns (inside the library folder) and never touches the user's own
+    demo, so there is nothing to ask.
     """
     print("\ndelete flow")
     js = LIB_JS.read_text(encoding="utf-8")
@@ -524,12 +522,12 @@ def test_delete_is_consistent() -> None:
     check("both share one delete implementation",
           code.count("await doDelete(") == 2, f"{code.count('await doDelete(')}")
 
-    # A cancelled dialog must not delete anything.  The guard has to compare
-    # against null: the dialog resolves `false` for "keep the .dem", and a
-    # truthiness check would silently turn that into a cancel.
+    # A cancelled dialog must not delete anything.  The dialog resolves 	rue
+    # on confirm and null when dismissed; a truthiness check on null is what
+    # keeps "closed the window" from meaning "deleted it".
     check("cancel returns early",
-          code.count("if (withFile === null) return;") == 2,
-          f"{code.count('if (withFile === null) return;')}")
+          code.count("if (!ok) return;") == 2,
+          f"{code.count('if (!ok) return;')}")
 
     # Selection survives pagination, so the dialog must not pretend S.items is
     # the whole selection.
@@ -539,28 +537,17 @@ def test_delete_is_consistent() -> None:
     print("\ndelete dialog exits")
     check("the dialog exists and starts hidden",
           re.search(r'id="delete-modal"[^>]*class="[^"]*hidden', html) is not None)
-    for el in ("btn-del-confirm", "btn-del-cancel", "del-with-file", "del-with-file-label"):
+    for el in ("btn-del-confirm", "btn-del-cancel"):
         check(f"the dialog has {el}", f'id="{el}"' in html)
     check("the dialog can be dismissed with data-close",
           'data-close="delete-modal"' in html)
-    check("the .dem checkbox is a checkbox, not a button",
-          (lambda m: m is not None and 'type="checkbox"' in m.group(0))(
-              re.search(r'<input[^>]*id="del-with-file"[^>]*>', html))
-          and 'id="btn-del-with-file"' not in html,
-          "attribute order must not decide whether this passes")
+    check("no file-removal option is offered any more",
+          "del-with-file" not in html and "del-with-file" not in code)
     check("removing the record is the only confirm action",
           html.count('id="btn-del-confirm"') == 1
           and re.search(r'id="btn-del-confirm"[^>]*class="[^"]*btn-danger', html) is not None)
-    check("the checkbox is never checked in the markup",
-          re.search(r'id="del-with-file"[^>]*\bchecked\b', html) is None,
-          "a pre-checked box makes deleting the .dem the default")
-    check("the checkbox is reset on every open",
-          re.search(r"box\.checked = false", code) is not None)
-    check("the confirm label follows the checkbox",
-          "移除记录并移走 .dem" in I18N_LIB.read_text(encoding="utf-8")
-          and "box.onchange = relabel" in code)
-    check("a useless checkbox is disabled when every source is gone",
-          "box.disabled = fileGone" in code and "fileGone" in code)
+    check("confirm resolves true",
+          "closeDeleteModal(true)" in code)
     check("closing resolves the pending promise",
           "closeDeleteModal(null)" in code and "_deleteResolve = null" in code)
     check("every close path goes through closeDeleteModal",

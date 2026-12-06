@@ -249,32 +249,26 @@ def api_update(demo_id: int):
 
 @bp.delete("/api/library/demo/<int:demo_id>")
 def api_delete(demo_id: int):
-    """Remove a library row.
+    """Remove a library row and the files the library owns for it.
 
-    ``?delete_file=1`` also moves the original ``.dem`` to the recycle bin
-    rather than deleting it outright -- a mis-click should not destroy a 400 MB
-    demo the user may not be able to download again.
+    Nothing outside the library is ever touched: the user's own ``.dem`` stays
+    exactly where it is.  That is the whole point of "the library only keeps
+    what it derives" -- deleting a row must never delete a match the user
+    downloaded once and cannot get back.
 
-    The row's ``.csz`` and thumbnail always go with it: nothing else can reach
-    them once the row is gone (scanning only consults the database), so leaving
-    them behind would just strand files on disk.  ``csz_removed`` is False when
-    another row still points at the same ``.csz``.
+    The row's ``.csz``, thumbnail, AI cache and (when "复制 demo" was on) the
+    copy inside ``demos/`` go with it.  ``csz_removed`` / ``demo_removed`` are
+    False when another row still points at the same file.
     """
     row = db.get_demo(demo_id)
     if row is None:
         return _bad("demo 不存在", 404)
-    delete_file = request.args.get("delete_file") == "1"
-
-    moved = None
-    if delete_file:
-        moved = _recycle(row["path"])
-        if moved is None:
-            return _bad("源文件被占用，无法移动。记录未删除", 409)
 
     removed = db.delete_demo(demo_id)
     if removed is None:
         return _bad("删除失败", 500)
     csz_removed = ingest.delete_csz_if_unreferenced(removed.get("csz_path"))
+    demo_removed = ingest.delete_demo_file_if_unreferenced(removed)
 
     thumb_removed = False
     thumb = removed.get("thumb_path")
@@ -288,30 +282,10 @@ def api_delete(demo_id: int):
 
     return jsonify({
         "deleted": demo_id,
-        "file_moved_to": moved,
-        # _recycle() returns the original path when the file was already gone,
-        # so only a different path means something actually moved.
-        "recycled": moved is not None and moved != row["path"],
         "csz_removed": csz_removed,
+        "demo_removed": demo_removed,
         "thumb_removed": thumb_removed,
     })
-
-
-def _recycle(path: str) -> Optional[str]:
-    """Move a file into ``app/data/recycle/``. Returns the new path, or None."""
-    src = Path(path)
-    if not src.is_file():
-        return str(src)  # already gone; treat as success
-    dest_dir = config.DATA_DIR / "recycle"
-    try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / src.name
-        if dest.exists():
-            dest = dest_dir / f"{src.stem}_{int(time.time())}{src.suffix}"
-        src.replace(dest)
-        return str(dest)
-    except OSError:
-        return None
 
 
 @bp.get("/api/library/thumb/<int:demo_id>")
@@ -818,14 +792,29 @@ def api_config_get():
     data["sampling_label"] = cfg.sampling_label()
     data["maps_available"] = radar.available_maps()
     data["avatars"] = db.avatar_stats()
+    data["library"] = _library_info()
     return jsonify(data)
+
+
+def _library_info() -> dict[str, Any]:
+    """当前打开的库：名字 + 文件夹。界面上标一下，免得两个窗口开着分不清。"""
+    from . import library as _library
+
+    try:
+        marker = _library.read_marker(config.DATA_DIR) or {}
+    except _library.LibraryError:
+        marker = {}
+    return {
+        "name": str(marker.get("name") or config.DATA_DIR.name),
+        "root": str(config.DATA_DIR),
+    }
 
 
 @bp.put("/api/library/config")
 def api_config_put():
     body = _body()
     allowed = {
-        "watched_players", "sampling", "auto_extract", "auto_ai",
+        "watched_players", "sampling", "auto_extract", "auto_ai", "copy_demo",
         "make_thumbnails", "watch_enabled", "watch_interval_sec",
         "fetch_avatars", "avatar_ttl_days",
     }

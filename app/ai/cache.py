@@ -49,7 +49,8 @@ DEFAULT_STRIDE = 16
 #:   v8：烟雾遮挡缓存修好了（烟散了不再按有烟算），`obstruction` 这个模型输入变了，
 #:       同一份 csz 的预测值跟着变 —— 旧缓存必须作废。顺带把 `app/ai/stats.py` 的
 #:       比赛级缓存一起作废（那边用同一个 `round_version`）。
-CACHE_VERSION = 8
+#: v9：键从「绝对路径」换成「库内相对路径」，库文件夹搬家后缓存仍然命中。
+CACHE_VERSION = 9
 
 #: 比赛级缓存的格式版本。`CACHE_VERSION` 变了（回合载荷换口径）时这个汇总也会
 #: 过期，所以文件里连那个版本号一起存，读的时候比一下。
@@ -72,6 +73,20 @@ def cache_root() -> Path:
     return Path(config.DATA_DIR) / "ai"
 
 
+def _key_path(path: Path) -> str:
+    """库内路径用相对形式，库外用绝对形式。
+
+    缓存目录名跟着 ``.csz`` 走，而 ``.csz`` 就在库里；用相对路径算键，整个库
+    文件夹搬到别的盘之后缓存仍然命中，不会留下一堆再也对不上的目录。
+    """
+    from .. import config
+
+    try:
+        return path.resolve().relative_to(Path(config.DATA_DIR).resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(path.resolve())
+
+
 def demo_key(csz_path: Optional[str | Path], data: dict) -> str:
     """".csz 的 size+mtime" 的短哈希；没有文件时退回"内容形状"。
 
@@ -88,7 +103,7 @@ def demo_key(csz_path: Optional[str | Path], data: dict) -> str:
     try:
         if path is not None and path.is_file():
             st = path.stat()
-            raw = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+            raw = f"{_key_path(path)}|{st.st_size}|{st.st_mtime_ns}"
             return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
     except OSError:
         pass

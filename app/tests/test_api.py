@@ -5,7 +5,7 @@ HTTP-level checks for ``/api/library``.
 Everything here runs against a **scratch data directory**, so it needs no demo
 file and never touches the real library.  It covers the surface that the
 end-to-end run cannot cheaply reach: settings round-trips, directory
-validation, the recycle path, and the error responses.
+validation, which files a delete owns, and the error responses.
 
 Run:  python app/tests/test_api.py
 """
@@ -103,10 +103,11 @@ def scratch_app():
                 setattr(config, k, v)
 
 
-def seed(client, tmp: Path, name: str = "a.dem", **fields):
+def seed(client, tmp: Path, name: str = "a.dem", *, path: str | None = None,
+         **fields):
     """Put a row in the library without extracting anything."""
     from app import db
-    path = tmp / name
+    path = Path(path) if path else tmp / name
     if not path.exists():
         path.write_bytes(b"fake demo bytes")
     payload = {"filename": name, "file_size": path.stat().st_size,
@@ -226,16 +227,9 @@ def test_demo_crud(c, tmp: Path) -> None:
     print("\ndelete")
     r = c.delete(f"/api/library/demo/{did}")
     eq("delete ok", r.status_code, 200)
-    eq("nothing recycled (delete_file not set)", r.get_json()["file_moved_to"], None)
-    check("source file kept", (tmp / "a.dem").is_file())
+    eq("the library copy goes with the row", r.get_json()["demo_removed"], True)
+    check("file is gone", not (tmp / "a.dem").is_file())
     eq("library now has 1", c.get("/api/library/stats").get_json()["total"], 1)
-
-    # delete_file=1 moves the .dem into app/data/recycle/
-    did2 = seed(c, tmp, "c.dem")
-    r = c.delete(f"/api/library/demo/{did2}?delete_file=1")
-    moved = Path(r.get_json()["file_moved_to"])
-    check("file moved to recycle", "recycle" in str(moved) and moved.is_file(), str(moved))
-    check("original path is gone", not (tmp / "c.dem").is_file())
 
 
 def test_list_and_filters(c, tmp: Path) -> None:
@@ -345,13 +339,20 @@ def test_watch(c, tmp: Path) -> None:
         "enabled": True, "interval": 5,
     })
     c.put("/api/library/config", json={"auto_extract": False})
-    jid = c.post("/api/library/watch/scan", json={"force": True}).get_json()["job_id"]
-    import time
-    for _ in range(60):
-        st = c.get(f"/api/library/jobs/{jid}").get_json()
-        if st["state"] in ("done", "error"):
-            break
-        time.sleep(0.25)
+    # 先停掉轮询再手动扫描。否则它可能抢在扫描任务前面把两场登记掉，
+    # registered 就变成 0，这条断言以前偶发失败，原因就是这个竞态。
+    from app import watcher as _watcher
+    _watcher.watcher.stop()
+    try:
+        jid = c.post("/api/library/watch/scan", json={"force": True}).get_json()["job_id"]
+        import time
+        for _ in range(60):
+            st = c.get(f"/api/library/jobs/{jid}").get_json()
+            if st["state"] in ("done", "error"):
+                break
+            time.sleep(0.25)
+    finally:
+        _watcher.watcher.start()
     eq("scan job finished", st["state"], "done")
     res = st["result"]
     eq("found both demos", res["scanned"], 2)
@@ -473,7 +474,7 @@ def test_delete_semantics(c, tmp: Path) -> None:
     """The delete response has to say what actually happened on disk.
 
     The UI reports this back to the user verbatim, so a wrong flag here turns
-    into a lie in a toast ("moved to the recycle bin" when nothing moved).
+    into a lie in a toast ("file deleted" when only the record went).
     """
     print("\ndelete: cached artefacts")
     csz = tmp / "shared__deadbeef.csz"
@@ -487,7 +488,7 @@ def test_delete_semantics(c, tmp: Path) -> None:
     check("csz file is gone", not csz.is_file())
     eq("thumb removed", r["thumb_removed"], True)
     check("thumb file is gone", not thumb.is_file())
-    eq("nothing recycled without delete_file", r["recycled"], False)
+    eq("the library copy is reported", r["demo_removed"], True)
 
     print("\ndelete: a .csz shared with another row survives")
     shared = tmp / "shared__cafebabe.csz"
@@ -501,37 +502,24 @@ def test_delete_semantics(c, tmp: Path) -> None:
     eq("last referrer removes it", r["csz_removed"], True)
     check("shared csz gone once unreferenced", not shared.is_file())
 
-    print("\ndelete: recycled only when a file actually moved")
+    print("\ndelete: a demo saved inside the library goes with the row")
     did = seed(c, tmp, "f.dem")
-    r = c.delete(f"/api/library/demo/{did}?delete_file=1").get_json()
-    eq("recycled flag set", r["recycled"], True)
-    eq("file_moved_to points into recycle", "recycle" in r["file_moved_to"], True)
+    r = c.delete(f"/api/library/demo/{did}").get_json()
+    eq("library copy removed", r["demo_removed"], True)
+    check("file is gone", not (tmp / "f.dem").is_file())
 
-    # A row whose source vanished (status "missing") must still be deletable
-    # with delete_file=1, and must not claim it recycled anything.
-    from app import db
-    did = seed(c, tmp, "g.dem")
-    (tmp / "g.dem").unlink()
-    db.update_demo(did, status=db.STATUS_MISSING)
-    r = c.delete(f"/api/library/demo/{did}?delete_file=1")
-    eq("missing source still deletes", r.status_code, 200)
-    eq("missing source reports nothing recycled", r.get_json()["recycled"], False)
-
-    print("\ndelete: a source that cannot be moved aborts the whole delete")
-    did = seed(c, tmp, "h.dem")
-    # Make the recycle *directory* impossible to create.  That reaches the same
-    # OSError branch a file locked by another process takes, but deterministically
-    # -- Windows file locking is not something a test can rely on.
-    recycle = tmp / "recycle"
-    shutil.rmtree(recycle, ignore_errors=True)
-    recycle.write_bytes(b"not a directory")
+    print("\ndelete: a demo outside the library is untouched")
+    outside = tmp.parent / (tmp.name + "-outside")
+    outside.mkdir(exist_ok=True)
     try:
-        r = c.delete(f"/api/library/demo/{did}?delete_file=1")
-        eq("409 when the source cannot be moved", r.status_code, 409)
-        eq("row survives the failure", c.get(f"/api/library/demo/{did}").status_code, 200)
-        check("source file left untouched", (tmp / "h.dem").is_file())
+        src = outside / "g.dem"
+        src.write_bytes(b"user demo")
+        did = seed(c, tmp, "g.dem", path=str(src))
+        r = c.delete(f"/api/library/demo/{did}").get_json()
+        eq("outside file not reported removed", r["demo_removed"], False)
+        check("outside file still there", src.is_file())
     finally:
-        recycle.unlink(missing_ok=True)
+        shutil.rmtree(outside, ignore_errors=True)
 
 
 def test_force_reextract(c, tmp: Path) -> None:
@@ -877,9 +865,9 @@ def test_storage(c, tmp: Path) -> None:
     (maps / "de_mirage.v1.png").write_bytes(b"z" * 256)
     avatar = cfg_mod.AVATAR_DIR / f"{PLAYER_A}.jpg"
     avatar.write_bytes(JPEG)
-    recycle = cfg_mod.DATA_DIR / "recycle"
-    recycle.mkdir(exist_ok=True)
-    (recycle / "gone.dem").write_bytes(b"d" * 4096)
+    staging = cfg_mod.imports_dir()
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / "staged.dem").write_bytes(b"d" * 4096)
 
     db.update_demo(did, csz_path=str(csz), thumb_path=str(thumb),
                    thumb_key="abcd1234", status=db.STATUS_READY)
@@ -893,7 +881,7 @@ def test_storage(c, tmp: Path) -> None:
     eq("thumbnails include the per-map cache", by["thumbs"]["files"], 2)
     eq("and their bytes", by["thumbs"]["bytes"], 768)
     eq("avatars are counted", by["avatars"]["files"], 1)
-    eq("so is the recycle bin", by["recycle"]["files"], 1)
+    eq("so is the upload staging area", by["imports"]["files"], 1)
     eq("the database is listed but not clearable", by["db"]["removable"], False)
     check("the total covers every entry",
           r["total_bytes"] >= 2048 + 768 + 4096, r["total_bytes"])
@@ -915,11 +903,11 @@ def test_storage(c, tmp: Path) -> None:
 
     print("\nclearing several at once")
     body = c.post("/api/library/storage/clean",
-                  json={"targets": ["thumbs", "avatars", "recycle"]}).get_json()
+                  json={"targets": ["thumbs", "avatars", "imports"]}).get_json()
     eq("thumbnails removed", body["cleaned"]["thumbs"]["files"], 2)
     eq("the per-map cache directory went too", maps.exists(), False)
     eq("the avatar file removed", body["cleaned"]["avatars"]["files"], 1)
-    eq("the recycle bin emptied", body["cleaned"]["recycle"]["files"], 1)
+    eq("upload staging emptied", body["cleaned"]["imports"]["files"], 1)
     row = db.get_demo(did)
     eq("the thumbnail path was dropped", row["thumb_path"], None)
     eq("and the cache key with it", row["thumb_key"], None)
@@ -1107,7 +1095,7 @@ def test_upload(c, tmp: Path) -> None:
         gone.parent.mkdir(parents=True, exist_ok=True)
         db.upsert_demo(str(gone), filename="deleted.dem",
                        content_md5=hashlib.md5(b"demo-H").hexdigest(),
-                       status=db.STATUS_MISSING)
+                       status=db.STATUS_READY)
         r = send([(b"demo-H", "deleted.dem")])
         body = r.get_json()
         eq("a demo whose file was deleted can be uploaded again", body["imported"], 1)

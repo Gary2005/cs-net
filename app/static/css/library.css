@@ -678,3 +678,16 @@ body {
   .search { width: 170px; }
   .content.grid-view { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 }
+
+/* 顶栏的库名：点一下打开选择页（换库） */
+.lib-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+  border-radius: 999px; font-size: 12px; color: var(--text-dim); text-decoration: none;
+  border: 1px solid var(--panel-border); background: rgba(56, 189, 248, .06);
+  max-width: 220px; overflow: hidden;
+}
+.lib-chip:hover {
+  color: var(--cyan-bright); border-color: rgba(56, 189, 248, .4);
+  background: rgba(56, 189, 248, .12);
+}
+.lib-chip #lib-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

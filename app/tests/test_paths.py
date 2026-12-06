@@ -143,14 +143,10 @@ def test_dev_mode() -> None:
     # app.config 必须把它们原样贴过去 —— 一堆调用方在 import 时就把
     # config.DATA_DIR 绑进了默认参数，这里错了不会有人报错，只会往错目录写。
     eq("config.DATA_DIR", config.DATA_DIR, paths.DATA_DIR)
-    eq("config.DEFAULT_DATA_DIR", config.DEFAULT_DATA_DIR, paths.DATA_DIR)
     eq("config.ROOT", config.ROOT, paths.RESOURCES_DIR)
     eq("config.MAPS_DIR", config.MAPS_DIR, paths.MAPS_DIR)
     eq("config.CONFIG_PATH", config.CONFIG_PATH, paths.DATA_DIR / "config.json")
     eq("config.LIBRARY_DB", config.LIBRARY_DB, paths.DATA_DIR / "library.db")
-
-    # 老数据的迁移只在 app/data 里找，别在冻结态指到 _internal 去。
-    eq("legacy data dir", config.LEGACY_DATA_DIR, _ROOT / "data")
 
 
 # ── 2. 冻结态 + exe 旁边能写 ────────────────────────────────────────────────

@@ -166,6 +166,11 @@ def test_ui_mode() -> None:
 def test_console_mode() -> None:
     print("控制台模式 / 双击看到的就是 python -m app.server 那样")
     data = _scratch()
+    # 启动器现在要求一个真正的库（CSNET_DATA_DIR 指向的不是库会直接报错），
+    # 所以先把标记文件建好，模拟"选好库再启动"。
+    from app import library
+
+    library.create(data)
     env = dict(os.environ)
     env["CSNET_DATA_DIR"] = str(data)
     env["PYTHONIOENCODING"] = "utf-8"

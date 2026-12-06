@@ -55,7 +55,7 @@ bash tools/demo_extract/build_sidechannel.sh      # PowerShell: bash is Git Bash
 python scripts/extract_maps.py
 
 # 3) run the app
-python -m app.server --port 5000                  # → http://127.0.0.1:5000/library
+python -m app --port 5000                         # pick a library, then serve
 ```
 
 Step 2 can also be done in the browser: while `maps/` is still packed, the library
@@ -96,14 +96,21 @@ side-channel binary, browser, unrar); run it if something looks off.
 
 ## Using the web app
 
+0. **Pick a library** — a library is a folder (settings, `library.db`, `csz\`,
+   `ai\`, logs). `python -m app` asks for one on startup: create a new folder or
+   open an existing one, and recent ones are remembered. The program folder can
+   be deleted and replaced when updating; the library is untouched and can be
+   moved or shared. Know the path already? `python -m app --library D:\cs-net-libs\main`.
 1. **Add a watch folder** — top bar → **设置 / Settings** → paste the directory
    that holds your demos (candidates found on this machine are listed) → **Save**
    → **扫描 / Scan**. The library starts empty on purpose: the folder has to be
    yours.
    No folder to watch? **上传 / Upload** in the top bar takes one or more `.dem`
-   files (or a 5E `.zip`), or drag them onto the page: they are copied into
-   `data\imports\`, and a demo whose content is already in the library is
-   recognised and skipped instead of being parsed again.
+   files (or a 5E `.zip`), or drag them onto the page: they land in the
+   library's upload staging area and are removed once the `.csz` is written; a
+   demo whose content is already in the library is recognised and skipped
+   instead of being parsed again. Settings →
+   **入库时把 .dem 复制到库文件夹** keeps a copy inside the library too.
 2. **Wait for extraction** — each `.dem` becomes a `.csz` in the background
    (110 MB → ~7 MB). Progress shows in the list and in the **任务 / Tasks** drawer.
 3. **Watch it back** — tick one or more demos → **载入分析 / Load analysis** →

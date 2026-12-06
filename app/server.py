@@ -13,12 +13,13 @@ static assets keep working) and layers the demo library on top:
 
 Run it::
 
-    conda activate cs-net-v5
-    python -m app.server --port 5000
+    python -m app                        # 先选库（或 --library <文件夹>），再起服务
+    python -m app.server --port 5000     # 已经用 CSNET_DATA_DIR 指定了库时
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -37,20 +38,37 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
     from visualizer.server import create_app as create_visualizer_app
 
     app = create_visualizer_app(maps_dir=maps_dir, default_page="library")
+    app.config["START_BACKGROUND"] = start_background
 
-    # Before init_db: it creates the data directory, and a freshly created
-    # (empty) one would look like "already migrated" to the move below.
-    moved = db.migrate_legacy_data_dir()
-    if moved:
-        print(f"[cs-net] 数据目录已从 {config.LEGACY_DATA_DIR} 移到 {moved}")
+    # 还没有库时（网页里还没选）不建库、不起监听：只挂选择页，其余请求引导过去。
+    if config.library_ready():
+        db.init_db()
+        # Nothing can be extracting at startup, so any row that says it is was
+        # interrupted.  Left alone it reads "提取中" forever and nothing ever
+        # finishes it, because the watcher only queues newly discovered files.
+        stale = db.reset_stale_extracting()
+        if stale:
+            print(f"[cs-net] 上次中断了 {len(stale)} 个提取任务，已重新标记为待入库：{stale}")
 
-    db.init_db()
-    # Nothing can be extracting at startup, so any row that says it is was
-    # interrupted.  Left alone it reads "提取中" forever and nothing ever
-    # finishes it, because the watcher only queues newly discovered files.
-    stale = db.reset_stale_extracting()
-    if stale:
-        print(f"[cs-net] 上次中断了 {len(stale)} 个提取任务，已重新标记为待入库：{stale}")
+    from .library_api import bp as libraries_bp
+
+    app.register_blueprint(libraries_bp)
+
+    from flask import jsonify as _jsonify, redirect as _redirect, request as _request
+
+    @app.before_request
+    def _need_library():
+        if config.library_ready():
+            return None
+        path = _request.path
+        if path == "/choose" or path == "/healthz" or path.startswith(
+            ("/static/", "/lib-static/", "/api/libraries")
+        ):
+            return None
+        if path.startswith("/api/"):
+            return _jsonify({"ok": False, "need_library": True,
+                             "error": "还没有选择 demo 库"}), 409
+        return _redirect("/choose")
 
     app.register_blueprint(api.bp)
     # AI 预测（aim / spatial_prediction）。单独的 blueprint：它要读回放会话，
@@ -106,7 +124,7 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
             "jobs_pending": jobs.manager.pending_count(),
         }
 
-    if start_background:
+    if start_background and config.library_ready():
         jobs.manager.start()
         if config.Config().get("watch_enabled", True):
             watcher.watcher.start()
@@ -116,7 +134,7 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
 
 def banner(host: str, port: int, *, maps: Optional[Path], data_dir: Path,
            sampling: str, columns: Optional[int] = None,
-           color: Optional[bool] = None) -> str:
+           color: Optional[bool] = None, library_name: Optional[str] = None) -> str:
     """启动横幅：logo 字符画 + 信息框。
 
     对齐、版式（并排还是上下）、要不要打颜色都由 :mod:`visualizer.banner` 决定 ——
@@ -131,7 +149,8 @@ def banner(host: str, port: int, *, maps: Optional[Path], data_dir: Path,
             ("玩家:", f"http://{host}:{port}/players"),
             ("回放页:", f"http://{host}:{port}/replay"),
             None,
-            ("数据目录:", str(data_dir)),
+            ("库:", library_name or data_dir.name),
+            ("库文件夹:", str(data_dir)),
             ("地图:", str(maps) if maps else "(未找到，回退到空地 + 网格)"),
             ("提取器:", f"demo_extract（{sampling}）"),
         ],
@@ -141,7 +160,7 @@ def banner(host: str, port: int, *, maps: Optional[Path], data_dir: Path,
     )
 
 
-def main() -> None:
+def main(argv: Optional[list[str]] = None) -> int:
     import argparse
 
     ap = argparse.ArgumentParser(description="cs-net v5 · Demo 库 + 3D 回放")
@@ -152,8 +171,9 @@ def main() -> None:
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--no-watch", action="store_true",
                     help="不启动目录监听（仍可在界面里手动扫描）")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
+    # 库是网页里选的，不是启动参数：没有库也照常起服务，第一屏就是选择页。
     if args.no_watch:
         config.Config().update({"watch_enabled": False})
 
@@ -166,9 +186,22 @@ def main() -> None:
     maps = _resolve_maps_dir(args.maps_dir)
     print()
     print(banner(args.host, args.port, maps=maps, data_dir=config.DATA_DIR,
-                 sampling=config.Config().sampling_label()))
+                 sampling=config.Config().sampling_label(),
+                 library_name=_library_name()))
     app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)
+    return 0
+
+
+def _library_name() -> Optional[str]:
+    from . import library
+
+    if not config.library_ready():
+        return "还没有选择（打开页面后选一个库）"
+    try:
+        return str((library.read_marker(config.DATA_DIR) or {}).get("name") or "")
+    except library.LibraryError:
+        return None
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

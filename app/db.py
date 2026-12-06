@@ -40,14 +40,12 @@ STATUS_DISCOVERED = "discovered"
 STATUS_EXTRACTING = "extracting"
 STATUS_READY = "ready"
 STATUS_ERROR = "error"
-STATUS_MISSING = "missing"
 
 ALL_STATUSES = [
     STATUS_DISCOVERED,
     STATUS_EXTRACTING,
     STATUS_READY,
     STATUS_ERROR,
-    STATUS_MISSING,
 ]
 
 STATUS_LABELS = {
@@ -55,7 +53,6 @@ STATUS_LABELS = {
     STATUS_EXTRACTING: "提取中",
     STATUS_READY: "已入库",
     STATUS_ERROR: "失败",
-    STATUS_MISSING: "文件丢失",
 }
 
 _write_lock = threading.Lock()
@@ -71,6 +68,7 @@ CREATE TABLE IF NOT EXISTS demo_files (
     status          TEXT    NOT NULL DEFAULT 'discovered',
     source          TEXT,
     watch_root      TEXT,
+    source_path     TEXT,   -- where the .dem came from, when it was copied in
 
     map_name        TEXT,
     total_rounds    INTEGER,
@@ -101,6 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_demo_status   ON demo_files(status);
 CREATE INDEX IF NOT EXISTS idx_demo_map      ON demo_files(map_name);
 CREATE INDEX IF NOT EXISTS idx_demo_added    ON demo_files(added_at DESC);
 CREATE INDEX IF NOT EXISTS idx_demo_csz      ON demo_files(csz_path);
+CREATE INDEX IF NOT EXISTS idx_demo_source   ON demo_files(source_path);
 
 CREATE TABLE IF NOT EXISTS zip_extract_state (
     zip_path   TEXT PRIMARY KEY,
@@ -130,10 +129,28 @@ CREATE INDEX IF NOT EXISTS idx_avatar_status ON player_avatars(status);
 # ── connection helpers ───────────────────────────────────────────────────────
 
 
+class _Connection(sqlite3.Connection):
+    """A connection that really closes on ``with``.
+
+    ``sqlite3.Connection.__exit__`` only commits; it leaves the handle open and
+    relies on reference counting.  The statement cache makes a reference cycle,
+    so the file stays locked until a GC pass -- on Windows that is enough to
+    make ``os.rename`` of the library folder fail ("access denied"), and a
+    library folder is exactly the thing users move around.  Closing here also
+    stops long-running processes from accumulating handles.
+    """
+
+    def __exit__(self, exc_type, exc, tb):  # type: ignore[override]
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     path = Path(db_path or config.LIBRARY_DB)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30.0)
+    conn = sqlite3.connect(str(path), timeout=30.0, factory=_Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
@@ -141,89 +158,40 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     return conn
 
 
-# ── one-off: the library moved from <repo>/data to <repo>/app/data ───────────
+# ── paths: relative inside the library, absolute outside it ──────────────────
 #
-# ``<repo>/data/`` is for training data, so the web app's own files moved under
-# ``app/``.  Nothing in the database records a relative path -- ``csz_path``,
-# ``thumb_path`` and the avatar files are absolute -- so an existing install
-# would come up with every row pointing at a directory that no longer holds
-# anything.  The demos would still be on disk; the library just would not know.
+# A library is a folder the user picks, and they will move it (to an external
+# drive, into a backup, to a friend).  Absolute paths in the database would
+# break every row the moment they do.  So a path **inside** the library is
+# stored relative to the library root (``csz/x__ab12.csz``) and resolved on
+# read; a path outside it (a watched ``.dem`` on another drive) stays absolute,
+# because following the library is not what the user asked for.
+#
+# ``watch_root`` is deliberately not in this list: it is a label for where a
+# demo came from, never opened by the app.
 
-#: Every column that holds an absolute path into the data directory.
-_PATH_COLUMNS = (
-    ("demo_files", "path"),
-    ("demo_files", "csz_path"),
-    ("demo_files", "thumb_path"),
-    ("demo_files", "watch_root"),
-    ("player_avatars", "file_path"),
-    ("zip_extract_state", "zip_path"),
-)
+_PATH_COLUMNS = ("path", "csz_path", "thumb_path", "source_path", "file_path")
 
 
-def migrate_legacy_data_dir() -> Optional[Path]:
-    """Move a pre-``app/data`` library into place, once.
-
-    Returns the new directory when a move happened, else ``None``.
-
-    Three things keep this from ever touching anything that is not ours:
-
-    * both paths must be the *default* ones.  A test points ``DATA_DIR`` at a
-      scratch directory, and without this check the migration would cheerfully
-      move the developer's real library into it.
-    * the legacy directory must contain a ``library.db`` with a ``demo_files``
-      table.  Training data does not, so a ``data/`` full of parquet files is
-      left alone.
-    * it only runs when the target does not exist yet, so it is idempotent and
-      can never overwrite a live library.
-    """
-    legacy = config.LEGACY_DATA_DIR
-    target = config.DATA_DIR
-    if target != config.DEFAULT_DATA_DIR or legacy == target:
-        return None
-    if target.exists() or not legacy.is_dir():
-        return None
-
-    src_db = legacy / "library.db"
-    if not src_db.is_file():
-        return None
+def store_path(value: Any) -> Any:
+    """Absolute path in, library-relative (or unchanged absolute) out."""
+    if value is None or value == "":
+        return value
+    raw = str(value)
     try:
-        probe = sqlite3.connect(str(src_db), timeout=5.0)
-        try:
-            tables = {r[0] for r in probe.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        finally:
-            probe.close()
-    except sqlite3.Error:
-        return None
-    if "demo_files" not in tables:
-        return None
+        return Path(raw).resolve().relative_to(Path(config.DATA_DIR).resolve()).as_posix()
+    except (ValueError, OSError):
+        return raw
 
-    # Move first, rewrite second: the database travels with the directory, so a
-    # crash in between leaves a library whose paths are stale but whose files
-    # are all in the new place -- re-running fixes it.
-    shutil.move(str(legacy), str(target))
 
-    old, new = str(legacy), str(target)
-    prefix = old + os.sep
-    with _write_lock, connect() as conn:
-        for table, column in _PATH_COLUMNS:
-            if table not in tables:
-                continue
-            rows = conn.execute(
-                f"SELECT rowid, {column} FROM {table} "
-                f"WHERE {column} IS NOT NULL AND {column} <> ''"
-            ).fetchall()
-            updates = [
-                (new + str(value)[len(old):], rowid)
-                for rowid, value in rows
-                if str(value).startswith(prefix)
-            ]
-            if updates:
-                conn.executemany(
-                    f"UPDATE {table} SET {column} = ? WHERE rowid = ?", updates
-                )
-        conn.commit()
-    return target
+def resolve_path(value: Any) -> Any:
+    """Inverse of :func:`store_path`; absolute values pass through."""
+    if value is None or value == "":
+        return value
+    raw = str(value)
+    path = Path(raw)
+    return raw if path.is_absolute() else str(Path(config.DATA_DIR) / path)
+
 
 
 def init_db(db_path: Optional[Path] = None) -> None:
@@ -238,8 +206,8 @@ def _now() -> str:
 #: Columns the API is allowed to write, so a stray key cannot inject SQL.
 _WRITABLE = {
     "path", "filename", "file_size", "content_md5", "csz_path", "status",
-    "source", "watch_root", "map_name", "total_rounds", "duration_mins",
-    "match_date", "server_name", "team_a_name", "team_b_name",
+    "source", "watch_root", "source_path", "map_name", "total_rounds",
+    "duration_mins", "match_date", "server_name", "team_a_name", "team_b_name",
     "team_a_score", "team_b_score", "players_json", "scoreboard_json",
     "watched_json", "display_name", "remark", "added_at", "updated_at",
     "parsed_at", "error_msg", "thumb_path", "thumb_key",
@@ -264,6 +232,9 @@ def _row_to_dict(row: sqlite3.Row, decode: bool = True) -> dict[str, Any]:
                     out[col.removesuffix("_json")] = None
             else:
                 out[col.removesuffix("_json")] = None
+    for col in _PATH_COLUMNS:
+        if col in out:
+            out[col] = resolve_path(out[col])
     out["status_label"] = STATUS_LABELS.get(out.get("status") or "", out.get("status"))
     return out
 
@@ -276,7 +247,21 @@ def get_demo(demo_id: int, db_path: Optional[Path] = None) -> Optional[dict[str,
 
 def get_by_path(path: str, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
     with connect(db_path) as conn:
-        row = conn.execute("SELECT * FROM demo_files WHERE path = ?", (path,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM demo_files WHERE path = ?", (store_path(path),)
+        ).fetchone()
+    return _row_to_dict(row) if row else None
+
+
+def get_by_source(path: str, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    """The row whose ``.dem`` came from ``path`` (only set when it was copied in)."""
+    if not path:
+        return None
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM demo_files WHERE source_path = ? LIMIT 1",
+            (store_path(path),),
+        ).fetchone()
     return _row_to_dict(row) if row else None
 
 
@@ -293,12 +278,11 @@ def get_by_md5(md5: str, db_path: Optional[Path] = None) -> Optional[dict[str, A
 def live_by_md5(md5: str, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
     """Like :func:`get_by_md5`, but only a row whose ``.dem`` still exists.
 
-    A row keeps its digest after the file is deleted (the row becomes
-    ``missing``), and uploading that demo again should add it back rather than be
-    refused as a duplicate -- so "is this content already in the library?" has to
-    mean "…and can I still watch it?".  The difference only matters for uploads:
-    the scanner deliberately re-registers such a row and lets ``register_demo``
-    reuse its ``.csz``.
+    "Is this content already in the library?" has to mean "…and can I still
+    watch it?": a row whose file was removed (the library only keeps the
+    ``.csz``) must not make the same demo impossible to add back.  The
+    difference only matters for uploads: the scanner re-registers such a row
+    and lets ``register_demo`` reuse its ``.csz``.
     """
     if not md5:
         return None
@@ -329,6 +313,10 @@ def upsert_demo(
     first insert, so re-discovering a file does not reshuffle the library.
     """
     clean = {k: v for k, v in fields.items() if k in _WRITABLE and k != "path"}
+    path = store_path(path)
+    for key in clean:
+        if key in _PATH_COLUMNS:
+            clean[key] = store_path(clean[key])
     with _write_lock, connect(db_path) as conn:
         row = conn.execute("SELECT id FROM demo_files WHERE path = ?", (path,)).fetchone()
         if row:
@@ -355,6 +343,9 @@ def upsert_demo(
 
 def update_demo(demo_id: int, *, db_path: Optional[Path] = None, **fields: Any) -> bool:
     clean = {k: v for k, v in fields.items() if k in _WRITABLE and k != "path"}
+    for key in clean:
+        if key in _PATH_COLUMNS:
+            clean[key] = store_path(clean[key])
     if not clean:
         return False
     clean["updated_at"] = _now()
@@ -487,7 +478,13 @@ def ai_analysis_rows(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
             "FROM demo_files WHERE csz_path IS NOT NULL AND csz_path <> '' "
             "ORDER BY added_at DESC, id DESC"
         ).fetchall()
-    return [dict(r) for r in rows if Path(r["csz_path"]).is_file()]
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["csz_path"] = resolve_path(item["csz_path"])
+        if Path(item["csz_path"]).is_file():
+            out.append(item)
+    return out
 
 
 def all_md5(db_path: Optional[Path] = None) -> set[str]:
@@ -1060,12 +1057,19 @@ _AVATAR_WRITABLE = {
 }
 
 
+
+def _avatar_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    item["file_path"] = resolve_path(item.get("file_path"))
+    return item
+
+
 def get_avatar(steamid: str, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
     with connect(db_path) as conn:
         row = conn.execute(
             "SELECT * FROM player_avatars WHERE steamid = ?", (str(steamid),)
         ).fetchone()
-    return dict(row) if row else None
+    return _avatar_to_dict(row) if row else None
 
 
 def avatars_for(steamids: Iterable[str],
@@ -1088,7 +1092,7 @@ def avatars_for(steamids: Iterable[str],
                 chunk,
             ).fetchall()
             for row in rows:
-                out[row["steamid"]] = dict(row)
+                out[row["steamid"]] = _avatar_to_dict(row)
     return out
 
 
@@ -1099,6 +1103,8 @@ def upsert_avatar(steamid: str, *, db_path: Optional[Path] = None,
     if not sid:
         return
     clean = {k: v for k, v in fields.items() if k in _AVATAR_WRITABLE}
+    if "file_path" in clean:
+        clean["file_path"] = store_path(clean["file_path"])
     with _write_lock, connect(db_path) as conn:
         row = conn.execute(
             "SELECT attempts FROM player_avatars WHERE steamid = ?", (sid,)
@@ -1263,7 +1269,7 @@ def zip_seen(zip_path: str, mtime_ns: int, size: int,
     with connect(db_path) as conn:
         row = conn.execute(
             "SELECT mtime_ns, size_bytes FROM zip_extract_state WHERE zip_path = ?",
-            (zip_path,),
+            (store_path(zip_path),),
         ).fetchone()
     return bool(row and row["mtime_ns"] == mtime_ns and row["size_bytes"] == size)
 
@@ -1276,6 +1282,6 @@ def mark_zip(zip_path: str, mtime_ns: int, size: int,
             "VALUES (?, ?, ?, ?) ON CONFLICT(zip_path) DO UPDATE SET "
             "mtime_ns = excluded.mtime_ns, size_bytes = excluded.size_bytes, "
             "updated_at = excluded.updated_at",
-            (zip_path, mtime_ns, size, _now()),
+            (store_path(zip_path), mtime_ns, size, _now()),
         )
         conn.commit()

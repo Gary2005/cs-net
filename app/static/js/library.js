@@ -146,6 +146,11 @@ async function loadConfig() {
   const cfg = await api('/api/library/config');
   S.sources = cfg.sources || [];
   S.sourceLabels = cfg.source_labels || {};
+  // 顶栏的库名：点一下就能换库（/choose 在选择状态下也能打开）。
+  if (cfg.library) {
+    $('lib-chip-name').textContent = cfg.library.name;
+    $('lib-chip').title = t('lib.topbar.switchTitle') + '：' + cfg.library.root;
+  }
   return cfg;
 }
 
@@ -595,9 +600,9 @@ async function openInReplay(ids) {
 // 勾上「同时移走原始 .dem」才连文件一起处理。默认值必须是不动文件，
 // 库记录扫描一次就回来了，删掉的 400 MB 录像不一定还能再下到。
 //
-// 之前页脚并排两个按钮（保留 / 移到回收站），把「删不删记录」和「动不动
-// 文件」压成了一次二选一，看起来像两个都得点的并列选项，而不是一个默认
-// 加一个例外。
+// 删除是一条记录的事：库里自己的文件（.csz / 缩略图 / AI 缓存 / demos 副本）
+// 跟着走，库文件夹之外的文件一律不碰。以前页脚还有个「同时移走原始 .dem」的
+// 勾选，现在连这个选项一起没了：库不管理用户自己的 demo。
 
 /** 删除对话框当前等待的 resolve；关闭对话框时一定要调用它，否则 Promise 悬空。 */
 let _deleteResolve = null;
@@ -605,13 +610,12 @@ let _deleteResolve = null;
 function closeDeleteModal(value) {
   $('delete-modal').classList.add('hidden');
   $('btn-del-confirm').onclick = null;
-  $('del-with-file').onchange = null;
   const resolve = _deleteResolve;
   _deleteResolve = null;
   if (resolve) resolve(value);
 }
 
-/** 弹出删除确认。resolve 勾选框状态（true 连 .dem 一起移走 / false 只删记录），取消或直接关掉是 null。 */
+/** 弹出删除确认。用户确认时 resolve(true)，取消或直接关掉是 null / false。 */
 function askDelete(ids) {
   // 选择可以跨页（切换分页/筛选都不清空 S.selected），而 S.items 只有当前页，
   // 所以找得到的和找不到的必须分开算，否则体积和「已提取」数量会静默偏小；
@@ -619,10 +623,7 @@ function askDelete(ids) {
   const known = ids.map((id) => S.items.find((d) => d.id === id)).filter(Boolean);
   const offPage = ids.filter((id) => !S.items.some((d) => d.id === id));
   const bytes = known.reduce((n, d) => n + (d.file_size || 0), 0);
-  const gone = known.filter((d) => d.status === 'missing').length;
   const ready = known.filter((d) => d.status === 'ready').length;
-  // 源文件全都已经不在磁盘上时勾选框没有意义，留着会让人以为「移走」还能做点什么。
-  const fileGone = offPage.length === 0 && gone === ids.length;
 
   $('delete-title').textContent =
     ids.length === 1 ? t('lib.delete.titleOne') : t('lib.delete.titleMany', { n: ids.length });
@@ -634,43 +635,29 @@ function askDelete(ids) {
         <span class="v">${offPage.length ? '≥ ' : ''}${fmtSize(bytes)}</span></div>
     </div>
     ${ready ? `<div class="del-note warn">${t('lib.delete.noteReady', { n: ready })}</div>` : ''}
-    ${gone ? `<div class="del-note">${t('lib.delete.noteGone', { n: gone })}</div>` : ''}
     ${offPage.length ? `<div class="del-note">${t('lib.delete.noteOffPage', { n: offPage.length })}</div>` : ''}
     <div class="del-names">${[
       ...known.map((d) => esc(d.display_name || d.filename)),
       ...offPage.map((id) => t('lib.delete.offPageItem', { id })),
     ].map((n) => `<div>${n}</div>`).join('')}</div>`;
 
-  const box = $('del-with-file');
   const confirm = $('btn-del-confirm');
-  // 每次打开都回到默认：不动文件。记住上次的勾选等于把危险选项变成默认值。
-  box.checked = false;
-  box.disabled = fileGone;
-  $('del-with-file-label').classList.toggle('off', fileGone);
-  const relabel = () => {
-    confirm.textContent = box.checked
-      ? t('lib.delete.confirmWithFile')
-      : t('lib.delete.confirm');
-  };
-  relabel();
+  confirm.textContent = t('lib.delete.confirm');
 
   $('delete-modal').classList.remove('hidden');
   confirm.focus();
 
   return new Promise((resolve) => {
     _deleteResolve = resolve;
-    box.onchange = relabel;
-    confirm.onclick = () => closeDeleteModal(box.checked);
+    confirm.onclick = () => closeDeleteModal(true);
   });
 }
 
-async function doDelete(ids, withFile) {
-  let ok = 0, fail = 0, moved = 0, busy = 0;
+async function doDelete(ids) {
+  let ok = 0, fail = 0, busy = 0;
   for (const id of ids) {
     try {
-      const res = await api(`/api/library/demo/${id}?delete_file=${withFile ? 1 : 0}`,
-                            { method: 'DELETE' });
-      if (res && res.recycled) moved++;
+      await api(`/api/library/demo/${id}`, { method: 'DELETE' });
       S.selected.delete(id);
       ok++;
     } catch (err) {
@@ -679,35 +666,33 @@ async function doDelete(ids, withFile) {
     }
   }
   const bits = [t('lib.delete.done', { n: ok })];
-  if (moved) bits.push(t('lib.delete.moved', { n: moved }));
   if (fail) bits.push(t(busy ? 'lib.toast.failedBusy' : 'lib.toast.failed', { n: fail }));
   toast(bits.join(t('lib.toast.sep')), fail ? 'error' : 'ok');
   load();
 }
 
 async function deleteOne(id) {
-  const withFile = await askDelete([id]);
-  // 必须是 === null：false 是「只删记录」这个正常结果，不能被当成取消。
-  if (withFile === null) return;
-  await doDelete([id], withFile);
+  const ok = await askDelete([id]);
+  if (!ok) return;
+  await doDelete([id]);
 }
 
 async function deleteSelected() {
   const ids = [...S.selected];
   if (!ids.length) return;
-  const withFile = await askDelete(ids);
-  if (withFile === null) return;
-  await doDelete(ids, withFile);
+  const ok = await askDelete(ids);
+  if (!ok) return;
+  await doDelete(ids);
 }
 
 // ── 存储管理 ─────────────────────────────────────────────────────────────
 //
-// 设置里的「存储管理」列出 app/data 下每个缓存目录占了多少，并允许整类清掉。
+// 设置里的「存储管理」列出当前库里每个缓存目录占了多少，并允许整类清掉。
 // 清 .csz / 缩略图 / 头像都要连库里的路径一起清，那半边在 app/storage.py，
 // 这里只管显示和确认。
 //
-// 原始 .dem 不在 app/data 里，只是被库记录指向，所以那一行是只读的：删一场
-// 录像是一次针对单个 demo 的决定，在库里做，不是清缓存。
+// 原始 .dem 不在这些缓存里：库只记录它指向哪儿，删一场录像是一次针对单个
+// demo 的决定，在库里做，不是清缓存。
 
 let STORAGE = null;
 
@@ -1368,11 +1353,15 @@ async function openSettings() {
   $('sampling-stride').value = s.stride ?? 8;
   $('auto-extract').checked = CFG.auto_extract !== false;
   $('auto-ai').checked = CFG.auto_ai !== false;
+  $('copy-demo').checked = CFG.copy_demo === true;
   $('make-thumbnails').checked = CFG.make_thumbnails !== false;
   $('fetch-avatars').checked = CFG.fetch_avatars !== false;
   $('avatar-ttl').value = CFG.avatar_ttl_days ?? 7;
   renderAvatarStat(CFG.avatars || {});
-  syncSamplingRows();
+  if (CFG.library) {
+    $('library-hint').textContent = CFG.library.name;
+    $('library-hint').title = CFG.library.root;
+  }  syncSamplingRows();
   $('settings-msg').textContent = '';
   $('settings-modal').classList.remove('hidden');
   loadSuggestions();
@@ -1473,6 +1462,7 @@ async function saveSettings() {
       },
       auto_extract: $('auto-extract').checked,
       auto_ai: $('auto-ai').checked,
+      copy_demo: $('copy-demo').checked,
       make_thumbnails: $('make-thumbnails').checked,
       fetch_avatars: $('fetch-avatars').checked,
       avatar_ttl_days: Number($('avatar-ttl').value) || 7,
@@ -1629,7 +1619,11 @@ async function init() {
   await load();
   // 仓库里缺的东西（AI 权重 / 地图几何）各问一次本地状态，缺了就出横幅；
   // 顺手问一次"还有几场 Demo 没有 AI 缓存"，顶栏那个按钮的角标就是它。
-  await Promise.all([MODEL_BANNER.load(), MAP_BANNER.load(), loadAiStatus()]);
+  await Promise.all([
+    MODEL_BANNER.load(), MAP_BANNER.load(), loadAiStatus(),
+    // 顶栏的库名 / 换库入口：拿不到配置也不该拖住页面。
+    loadConfig().catch(() => {}),
+  ]);
   // 打开页面时后台可能还有任务在跑（比如上次的提取），把轮询接上
   const jobs = await refreshJobs();
   if (jobs.pending > 0) startJobPolling();

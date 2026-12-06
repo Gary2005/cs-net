@@ -19,6 +19,9 @@
     <span class="brand-name">cs-<b>net</b></span>
     <span class="brand-ver" data-i18n-title="common.brand.version" title="第 5 版">v5</span>
     <span class="brand-sub" data-i18n="common.nav.library">Demo 库</span>
+    <a class="lib-chip" id="lib-chip" href="/choose" data-i18n-title="lib.topbar.switchTitle" title="切换 Demo 库">
+      <span id="lib-chip-name" data-i18n="lib.topbar.library">库</span>
+    </a>
   </div>
 
   <nav class="nav">
@@ -231,10 +234,12 @@
           <label class="chk"><input type="checkbox" id="make-thumbnails"> <span data-i18n="lib.settings.thumbnails">生成雷达缩略图</span></label>
         </div>
         <p class="sect-note" data-i18n="lib.settings.autoAiNote">AI 分析排队进行，一场比赛要几分钟。算完打开回放和统计页就不用再等。</p>
+        <label class="chk" style="margin-top:8px"><input type="checkbox" id="copy-demo"> <span data-i18n="lib.settings.copyDemo">入库时把 .dem 复制到库文件夹</span></label>
+        <p class="sect-note" data-i18n="lib.settings.copyDemoNote">默认只存 .csz 这些派生物，你的 demo 留在原处。勾选后库文件夹自带一份 demo，整个文件夹拷走就能用；原文件不会被改动。</p>
       </section>
 
       <section class="sect">
-        <h3><span data-i18n="lib.settings.storage">存储管理</span> <span class="hint">app/data</span></h3>
+        <h3><span data-i18n="lib.settings.storage">存储管理</span> <span class="hint"><span data-i18n="lib.settings.currentLibrary">当前库</span> <b id="library-hint"></b></span></h3>
         <p class="sect-note" id="storage-note" data-i18n="lib.settings.storageLoading">正在统计…</p>
         <div id="storage-list" class="storage-list"></div>
       </section>
@@ -260,10 +265,6 @@
     <div class="modal-foot">
       <button id="btn-del-cancel" class="btn-ghost" data-close="delete-modal" data-i18n="common.action.cancel">取消</button>
       <span class="spacer"></span>
-      <label id="del-with-file-label" class="chk danger">
-        <input type="checkbox" id="del-with-file">
-        <span data-i18n="lib.delete.withFile">同时移走原始 .dem</span>
-      </label>
       <button id="btn-del-confirm" class="btn-danger" data-i18n="lib.delete.confirm">移除记录</button>
     </div>
   </div>
@@ -308,7 +309,7 @@
       <button class="modal-close" data-close="upload-modal">✕</button>
     </div>
     <div class="modal-body">
-      <p class="sect-note" data-i18n="lib.upload.lead">文件会复制到 data\imports 再入库；内容一样的直接跳过，不重复提取。</p>
+      <p class="sect-note" data-i18n="lib.upload.lead">文件先落到库里的上传暂存区，提取出 .csz 后自动删除；内容一样的直接跳过，不重复提取。</p>
       <div id="upload-list" class="upload-list"></div>
       <div id="upload-bar" class="upload-bar hidden"><i id="upload-bar-fill"></i></div>
     </div>

@@ -60,6 +60,7 @@ function Step($name, $script) {
 }
 
 Step 'paths (dev / frozen / %LOCALAPPDATA%)'          'app/tests/test_paths.py'
+Step 'library folders (marker / lock / move / copy)'  'app/tests/test_library_profiles.py'
 Step 'library units (config / metadata / db / probe)' 'app/tests/test_library.py'
 Step 'radar transform + sampling'                     'app/tests/test_radar.py'
 Step 'player aggregation + steam avatars'             'app/tests/test_players.py'

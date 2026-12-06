@@ -2,7 +2,7 @@
 
 打包成 exe 之后的入口就是它（``cs-net.exe`` → ``app.desktop.main``）。默认是**一块
 控制台**：打横幅、列出地址、滚日志，Ctrl+C 停止 —— 和 ``python -m app.server`` 一个
-感觉，只是端口不用记、数据目录自己找：
+感觉，只是端口不用记、启动时先选一个库：
 
     python -m app.desktop              # 控制台模式（默认，双击就是这个）
     python -m app.desktop --open       # 同上，另外顺手开一下浏览器
@@ -91,7 +91,10 @@ def local_url(host: str, port: int, page: str = "/library") -> str:
 
 
 def _state_path() -> Path:
-    return Path(config.DATA_DIR) / "server.json"
+    from . import library
+
+    base = Path(config.DATA_DIR) if config.library_ready() else library.app_home()
+    return base / "server.json"
 
 
 def _health_url(url: str) -> str:
@@ -214,7 +217,10 @@ def _force_utf8_console() -> None:
 
 def setup_logging(verbose: bool = False) -> Path:
     """日志写到 ``<data>/logs/desktop.log``，滚 1 MB × 3。返回日志文件路径。"""
-    log_dir = Path(config.DATA_DIR) / "logs"
+    from . import library
+
+    base = Path(config.DATA_DIR) if config.library_ready() else library.app_home()
+    log_dir = base / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / "desktop.log"
 
@@ -323,6 +329,9 @@ def _notify_error(text: str, log_path: Optional[Path]) -> None:
 
         root = tk.Tk()
         root.withdraw()
+        from . import dpi as _dpi
+
+        _dpi.scale_tk(root)
         messagebox.showerror("cs-net v5 启动失败", body)
         root.destroy()
     except Exception:  # noqa: BLE001 - 弹窗失败也不能再抛
@@ -601,7 +610,7 @@ def show_tray(url: str, summary: str, on_quit) -> bool:
         f"cs-net v5 — {url}" + (f"\n{summary}" if summary else ""),
         menu=pystray.Menu(
             pystray.MenuItem("打开界面", _open, default=True),
-            pystray.MenuItem("打开数据目录", _data),
+            pystray.MenuItem("打开库文件夹", _data),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", _quit),
         ),
@@ -659,11 +668,14 @@ def _copy_to_clipboard(root, text: str) -> bool:
 
 
 def show_window(url: str, summary: str, on_quit) -> None:
-    """一个小窗口：显示地址、能开浏览器 / 开数据目录、点关闭就退出。"""
+    """一个小窗口：显示地址、能开浏览器 / 开库文件夹、点关闭就退出。"""
     import tkinter as tk
 
     root = tk.Tk()
     root.title("cs-net v5")
+    from . import dpi as _dpi
+
+    _dpi.scale_tk(root)
     _apply_window_icon(root)
     root.resizable(False, False)
     root.configure(padx=18, pady=14)
@@ -695,7 +707,7 @@ def show_window(url: str, summary: str, on_quit) -> None:
                   text="已复制，粘到浏览器地址栏就能用。"
                   if _copy_to_clipboard(root, url) else "复制失败，请手动选中上面那行。")
               ).pack(side="left", padx=8)
-    tk.Button(row, text="打开数据目录", width=12,
+    tk.Button(row, text="打开库文件夹", width=13,
               command=lambda: open_folder(Path(config.DATA_DIR))).pack(side="left")
     tk.Button(row, text="退出", width=8, command=quit_app).pack(side="left", padx=8)
 
@@ -792,7 +804,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--tray", action="store_true",
                     help="用托盘图标代替控制台（不弹窗口；右键菜单能开界面 / 退出）")
     ap.add_argument("--window", action="store_true",
-                    help="弹那个小窗口（打开界面 / 复制地址 / 打开数据目录 / 退出）")
+                    help="弹那个小窗口（打开界面 / 复制地址 / 打开库文件夹 / 退出）")
     ap.add_argument("--no-window", action="store_true",
                     help="已废弃：现在默认就是控制台（保留只为兼容旧快捷方式）")
     ap.add_argument("--no-tray", action="store_true",
@@ -800,6 +812,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--no-browser", action="store_true",
                     help="已废弃：默认就不开浏览器（保留只为兼容旧快捷方式）")
     ap.add_argument("--no-watch", action="store_true", help="不启动目录监听")
+    ap.add_argument("--library", default=None,
+                    help="库文件夹；不给就弹选择框（最近打开的库 / 新建 / 打开文件夹）")
+    ap.add_argument("--pick-folder", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--packaging-selftest", action="store_true",
                     help="打包后自检：起服务、打关键路由、import 重依赖，然后退出")
@@ -807,6 +822,39 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     log_path: Optional[Path] = None
     _force_utf8_console()
+
+    # 先声明 DPI 感知：托盘 / 小窗口 / 系统文件夹对话框在 125%、150% 缩放下
+    # 才不会整块位图拉伸（文字发虚）。
+    from . import dpi as _dpi
+
+    _dpi.enable()
+
+    # 网页里的「新建库 / 打开文件夹」会用这个模式弹一次系统对话框，然后退出。
+    if args.pick_folder:
+        from . import picker
+
+        try:
+            chosen = picker.pick()
+        except Exception as exc:  # noqa: BLE001 - 没有图形界面
+            print(f"ERROR {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return 3
+        if chosen:
+            _say(chosen)
+        return 0
+
+    # 库默认在网页里选；--library 只是跳过那一步的快捷方式。
+    if not args.packaging_selftest and args.library:
+        from . import config as _config, library
+
+        try:
+            root = library.open_library(args.library)["root"]
+            library.claim(root)
+        except library.LibraryError as exc:
+            _say(f"[cs-net] {exc}")
+            _pause_console()
+            return 2
+        _config.use_library(root)
+        library.remember(root)
 
     # 界面形态：控制台（默认）> 托盘（--tray）> 窗口（--window）。
     ui = "tray" if args.tray else ("window" if args.window else "console")
@@ -861,9 +909,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if ui == "console":
             # 横幅里已经列了地址和数据目录，这里再 log 一遍就是重复的一行（它走
             # stderr，会正好插在横幅下面）。
-            log.debug("服务已启动：%s（数据目录 %s）", url, config.DATA_DIR)
+            log.debug("服务已启动：%s（库文件夹 %s）", url, config.DATA_DIR)
         else:
-            log.info("服务已启动：%s（数据目录 %s）", url, config.DATA_DIR)
+            log.info("服务已启动：%s（库文件夹 %s）", url, config.DATA_DIR)
 
         if not _wait_healthy(url):
             raise RuntimeError(f"服务起来了但 /healthz 一直没响应：{url}")
@@ -914,7 +962,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         _say(console_banner(host, srv.server_port, args.maps_dir))
         if opened:
             _say("已在浏览器里打开上面的地址。")
-        _say(f"服务已就绪（数据目录 {config.DATA_DIR}）。")
+        _say(f"服务已就绪（库文件夹 {config.DATA_DIR}）。")
         _say("按 Ctrl+C 停止服务；直接关掉这个窗口也会停。")
         try:
             while True:

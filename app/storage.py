@@ -1,17 +1,19 @@
 """
 Disk usage of everything the app keeps for itself.
 
-The library stores absolute paths and nothing else, so the bytes the app
-actually owns live in a handful of directories under ``app/data``:
+The library (a folder the user picked) holds both the records and the derived
+files:
 
     csz/        one .csz per parsed demo -- by far the biggest thing here
     thumbs/     radar thumbnails, plus a per-map render cache in thumbs/_maps
     avatars/    Steam profile pictures
-    recycle/    .dem files the user chose to remove
+    ai/         cached AI predictions
+    imports/    upload staging; cleared as soon as a demo is extracted
 
-The original ``.dem`` files are deliberately *not* in this list.  They stay in
-the user's watch directory, and the library only points at them; deleting one
-is a per-demo decision made in the Demo 库, not a cache clear.
+The original ``.dem`` files are deliberately *not* in this list.  They stay
+where the user put them (a watch directory, or ``demos/`` when "复制 demo" is
+on), and the library only points at them; deleting one is a per-demo decision
+made in the Demo 库, not a cache clear.
 
 Clearing a cache is a two-part operation: the files go, and the rows that
 pointed at them are updated so the library does not keep claiming data it no
@@ -26,15 +28,11 @@ from typing import Any, Iterable
 from . import config, db
 
 #: Everything the settings page is allowed to wipe, in display order.
-CLEANABLE = ("csz", "thumbs", "avatars", "ai", "recycle")
-
-
-def recycle_dir() -> Path:
-    return config.DATA_DIR / "recycle"
+CLEANABLE = ("csz", "thumbs", "avatars", "ai", "imports")
 
 
 def ai_cache_dir() -> Path:
-    """`app/data/ai/`：逐回合的 AI 预测 + 每场的汇总（见 :mod:`app.ai.cache`）。
+    """`<库>/ai/`：逐回合的 AI 预测 + 每场的汇总（见 :mod:`app.ai.cache`）。
 
     是个函数而不是常量：测试把 ``DATA_DIR`` 指到临时目录时，模块常量早就定死
     在 import 那一刻了。
@@ -115,7 +113,8 @@ def overview() -> dict[str, Any]:
         _entry("thumbs", "雷达缩略图", config.THUMB_DIR, "清掉后会按需重建"),
         _entry("avatars", "Steam 头像", config.AVATAR_DIR, "清掉后会重新从 Steam 取"),
         _entry("ai", "AI 预测缓存", ai_cache_dir(), "清掉后打开 AI 面板会重新计算"),
-        _entry("recycle", "回收站", recycle_dir(), "清掉后无法恢复"),
+        _entry("imports", "上传暂存", config.imports_dir(),
+               "提取完的会自动删，清掉不影响库"),
         _db_entry(),
     ]
     library = db.stats()
@@ -171,10 +170,9 @@ def _clean_avatars() -> dict[str, Any]:
     return result
 
 
-def _clean_recycle() -> dict[str, Any]:
-    # Nothing in the database points at the recycle bin, so there is no second
-    # half here.
-    return _unlink_tree(recycle_dir())
+def _clean_imports() -> dict[str, Any]:
+    # 暂存区里没有库记录依赖的东西：csz 已经写好了，删掉只是省空间。
+    return _unlink_tree(config.imports_dir())
 
 
 def _clean_ai() -> dict[str, Any]:
@@ -188,7 +186,7 @@ _CLEANERS = {
     "thumbs": _clean_thumbs,
     "avatars": _clean_avatars,
     "ai": _clean_ai,
-    "recycle": _clean_recycle,
+    "imports": _clean_imports,
 }
 
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -96,6 +97,71 @@ def _rel_or_abs(p: Path) -> str:
 # ── registration ─────────────────────────────────────────────────────────────
 
 
+def copy_into_library(src: Path, md5: Optional[str]) -> Path:
+    """把 demo 复制进库里的 ``demos/``（设置里"复制 demo"打开时）。
+
+    文件名带内容摘要，所以同一场比赛不会被复制第二遍；目标已存在且大小一致
+    时直接复用。磁盘满、没有权限这类失败**不降级**：整次入库失败，错误
+    原样报给用户（他说过要我报错，不要偷偷只存一半）。
+    """
+    dest_dir = config.demos_dir()
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(f"建不了库里的 demos 目录：{exc}") from exc
+
+    digest = md5 or file_md5(src)
+    dest = dest_dir / f"{safe_stem(src.name, 80)}__{digest[:8]}.dem"
+    try:
+        if dest.resolve() == src.resolve():
+            return dest
+        if dest.is_file() and dest.stat().st_size == src.stat().st_size:
+            return dest
+        shutil.copy2(src, dest)
+    except OSError as exc:
+        raise OSError(f"复制 demo 到库里失败（{dest}）：{exc}") from exc
+    return dest
+
+
+def move_into_library(src: Path, md5: str) -> Path:
+    """上传件的落地版本：从暂存区挪进 ``demos/``，不复制第二遍。
+
+    两边都在库里，同一个卷，``os.replace`` 是原子的重命名。
+    """
+    dest_dir = config.demos_dir()
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{safe_stem(src.name, 80)}__{md5[:8]}.dem"
+        if dest.resolve() != src.resolve():
+            os.replace(src, dest)
+    except OSError as exc:
+        raise OSError(f"把上传的 demo 移进库里失败：{exc}") from exc
+    return dest
+
+
+def discard_staging(row: dict[str, Any], cfg: Optional[config.Config] = None) -> bool:
+    """提取成功后删掉上传暂存的 ``.dem``（"复制 demo"关着时库里只留 csz）。
+
+    只碰 ``imports/`` 里的文件：扫描目录里的 demo 是用户自己的，不归库管。
+    删除失败不抛：csz 已经写好了，留一份暂存最多占点空间，存储管理能清。
+    """
+    cfg = cfg or config.Config()
+    if cfg.get("copy_demo", False):
+        return False
+    path = row.get("path")
+    if not path:
+        return False
+    src = Path(path)
+    try:
+        if src.resolve().parent != config.imports_dir().resolve():
+            return False
+        src.unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        print(f"[ingest] 暂存 demo 删除失败（{src}）：{exc}", flush=True)
+        return False
+
+
 def register_demo(
     path: str | Path,
     *,
@@ -103,6 +169,7 @@ def register_demo(
     probe_file: bool = True,
     force_hash: bool = False,
     md5: Optional[str] = None,
+    copy: bool = False,
     db_path: Optional[Path] = None,
 ) -> tuple[int, bool]:
     """Register (or refresh) a ``.dem`` in the library.
@@ -118,14 +185,28 @@ def register_demo(
     ``md5`` is a digest the caller already computed while the bytes were being
     written -- that is how an upload lands on disk, one pass, hash as it goes.
     Supplying it saves reading the same 300 MB a second time just to hash it.
+
+    ``copy=True`` (the "复制 demo" setting) copies the file into the library and
+    points the row at the copy, remembering where it came from in
+    ``source_path``.  A re-scan of the same source finds that column and returns
+    the existing row instead of adding the match a second time.
     """
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"no such demo: {p}")
 
     abs_path = _rel_or_abs(p)
+    if copy:
+        known = db.get_by_source(abs_path, db_path)
+        if known is not None:
+            return int(known["id"]), False
+
     existing = db.get_by_path(abs_path, db_path)
     is_new = existing is None
+    if copy and existing is not None:
+        # 这场之前已经按"不复制"入过库。设置只作用于新入库的 demo，这里不再
+        # 复制一份、也不另开一行（否则重扫一次库里就多一条）。
+        return int(existing["id"]), False
     size = p.stat().st_size
 
     fields: dict[str, Any] = {
@@ -151,6 +232,9 @@ def register_demo(
         twin = db.get_by_md5(md5, db_path)
         if twin and twin["id"] != (existing or {}).get("id") and twin.get("csz_path"):
             if Path(twin["csz_path"]).is_file():
+                if copy:
+                    # 库里已经有同一份内容：复制模式下不再存第二份。
+                    return int(twin["id"]), False
                 # Same bytes, already extracted: reuse everything derived from
                 # the .csz rather than parsing the same demo twice.
                 fields.setdefault("csz_path", twin["csz_path"])
@@ -163,6 +247,14 @@ def register_demo(
                         fields.setdefault(key, twin[key])
                 fields.setdefault("status", db.STATUS_READY)
                 fields.setdefault("parsed_at", twin.get("parsed_at"))
+
+    if copy:
+        stored = copy_into_library(p, md5)
+        if stored.resolve() != p.resolve():
+            fields["source_path"] = abs_path
+        abs_path = _rel_or_abs(stored)
+        existing = db.get_by_path(abs_path, db_path)
+        is_new = existing is None
 
     # -- cheap probe ---------------------------------------------------------
     if probe_file and "status" not in fields:
@@ -177,12 +269,6 @@ def register_demo(
 
     if is_new:
         fields["status"] = fields.get("status", db.STATUS_DISCOVERED)
-    elif existing and existing["status"] == db.STATUS_MISSING:
-        # The file came back.
-        fields["status"] = (
-            db.STATUS_READY if existing.get("csz_path") else db.STATUS_DISCOVERED
-        )
-        fields["error_msg"] = None
 
     # A user-edited source must survive a re-scan.
     if existing and existing.get("source") and existing.get("status") == db.STATUS_READY:
@@ -412,7 +498,7 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
 
     src = Path(row["path"])
     if not src.is_file():
-        db.update_demo(demo_id, status=db.STATUS_MISSING, error_msg="源文件不存在")
+        db.update_demo(demo_id, status=db.STATUS_ERROR, error_msg="源文件不存在")
         raise FileNotFoundError(f"源文件不存在：{src}")
 
     db.update_demo(demo_id, status=db.STATUS_EXTRACTING, error_msg=None)
@@ -538,6 +624,8 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
     # 排队而不是在这里算：一整场要几分钟，而提取队列还要收下一个 demo；推理在
     # 另一个队列里跑（见 app/ai/queue.py）。
     _queue_auto_ai(demo_id, job, cfg)
+    # 上传暂存的 .dem 用完就删：默认只把派生物留在库里，用户的 demo 不归库管。
+    discard_staging(row, cfg)
 
     job.set_step("完成", 1.0)
     return {
@@ -722,14 +810,44 @@ def queue_extraction(demo_ids: Iterable[int], *, label: Optional[str] = None,
     return job_ids
 
 
+def delete_demo_file_if_unreferenced(row: dict[str, Any],
+                                     db_path: Optional[Path] = None) -> bool:
+    """删掉库里的 demo 副本；库外的文件永远不动。
+
+    只在 ``<库>/demos`` 这种库内路径上动作。扫描目录里的 demo 是用户自己的，
+    删一条库记录不等于要删文件。
+    """
+    path = row.get("path")
+    if not path:
+        return False
+    src = Path(path)
+    try:
+        src.resolve().relative_to(Path(config.DATA_DIR).resolve())
+    except (ValueError, OSError):
+        return False
+    stored = db.store_path(path)
+    with db.connect(db_path) as conn:
+        others = conn.execute(
+            "SELECT COUNT(*) AS n FROM demo_files WHERE path = ?", (stored,)
+        ).fetchone()["n"]
+    if others:
+        return False
+    try:
+        src.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def delete_csz_if_unreferenced(csz_path: Optional[str],
                                db_path: Optional[Path] = None) -> bool:
     """Unlink a ``.csz`` only when no other library row still points at it."""
     if not csz_path:
         return False
+    stored = db.store_path(csz_path)
     with db.connect(db_path) as conn:
         others = conn.execute(
-            "SELECT COUNT(*) AS n FROM demo_files WHERE csz_path = ?", (csz_path,)
+            "SELECT COUNT(*) AS n FROM demo_files WHERE csz_path = ?", (stored,)
         ).fetchone()["n"]
     if others:
         return False
