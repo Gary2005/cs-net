@@ -41,7 +41,6 @@ in the file depends on there being exactly one sample per tick.
 
 from __future__ import annotations
 
-import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -541,15 +540,13 @@ def extract(
     # ── fire / smoke side-channel ───────────────────────────────────────────
     side = None
     if include_fire_smoke:
-        # never write next to the demo: dataset mounts are often read-only
-        tmp = Path(workdir) if workdir else Path(tempfile.gettempdir())
-        blob = tmp / f".{demo_path.stem}.sidechannel.bin"
-        try:
-            sc.run(demo_path, sampled, blob, build_dir=build_dir,
-                    auto_build=auto_build, verbose=verbose)
-            side = sc.parse(blob)
-        finally:
-            blob.unlink(missing_ok=True)
+        # The blob is read straight off the helper's stdout (see sc.run): it is
+        # never written into `workdir`, so a directory the server can write but
+        # the helper cannot is no longer a failure mode.  `workdir` only hosts
+        # the small tick list now, and falls back to %TEMP% on its own.
+        blob = sc.run(demo_path, sampled, workdir=workdir, build_dir=build_dir,
+                      auto_build=auto_build, verbose=verbose)
+        side = sc.parse_bytes(blob)
         if not side["f32_exact"]:
             raise RuntimeError(
                 "side-channel: an inferno coordinate did not survive the f32 "

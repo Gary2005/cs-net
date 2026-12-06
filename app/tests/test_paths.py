@@ -249,6 +249,41 @@ def test_sidechannel_name() -> None:
         eq("posix keeps the bare name", sidechannel.BINARY_NAME, "cs2sidechannel")
 
 
+def test_sidechannel_blob_comes_from_stdout() -> None:
+    """blob 走管道回来，不再写成库里的临时文件。
+
+    ``run()`` 以前要求调用方给一个 ``out_path``，辅助程序自己在那个目录里建
+    文件；有的机器上 Python 能写、辅助程序被拒绝，报 ``Access is denied``。
+    现在 ``run()`` 直接把辅助程序的 stdout 收成 bytes，签名里也就没有输出路径了
+    —— 这条检查就是防止它被改回去。
+    """
+    print("side-channel / blob 从 stdout 回来")
+    import inspect
+    import struct
+
+    from demo_extract import sidechannel
+
+    params = inspect.signature(sidechannel.run).parameters
+    check("run() 有 workdir", "workdir" in params)
+    check("run() 没有 out_path", "out_path" not in params)
+
+    blob = (
+        sidechannel.MAGIC
+        + bytes([sidechannel.VERSION, 1])
+        + struct.pack("<d", 64.0)
+        + struct.pack("<I", 4096)
+        + struct.pack("<I", 0)   # n_ticks
+        + struct.pack("<I", 0)   # n_infernos
+        + struct.pack("<I", 0)   # n_smokes
+    )
+    parsed = sidechannel.parse_bytes(blob)
+    eq("parse_bytes 读 tickrate", parsed["tickrate"], 64.0)
+    eq("parse_bytes 读 voxel_capacity", parsed["voxel_capacity"], 4096)
+    eq("parse_bytes 空 tick 列表", parsed["sampled_ticks"], [])
+    check("parse_bytes 保留 f32_exact", parsed["f32_exact"] is True)
+    check("summary 认得这个空 blob", "infernos=0" in sidechannel.summary(parsed))
+
+
 # ── main ────────────────────────────────────────────────────────────────────
 
 
@@ -259,6 +294,7 @@ def main() -> int:
         test_frozen_readonly,
         test_env_override,
         test_sidechannel_name,
+        test_sidechannel_blob_comes_from_stdout,
     ):
         print()
         fn()

@@ -1357,9 +1357,17 @@ voxel.MODE_APPEND, voxel.MODE_FULL             # 'append', 'full'  日志写入�
 
 ```python
 sidechannel.ensure_binary()                      # 确保编译好了
-sc = sidechannel.run(demo_path, ticks=[...])     # 跑一次，返回解析后的 dict
-print(sidechannel.summary(sc))
+blob = sidechannel.run(demo_path, ticks=[...])   # 跑一次，返回 blob 字节（走 stdout）
+print(sidechannel.summary(sidechannel.parse_bytes(blob)))
 ```
+
+`run()` 不再把 blob 写成库里的临时文件：它让辅助程序写到自己的 stdout，直接收回
+字节。这不是洁癖 —— 有些机器上 Python 能写的目录，辅助程序创建文件就被拒绝
+（杀软、受限令牌、上一次没放开的句柄），报出来就是 `open ...: Access is denied`，
+在里面无法重试。管道没有 ACL。tick 列表仍然落一个临时文件，文件名每次唯一
+（`mkstemp`），库的 `tmp\` 不可写时自动退到系统临时目录。
+
+`parse(path)` 仍可读文件；`parse_bytes(blob)` 直接吃 `run()` 的返回值。
 
 出错时抛 `sidechannel.SideChannelError`（二进制缺失、编译失败、
 辅助程序输出坏 magic 都走这个异常）。`extract()` 里它会被转成该回合的

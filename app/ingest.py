@@ -512,11 +512,12 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
 
     job.set_step(f"解析 demo（{cfg.sampling_label()}）…", 0.1)
     t0 = time.time()
-    # side-channel 的暂存文件（`.csz` 那步之前的一个 blob）默认落在
-    # `tempfile.gettempdir()`，也就是 `%TEMP%`。这在两种机器上会直接失败：
-    # 杀软 / 组策略禁止未知 exe 往 `%TEMP%` 写、以及沙箱只放行工作区。
-    # 报到用户眼前就是 `side-channel failed (exit 1): ... Access is denied`。
-    # 放到数据目录里（和 `.csz` 同一个盘、同样的权限），一条命令都不用加。
+    # side-channel 的 blob 不再经过文件（走辅助程序的 stdout），这里只剩它的
+    # tick 列表 —— 一个几十字节的文本，由本进程自己写。以前 blob 落在
+    # `%TEMP%` 时，杀软 / 组策略 / 只放行工作区的沙箱不让未知 exe 往那儿写，
+    # 报错是 `side-channel failed (exit 1): ... Access is denied`；换成库里的
+    # `tmp\` 也只是把问题从一个目录挪到另一个。现在 tick 文件放库里 `tmp\`
+    # （和 `.csz` 同盘同权限），库不可写就自动退到系统临时目录。
     scratch = Path(config.DATA_DIR) / "tmp"
     try:
         scratch.mkdir(parents=True, exist_ok=True)
