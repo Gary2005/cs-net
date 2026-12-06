@@ -364,6 +364,35 @@ def test_replay_integration() -> None:
     check("and neither does the replay stylesheet", ".nav-link" not in css)
 
 
+def test_version_badge() -> None:
+    """顶栏的版本徽标必须显示**精确**版本，不能写死。
+
+    徽标以前是模板里硬编码的 ``v5``，``__version__`` 涨到 5.2.1 之后页面还停在
+    ``v5``。现在模板写 ``v{{ app_version }}``，值来自 visualizer 的 Jinja 全局
+    变量，而它唯一的出处是 ``app.__version__`` —— 换版本只改一个地方。
+    """
+    print("\nthe topbar badge shows the exact version")
+    from app import __version__
+
+    check("__version__ looks like x.y.z",
+          re.fullmatch(r"\d+\.\d+\.\d+", __version__) is not None, __version__)
+    for page, label in ((LIB_HTML, "library"), (PLAYERS_HTML, "players"),
+                        (PLAYER_HTML, "player"), (REPLAY_HTML, "replay")):
+        src = page.read_text(encoding="utf-8")
+        check(f"{label}: the badge renders app_version",
+              "brand-ver" in src and "v{{ app_version }}" in src)
+        check(f"{label}: no hardcoded v5 badge", ">v5<" not in src)
+
+    from visualizer.server import _app_version, create_app as make_visualizer
+
+    check("the version comes from app.__version__", _app_version() == __version__,
+          _app_version())
+    vis = make_visualizer(maps_dir=None)
+    check("create_app exposes it to templates",
+          vis.jinja_env.globals.get("app_version") == __version__,
+          repr(vis.jinja_env.globals.get("app_version")))
+
+
 def test_replay_topbar_survives_the_empty_state() -> None:
     """The replay page's topbar must not be a child of ``#app``.
 
@@ -1096,6 +1125,7 @@ def main() -> int:
     test_double_click_opens_analysis()
     test_replay_integration()
     test_replay_topbar_survives_the_empty_state()
+    test_version_badge()
     test_replay_has_no_upload_page()
     test_replay_stats_panel()
     test_replay_ai_overlay()

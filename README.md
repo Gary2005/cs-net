@@ -66,14 +66,14 @@ script. Like the weights, it is a one-time thing per checkout.
 
 Every release ships two Windows x64 zips that need neither Python nor conda:
 
-* `cs-net-5.1.3-win64-lite.zip` — no weights; the AI panel downloads them (665 MB)
+* `cs-net-5.2.1-win64-lite.zip` — no weights; the AI panel downloads them (665 MB)
   the first time you click the banner;
-* `cs-net-5.1.3-win64-full.zip` — weights included, works offline.
+* `cs-net-5.2.1-win64-full.zip` — weights included, works offline.
 
 Unpack, double-click `cs-net.exe`, done. The map geometry is already unpacked in
-both, and the library/`config.json`/`.csz` live in the `data\` folder next to the
-exe, so moving the folder moves everything. Details:
-[packaging/README.md](packaging/README.md).
+both; the library (settings, `library.db`, `csz\`) lives in a folder **you pick**,
+so the program folder can be deleted and replaced on every update without
+touching it. Details: [packaging/README.md](packaging/README.md).
 
 ### Download the AI models
 
@@ -97,10 +97,12 @@ side-channel binary, browser, unrar); run it if something looks off.
 ## Using the web app
 
 0. **Pick a library** — a library is a folder (settings, `library.db`, `csz\`,
-   `ai\`, logs). `python -m app` asks for one on startup: create a new folder or
-   open an existing one, and recent ones are remembered. The program folder can
-   be deleted and replaced when updating; the library is untouched and can be
-   moved or shared. Know the path already? `python -m app --library D:\cs-net-libs\main`.
+   `ai\`, logs). `python -m app` starts the server and opens straight onto the
+   chooser page: create a new folder or open an existing one, and recent ones are
+   remembered. Switch later with the library chip in the top bar. The program
+   folder can be deleted and replaced when updating; the library is untouched and
+   can be moved or shared. Know the path already?
+   `python -m app --library D:\cs-net-libs\main`.
 1. **Add a watch folder** — top bar → **设置 / Settings** → paste the directory
    that holds your demos (candidates found on this machine are listed) → **Save**
    → **扫描 / Scan**. The library starts empty on purpose: the folder has to be

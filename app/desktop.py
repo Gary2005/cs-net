@@ -56,7 +56,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
-from . import config, paths
+from . import __version__, config, paths
 
 log = logging.getLogger("cs-net.desktop")
 
@@ -332,7 +332,7 @@ def _notify_error(text: str, log_path: Optional[Path]) -> None:
         from . import dpi as _dpi
 
         _dpi.scale_tk(root)
-        messagebox.showerror("cs-net v5 启动失败", body)
+        messagebox.showerror(f"cs-net v{__version__} 启动失败", body)
         root.destroy()
     except Exception:  # noqa: BLE001 - 弹窗失败也不能再抛
         pass
@@ -484,7 +484,7 @@ def _tell_url(url: str) -> None:
         root.withdraw()
         copied = _copy_to_clipboard(root, url)
         messagebox.showinfo(
-            "cs-net v5",
+            f"cs-net v{__version__}",
             "已经有一个 cs-net 在运行了，但浏览器没打开。\n\n"
             + ("地址已经复制到剪贴板，粘到浏览器里就能用。\n\n" if copied else "")
             + url,
@@ -607,7 +607,7 @@ def show_tray(url: str, summary: str, on_quit) -> bool:
     icon = pystray.Icon(
         "cs-net",
         image,
-        f"cs-net v5 — {url}" + (f"\n{summary}" if summary else ""),
+        f"cs-net v{__version__} — {url}" + (f"\n{summary}" if summary else ""),
         menu=pystray.Menu(
             pystray.MenuItem("打开界面", _open, default=True),
             pystray.MenuItem("打开库文件夹", _data),
@@ -672,7 +672,7 @@ def show_window(url: str, summary: str, on_quit) -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("cs-net v5")
+    root.title(f"cs-net v{__version__}")
     from . import dpi as _dpi
 
     _dpi.scale_tk(root)
@@ -680,7 +680,7 @@ def show_window(url: str, summary: str, on_quit) -> None:
     root.resizable(False, False)
     root.configure(padx=18, pady=14)
 
-    tk.Label(root, text="cs-net v5 正在运行", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+    tk.Label(root, text=f"cs-net v{__version__} 正在运行", font=("Segoe UI", 12, "bold")).pack(anchor="w")
     link = tk.Entry(root, width=42, relief="flat", justify="left")
     link.insert(0, url)
     link.configure(state="readonly", readonlybackground=root.cget("bg"))
@@ -790,10 +790,8 @@ def serve(host: str, port: int, maps_dir: Optional[Path] = None):
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="cs-net",
-        description="cs-net v5 · Demo 库 + 3D 回放（默认控制台模式，和 python -m app.server 一样）",
+        description=f"cs-net v{__version__} · Demo 库 + 3D 回放（默认控制台模式，和 python -m app.server 一样）",
     )
-    from . import __version__
-
     ap.add_argument("--version", action="version", version=f"cs-net {__version__}")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5000,

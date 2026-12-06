@@ -26,7 +26,7 @@ from typing import Optional
 
 from flask import Flask, render_template
 
-from . import api, config, db, jobs, watcher
+from . import __version__, api, config, db, jobs, watcher
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
@@ -154,7 +154,7 @@ def banner(host: str, port: int, *, maps: Optional[Path], data_dir: Path,
             ("地图:", str(maps) if maps else "(未找到，回退到空地 + 网格)"),
             ("提取器:", f"demo_extract（{sampling}）"),
         ],
-        title="cs-net v5 · Demo 库 + 3D 回放",
+        title=f"cs-net v{__version__} · Demo 库 + 3D 回放",
         columns=columns,
         color=color,
     )
@@ -163,7 +163,8 @@ def banner(host: str, port: int, *, maps: Optional[Path], data_dir: Path,
 def main(argv: Optional[list[str]] = None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(description="cs-net v5 · Demo 库 + 3D 回放")
+    ap = argparse.ArgumentParser(description=f"cs-net v{__version__} · Demo 库 + 3D 回放")
+    ap.add_argument("--version", action="version", version=f"cs-net {__version__}")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5000)
     ap.add_argument("--maps-dir", default=None,

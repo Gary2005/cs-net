@@ -76,6 +76,22 @@ _THIS_DIR = Path(__file__).resolve().parent
 OUTPUTS_DIR = _THIS_DIR / "outputs"
 
 
+def _app_version() -> str:
+    """当前版本号。顶栏徽标（``v{{ app_version }}``）和启动横幅都读这一个。
+
+    唯一的出处是 ``app/__init__.py`` 的 ``__version__``：以前模板里写死 ``v5``，
+    和实际版本对不上，还得四处同步。回放页单独跑（``python visualizer/server.py``）
+    时 app 包同样在 ``sys.path`` 上，所以不需要第二份常量；万一真拿不到（比如只
+    拷了 visualizer 目录），退回大版本号 ``"5"``，徽标显示成 ``v5``。
+    """
+    try:
+        from app import __version__
+
+        return str(__version__)
+    except Exception:  # noqa: BLE001 - 版本号拿不到不该拖垮页面
+        return "5"
+
+
 def _resolve_maps_dir(explicit: Optional[str]) -> Optional[Path]:
     """找地图 OBJ 目录。
 
@@ -517,6 +533,9 @@ def create_app(maps_dir: Optional[Path] = None, *, default_page: str = "replay")
     # `$('toggle-xxx')` 拿到 null，`bindEvents()` 直接抛，整个页面挂掉，
     # 而浏览器里看到的是"新 JS + 旧 HTML"。改模板的开发流程必须能生效。
     app.config["TEMPLATES_AUTO_RELOAD"] = True
+    # 顶栏的版本徽标写 `v{{ app_version }}`；模板改动本来就要重启才生效，
+    # 这里是全局变量，和 TEMPLATES_AUTO_RELOAD 无关。
+    app.jinja_env.globals["app_version"] = _app_version()
 
     resolved_maps = _resolve_maps_dir(str(maps_dir) if maps_dir else None)
 
