@@ -405,6 +405,8 @@ def test_routes() -> None:
     from flask import Flask
 
     import visualizer.server as viz
+    from app.ai import cache as ai_cache
+    from app.ai import prewarm
     from app.ai import service, stats as ai_stats
     from app.ai.api import bp as ai_bp
     from app import stats_api
@@ -534,9 +536,13 @@ def test_routes() -> None:
              "filename": "a.dem", "csz_path": __file__},
         ]
         saved_key = stats_api._demo_key
-        saved_read = ai_stats.read_match_cache
+        saved_read = ai_cache.read_match_cache
+        saved_status = prewarm.model_status
         stats_api._demo_key = lambda csz: "deadbeef"
-        ai_stats.read_match_cache = lambda path, round_version: dict(match_payload)
+        ai_cache.read_match_cache = lambda path, round_version: dict(match_payload)
+        # 命中路径现在靠 `prewarm.model_status()` 拿模型指纹（它不加载权重），
+        # 这里给一个固定的，免得依赖那 665 MB 的真权重在不在。
+        prewarm.model_status = lambda: (True, None, "testmodel")
         try:
             r = client.get("/api/library/players/id0/ai")
             check("玩家 AI 统计 → 200", r.status_code == 200, str(r.status_code))
@@ -549,7 +555,8 @@ def test_routes() -> None:
             check("带上是哪个选手", ai["steamid"] == "id0")
         finally:
             stats_api._demo_key = saved_key
-            ai_stats.read_match_cache = saved_read
+            ai_cache.read_match_cache = saved_read
+            prewarm.model_status = saved_status
             stats_api._player_demos = saved_demos
     finally:
         viz.session_snapshot = saved_snap

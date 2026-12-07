@@ -126,19 +126,23 @@ def demo_trad_stats(
 ) -> dict:
     """一场比赛的传统统计（`visualizer.stats.build_stats` 的结果 + 磁盘缓存）。
 
+    解码器（`demo_extract`）和统计栈（`numpy` / `visualizer.stats`）只在**真的要
+    算**的时候才导进来：缓存命中的玩家页一次也不该碰它们（那是 90 ms 级的
+    import，而命中只需要读一个 15 KB 的 JSON）。
+
     Raises:
         OSError: `.csz` 不见了 / 读不了
         Exception: `build_stats` 自己抛的（数据坏了）
     """
-    from demo_extract import codec
-    from visualizer.stats import build_stats
-
     path = trad_cache_path(csz_path)
     if not refresh:
         hit = _read(path)
         if hit is not None:
             hit["cached"] = True
             return hit
+    from demo_extract import codec
+    from visualizer.stats import build_stats
+
     if progress:
         progress(0.05, "解码 .csz…")
     data = codec.load(str(csz_path))
@@ -321,23 +325,26 @@ def api_player_ai(steamid: str):
     ⚠ 第一次调用会**真的跑模型**：库里他打过的每一场、每一回合各一次
     （20 回合 ≈ 5~8 分钟）。之后走 `app/data/ai/` 的磁盘缓存，几十毫秒。
     所以界面上这一栏是**点了「AI 数据」页签才请求**的。
+
+    缓存命中时这条路径**只读 JSON**：`app.ai.service`（会连带 torch + numba +
+    整套 CUDA 运行库，第一次十几秒）只在真的要推理时才 import。模型指纹用
+    :func:`app.ai.prewarm.model_status`，它只查文件、不加载权重 —— 以前这里
+    在函数第一行就 import 了 service，于是"读 12 个缓存"变成了"先等 CUDA 装完"。
     """
-    from .ai import service, stats as ai_stats
-    from .ai.models import ModelUnavailable
+    from .ai import cache as ai_cache
+    from .ai import prewarm, stats as ai_stats
 
     demos = _player_demos(steamid)
-    stride = request.args.get("stride", type=int) or service.DEFAULT_STRIDE
+    stride = request.args.get("stride", type=int) or ai_cache.DEFAULT_STRIDE
     refresh = request.args.get("refresh") in ("1", "true", "yes")
     total_n = len(demos)
 
-    try:
-        model_key = service.Predictor.instance().model_key
-    except ModelUnavailable as exc:
-        return jsonify({"error": str(exc), "kind": "models", "state": "unavailable"}), 503
+    ok, reason, model_key = prewarm.model_status()
+    if not ok or not model_key:
+        return jsonify({"error": reason or "AI 预测需要 torch（用 conda env cs-net-v5 启动）",
+                        "kind": "models", "state": "unavailable"}), 503
 
     def run(say) -> dict:
-        from demo_extract import codec
-
         t0 = time.perf_counter()
         say_ = say or (lambda _p, _m: None)
         matches: list[dict] = []
@@ -358,11 +365,13 @@ def api_player_ai(steamid: str):
                 matches.append({**base, "stats": None})
                 continue
             key = _demo_key(csz)
-            path = ai_stats.match_cache_path(key, model_key, stride)
-            hit = None if refresh else ai_stats.read_match_cache(
-                path, round_version=service.CACHE_VERSION
+            path = ai_cache.match_cache_path(key, model_key, stride)
+            hit = None if refresh else ai_cache.read_match_cache(
+                path, round_version=ai_cache.CACHE_VERSION
             )
             if hit is None:
+                from demo_extract import codec
+
                 sub(0.0, "解码…")
                 data = codec.load(str(csz))
                 hit = ai_stats.predict_match(data, csz, stride=stride,

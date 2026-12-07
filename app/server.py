@@ -26,7 +26,7 @@ from typing import Optional
 
 from flask import Flask, render_template
 
-from . import __version__, api, config, db, jobs, watcher
+from . import __version__, api, config, db, jobs, preload, watcher
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
@@ -98,6 +98,10 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
 
     @app.get("/library")
     def library_page():
+        # 人已经在库页面上了，趁他挑比赛这段时间把 AI 运行时装进进程：
+        # 第一次点 AI 页签时就不必再等 torch / CUDA 那几十秒。幂等，刷新多少次
+        # 都只导一遍（见 `app/preload.py`）。
+        preload.start()
         return _page(
             "library.html",
             sources=config.SOURCE_ORDER,

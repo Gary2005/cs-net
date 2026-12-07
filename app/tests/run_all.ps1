@@ -19,6 +19,10 @@ Push-Location $root
 $python = if ($env:CSNET_PYTHON) { $env:CSNET_PYTHON } else { 'python' }
 $failed = @()
 
+# 打开库之后的后台预热会 import torch（4 GB 的 CUDA 运行库）。测试进程里既不需要
+# 也不该等它，所以整个测试运行关掉；`test_preload.py` 自己会临时打开来验行为。
+$env:CSNET_NO_PRELOAD = '1'
+
 # A step that never ran anything (`& $null tool`, python not on PATH) exits 0 and
 # would read as "passed" while nothing was checked -- the bug the visualizer
 # runner documents.  Resolve the interpreter once, up front.  Do NOT probe this
@@ -76,6 +80,9 @@ Step 'AI stats (impact / position / duel score)'       'app/tests/test_ai_stats.
 # AI 缓存：一场算过没有（比赛级汇总 + 每个回合载荷）、把一场交给 AI 队列、以及
 # 入库后自动排队。模型入口换成假的，所以既不加载权重也不跑推理。
 Step 'AI cache (per-demo check / queue / auto after ingest)' 'app/tests/test_ai_prewarm.py'
+# 打开库之后的后台预热：只排一次、跑在后台、失败不炸；以及"库页面/开库接口会
+# 触发它、统计端点不再顶层 import service"这几条防回归的源码约定。
+Step 'AI runtime preload (library open)'                'app/tests/test_preload.py'
 # 库页面和玩家索引页共用的「一键分析」：每一场的传统统计 + AI 统计一次补齐，
 # 已缓存的跳过，没有权重时只补传统统计。推理和 build_stats 都换成假的，
 # 只跑控制器、去重和两条 HTTP 路由。
