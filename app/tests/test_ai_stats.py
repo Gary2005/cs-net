@@ -8,8 +8,8 @@
      `t` 是 **tick**（9808, 9824…）。把两者当同一个轴用不会抛异常：每一次击杀
      都会落到"最后一个采样点之后"，影响力全变成 ±0.002 那种假数字。
      所以下面用手算的用例把精确值钉死。
-  2. **加减反了**。击杀的影响力是"后减前"、被击杀的也是"后减前"（所以一般是
-     负数）。符号反了界面上看着一样"有正有负"，只有手算能发现。
+  2. **加减反了**。击杀的影响力是"后减前"（按击杀者那一队），死者拿到的必须是
+     同一个 Δ 的反号。符号反了界面上看着一样"有正有负"，只有手算能发现。
   3. **聚合口径**。跨场 / 跨回合要"先把累计量相加、再除一次"，不是平均值的
      平均（否则 5 回合的一场会和 24 回合的一场一样重）。
 
@@ -79,12 +79,16 @@ def close(a, b, tol=1e-6) -> bool:
 #               前一个点 win_T[112] = 1-0.2 = 0.8  → +0.20
 #       受害者：前一个点 win_CT[112] = 0.2，后一个点按胜负补 0.0 → -0.20
 #
-#   回合影响力：win_ct 补上结果（T 赢 → 0.0）后逐格差分
-#       [0, 0, .3, 0, 0, .1, -.7, -.2]，每步记在"这一步开始时"还活着的人头上
-#       （玩家 3 从第 5 个采样点起死了）：
-#       CT 全程活着的 4 人：.3/5 + .1/4 - .7/4 - .2/4 = -0.14
-#       玩家 3 活到第 4 个采样点：.3/5 = +0.06
-#       T 5 人：-(.3 + .1 - .7 - .2)/5 = +0.10
+#   击杀影响力 / 死亡影响力：一次对枪只算一个 Δ，两个人反号
+#       击杀 1：win_CT[32]=.5 → win_CT[48]=.8                    Δ=+0.30
+#               玩家 0（CT，击杀者）+0.30；玩家 5（T，死者）-0.30
+#       击杀 2：t=113（> ticks[-1]）→ 后一个点按胜负补（T 赢 → 1.0）；
+#               前一个点 win_T[112] = 1-0.2 = 0.8               Δ=+0.20
+#               玩家 5（T，击杀者）+0.20；玩家 1（CT，死者）-0.20
+#
+#   回合影响力 = 击杀之和 + 死亡之和（再按回合数平均）
+#       玩家 0：+0.30        玩家 5：+0.20 - 0.30 = -0.10
+#       玩家 1：-0.20        其余人：0
 #       十个人加起来 = 0
 #
 #   next_death[t][0] 全是 0.1；next_kill[t][0] 全是 0.3
@@ -176,12 +180,22 @@ def test_round_stats() -> None:
           close(rows[0]["kill_sum"], 0.30), str(rows[0]["kill_sum"]))
     check("回合结束那一枪：击杀者按真实胜负补 → +0.20（不是 0）",
           close(rows[5]["kill_sum"], 0.20), str(rows[5]["kill_sum"]))
-    check("回合影响力：胜率涨落按在场人数均分（CT 每人 -0.14）",
-          close(rows[0]["round_impact"], -0.14), str(rows[0]["round_impact"]))
-    check("T 每个人拿到镜像的 +0.10", close(rows[7]["round_impact"], 0.10),
-          str(rows[7]["round_impact"]))
-    check("中途死掉的人只拿死前那几步（玩家 3 = .3/5）",
-          close(rows[3]["round_impact"], 0.06), str(rows[3]["round_impact"]))
+    check("死者拿到同一个 Δ 的反号（玩家 5 的死亡影响力 = -0.30）",
+          close(rows[5]["death_sum"], -0.30) and rows[5]["death_n"] == 1,
+          f"{rows[5]['death_sum']} / {rows[5]['death_n']}")
+    check("击杀者和死者的绝对值相等（一次对枪只算一个 Δ）",
+          close(rows[0]["kill_sum"], -rows[5]["death_sum"]),
+          f"{rows[0]['kill_sum']} / {rows[5]['death_sum']}")
+    check("回合影响力 = 击杀 + 死亡（玩家 0 = +0.30）",
+          close(rows[0]["round_impact"], 0.30), str(rows[0]["round_impact"]))
+    check("又杀又死的人两个数相加（玩家 5 = +0.20 - 0.30）",
+          close(rows[5]["round_impact"], -0.10), str(rows[5]["round_impact"]))
+    check("只死没杀的人就是负的（玩家 1 = -0.20）",
+          close(rows[1]["round_impact"], -0.20), str(rows[1]["round_impact"]))
+    check("没交火的人 = 0（不看谁还活着）",
+          all(close(rows[p]["round_impact"], 0.0)
+              for p in (2, 3, 4, 6, 7, 8, 9)),
+          str([rows[p]["round_impact"] for p in (2, 3, 4, 6, 7, 8, 9)]))
     check("十个人的回合影响力加起来是 0",
           abs(sum(r["round_impact"] for r in out["players"])) < 1e-9,
           str(sum(r["round_impact"] for r in out["players"])))
@@ -219,49 +233,52 @@ def test_round_stats() -> None:
           all(r["duel_n"] == 0 for r in out2["players"]))
 
 
-def test_wipe_guard() -> None:
-    print("\n某队全灭后沿用最后一个还有人活着的采样点")
+def test_no_events() -> None:
+    print("\n没交火的回合：所有人都是 0")
     tensors, rnd, spatial = fixture()
-    alive = tensors.alive.copy()
-    alive[6:, 5:] = False                      # T 在第 7 个采样点之前全灭
-    tensors = SimpleNamespace(**{**vars(tensors), "alive": alive})
-    rnd = {**rnd, "winner": "CT"}
+    rnd = {**rnd, "events": {"kills": []}}
     out = st.build_round_stats(tensors, rnd, np.arange(tensors.ticks.size),
                                spatial, [])
     rows = {r["idx"]: r for r in out["players"]}
-    check("没有 NaN / inf", all(np.isfinite(r["round_impact"]) for r in out["players"]))
-    check("全灭之后那几步照算：CT = .06 + .025 - .175 + .2 = .11",
-          close(rows[0]["round_impact"], 0.11), str(rows[0]["round_impact"]))
-    check("沿用 5 个 T 的名单：-(.3 + .1 - .7 + .8)/5 = -.10",
-          close(rows[5]["round_impact"], -0.10), str(rows[5]["round_impact"]))
-    check("十个人加起来仍然是 0",
-          abs(sum(r["round_impact"] for r in out["players"])) < 1e-9,
-          str(sum(r["round_impact"] for r in out["players"])))
+    check("没有击杀 → 没有影响力", all(r["round_impact"] == 0
+                                       for r in out["players"]))
+    check("没有 NaN / inf", all(np.isfinite(r["round_impact"])
+                                for r in out["players"]))
+    check("站位指标照旧只算活着的采样点（玩家 3 只有 4 个）",
+          rows[3]["risk_n"] == 4, str(rows[3]["risk_n"]))
 
 
-def test_attribution() -> None:
-    print("\n涨落记在「涨落之前」那一帧的名单上")
-    tensors, rnd, spatial = fixture()
+def test_win_at_boundaries() -> None:
+    print("\n击杀落在第一个采样点之前 / 正好在采样点上 / 最后一个之后")
     ticks = np.array([0, 16, 32, 48], dtype=np.int64)
-    alive = np.ones((4, 10), dtype=bool)
-    alive[3:, 0] = False                       # 玩家 0 在最后一个采样点之前死了
-    alive[2:, 5:] = False                      # T 从第 3 个采样点起全灭
-    tensors = SimpleNamespace(ticks=ticks, seconds=ticks / 64.0, alive=alive,
-                              team=tensors.team)
-    rnd = {**rnd, "ticks": ticks.tolist(), "winner": "CT",
-           "events": {"kills": []}}
-    spatial = {"win": np.array([0.5, 0.5, 0.5, 0.9]),
-               "next_death": spatial["next_death"][:4],
-               "next_kill": spatial["next_kill"][:4]}
+    tensors = SimpleNamespace(ticks=ticks, seconds=ticks / 64.0,
+                              alive=np.ones((4, 10), dtype=bool),
+                              team=np.array([0] * 5 + [1] * 5, dtype=np.int8))
+    rnd = {
+        "ticks": ticks.tolist(), "winner": "CT",
+        "teams": ["CT"] * 5 + ["T"] * 5,
+        "events": {"kills": [
+            {"t": 0, "a": 0, "v": 5},      # 第一个采样点之前：前值用先验 0.5
+            {"t": 16, "a": 1, "v": 6},     # 正好落在采样点上
+            {"t": 49, "a": 2, "v": 7},     # ticks[-1] + 1：按真实胜负补
+        ]},
+    }
+    spatial = {"win": np.array([0.7, 0.5, 0.5, 0.9]),
+               "next_death": np.zeros((4, 11)), "next_kill": np.zeros((4, 11))}
     out = st.build_round_stats(tensors, rnd, np.arange(4), spatial, [])
     rows = {r["idx"]: r for r in out["players"]}
-    check("0.4 那一跳记给涨落之前还活着的 5 个 CT（他下一步才死）",
-          close(rows[0]["round_impact"], 0.08), str(rows[0]["round_impact"]))
-    check("活到最后的人多拿最后一步：.08 + .1/4",
-          close(rows[1]["round_impact"], 0.105), str(rows[1]["round_impact"]))
-    check("T 全灭后沿用 5 个人：-(.4 + .1)/5 = -.10",
-          close(rows[5]["round_impact"], -0.10), str(rows[5]["round_impact"]))
-    check("十个人加起来是 0",
+    check("t=0：没有前一个采样点 → 先验 0.5（.7 - .5 = +.2）",
+          close(rows[0]["kill_sum"], 0.2), str(rows[0]["kill_sum"]))
+    check("t=16 正好是采样点 → 那一帧算「事后」（.5 - .7 = -.2）",
+          close(rows[1]["kill_sum"], -0.2), str(rows[1]["kill_sum"]))
+    check("t=49 在采样轴之后 → 按真实胜负补（CT 赢：1.0 - .9 = +.1）",
+          close(rows[2]["kill_sum"], 0.1), str(rows[2]["kill_sum"]))
+    check("死者的符号反过来（-0.2 / +0.2 / -0.1）",
+          close(rows[5]["round_impact"], -0.2)
+          and close(rows[6]["round_impact"], 0.2)
+          and close(rows[7]["round_impact"], -0.1),
+          str([rows[p]["round_impact"] for p in (5, 6, 7)]))
+    check("加起来还是 0",
           abs(sum(r["round_impact"] for r in out["players"])) < 1e-9,
           str(sum(r["round_impact"] for r in out["players"])))
 
@@ -277,20 +294,21 @@ def test_aggregate() -> None:
     agg = st.aggregate([one])
     p0 = agg["players"][0]
     check("平均击杀影响力 = 0.30 / 1", close(p0["kill_impact"], 0.3), str(p0))
-    check("平均回合影响力 = -0.14 / 1 回合", close(p0["round_impact"], -0.14))
+    check("平均回合影响力 = 0.30 / 1 回合", close(p0["round_impact"], 0.30),
+          str(p0["round_impact"]))
     check("站位死亡风险 = 0.8 / 8 = 0.1", close(p0["death_risk"], 0.1))
     check("站位击杀率 = 2.4 / 8 = 0.3", close(p0["kill_rate"], 0.3))
     check("对枪评分 = 0.1 / 1", close(p0["duel_score"], 0.1))
     check("每回合明细跟着走", len(p0["per_round"]) == 1
           and close(p0["per_round"][0]["kill_impact"], 0.3))
     check("原始求和留给跨场聚合", close(p0["totals"]["kill_sum"], 0.3)
-          and close(p0["totals"]["round_sum"], -0.14), str(p0["totals"]))
+          and close(p0["totals"]["round_sum"], 0.30), str(p0["totals"]))
 
-    # 两场：一场 1 回合、一场 3 回合 —— 平均回合影响力必须是"总和 / 4"，
-    # 不是 (-0.14/1 + -0.14/3) / 2
+    # 三个同样的回合 —— 平均回合影响力必须是"总和 / 3"，
+    # 不是把每回合的平均值再平均
     two = st.aggregate([one, one, one])
     p0b = two["players"][0]
-    check("三个回合的回合影响力 = 总和 / 3", close(p0b["round_impact"], -0.14),
+    check("三个回合的回合影响力 = 总和 / 3", close(p0b["round_impact"], 0.30),
           str(p0b["round_impact"]))
     three = st.aggregate([one, one, one])
     check("回合数累加", three["players"][0]["rounds"] == 3)
@@ -543,8 +561,8 @@ def main() -> int:
     print("AI 数据统计（app/ai/stats.py）")
     test_probes()
     test_round_stats()
-    test_wipe_guard()
-    test_attribution()
+    test_no_events()
+    test_win_at_boundaries()
     test_aggregate()
     test_predict_match()
     test_routes()

@@ -15,17 +15,16 @@ aim 概率。这个模块只做两件事：
 
 五个指标怎么算
 --------------
-**回合影响力**：把这一回合的 CT 胜率曲线按采样点做差分。`win[0..S-1]` 是逐采样点
-的 CT 胜率，末尾补一格真实结果（CT 赢 1、输 0）得到 `win[0..S]`，第 k 步的涨落
-`d[k] = win[k+1] - win[k]` 记在**第 k 个采样点**的存活名单上：那时还有 x 个 CT、
-y 个 T，每个 CT `+d[k]/x`、每个 T `-d[k]/y`（涨落之后才死的人也要承担这一步）。
-已经死掉的人不再累计；**某一队已经全灭**（炸弹已下、等拆包）时沿用最后一个还有人
-活着的采样点的名单。这一步加起来正好是 0，所以每回合十个人加起来严格是 0。
-平均值 = Σ(每回合) / 回合数。
-
 **击杀影响力**：设 `win_p[t]` = 选手 p 那一队在第 t 个采样点的胜率（`win_ct` 按
 他是 CT / T 折一下，队伍未知时恒 0.5）。对 p 造成的每次击杀，取击杀事件**前一个
-采样点**和**后一个采样点**的 `win_p`，差就是这一次的收益。平均值 = Σ / 次数。
+采样点**和**后一个采样点**的 `win_p`，差 `Δ` 就是这一次的收益。平均值 = Σ / 次数。
+
+**死亡影响力**：同一次对枪的 `Δ` 原样反号记给死者（击杀者 `+Δ`、死者 `−Δ`）——
+不另算一遍，所以一次击杀永远只产生一个 `Δ`。
+
+**回合影响力**：这一回合的 `Σ击杀Δ + Σ死亡Δ`，再按回合数平均。每次对枪的 `Δ`
+一正一负，所以每回合十个人加起来严格是 0。分母是**回合数**不是事件数：一个回合
+没交火就是 0，但照样进分母。
 
 ⚠ 击杀**正好落在最后一个采样点上**（实测 63% 的回合是"最后一个敌人一死回合就
 结束"）时没有"后一个采样点"：这时**按回合胜负补** —— 赢了补 1.0、输了补 0.0。
@@ -83,9 +82,12 @@ KILL_PROBE_SEC = 2.0
 WIN_PRIOR = 0.5
 
 #: `build_round_stats()` 返回的累计字段：求和 + 计数，聚合就是逐项相加。
-#: 回合影响力不进这里 —— 它一个回合就一个值，聚合时单独加 `round_sum`。
+#: `death_sum` 存的是死者被扣掉的那部分（负数），所以
+#: `round_impact = kill_sum + death_sum`；回合影响力一个回合就一个值，聚合时
+#: 再单独加 `round_sum`（见 `TOTAL_KEYS`）。
 SUM_KEYS: tuple[str, ...] = (
     "kill_sum", "kill_n",
+    "death_sum", "death_n",
     "risk_sum", "risk_n",
     "kr_sum", "kr_n",
     "duel_sum", "duel_n",
@@ -162,19 +164,6 @@ def _won(rnd: dict, team: np.ndarray, p: int) -> float:
     return WIN_PRIOR
 
 
-def _carry_alive(mask: np.ndarray) -> np.ndarray:
-    """逐帧的存活名单；某一帧已经全灭时沿用最后一个还有人活着的帧。
-
-    炸弹已下、等拆包的阶段一方可能已经全灭，但胜率曲线还在动 —— 那几步必须有人
-    来分，否则涨落会白丢（回合影响力也就不再是 0 和的）。
-    """
-    alive_here = mask.any(axis=1)
-    src = np.where(alive_here, np.arange(alive_here.size), -1)
-    np.maximum.accumulate(src, out=src)
-    keep = src >= 0
-    return np.where(keep[:, None], mask[np.maximum(src, 0)], False)
-
-
 def build_round_stats(
     tensors,
     rnd: dict,
@@ -219,7 +208,7 @@ def build_round_stats(
         acc[p]["risk_n"] += cnt
         acc[p]["kr_n"] += cnt
 
-    # ── 击杀影响力：跨过击杀那一 tick 的胜率差 ────────────────────────────
+    # ── 击杀 / 死亡影响力：同一个 Δ，击杀者 +、死者 − ─────────────────────
     def win_at(p: int, t: int) -> tuple[float, float]:
         """击杀 tick `t` 前后两个采样点的 `p` 队胜率。
 
@@ -237,26 +226,13 @@ def build_round_stats(
         return w_before, w_after
 
     for k in duel_kills(rnd, n):
-        a, t = int(k["a"]), int(k["t"])
+        a, v, t = int(k["a"]), int(k["v"]), int(k["t"])
         b, af = win_at(a, t)
-        acc[a]["kill_sum"] += af - b
+        swing = af - b
+        acc[a]["kill_sum"] += swing
         acc[a]["kill_n"] += 1
-
-    # ── 回合影响力：逐采样点的胜率涨落，由这一步开始时活着的人均分 ────────
-    side = np.asarray(team, dtype=np.int64)
-    winner = _won_ct(rnd)
-    end = float(win_ct[-1]) if winner is None else winner   # 看不出谁赢就不补
-    delta = np.diff(np.append(win_ct, end))    # delta[k] = win[k+1] - win[k]
-
-    ct_mask = _carry_alive(alive & (side == 0))
-    t_mask = _carry_alive(alive & (side == 1))
-    ct_n = ct_mask.sum(axis=1)
-    t_n = t_mask.sum(axis=1)
-    live_step = (ct_n > 0) & (t_n > 0)   # 整场都没出现过的一方：没法分
-    ct_share = np.where(live_step, delta / np.maximum(ct_n, 1), 0.0)
-    t_share = np.where(live_step, -delta / np.maximum(t_n, 1), 0.0)
-    impact = (ct_mask.astype(np.float64).T @ ct_share
-              + t_mask.astype(np.float64).T @ t_share)
+        acc[v]["death_sum"] -= swing      # 死者拿到同一个 Δ 的反号
+        acc[v]["death_n"] += 1
 
     # ── 对枪评分：击杀前 2 秒那一列的模型预测 ─────────────────────────────
     for pr in probes:
@@ -275,7 +251,7 @@ def build_round_stats(
         row = {"idx": p}
         row.update({k: (int(v) if k.endswith("_n") else round(float(v), 6))
                     for k, v in acc[p].items()})
-        row["round_impact"] = round(float(impact[p]), 6)
+        row["round_impact"] = round(acc[p]["kill_sum"] + acc[p]["death_sum"], 6)
         players.append(row)
     return {
         "players": players,
