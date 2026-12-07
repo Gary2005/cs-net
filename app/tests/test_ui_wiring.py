@@ -661,6 +661,33 @@ def test_extract_controls() -> None:
           ">刷新信息<" in html and ">重新解析<" in html)
 
 
+def test_load_all_follows_the_filter() -> None:
+    """批量载入用的是列表当前的筛选，而不是另拼一份查询。
+
+    这条 bug 的形态是「搜索筛成 0 场，点按钮照样把全部比赛送进回放」：两条
+    取列表的路径里，只有列表那条带了 q。所以这里查两件事：批量请求来自
+    ``demoQuery()``，并且代码里不再有第二份手写的列表查询。
+    """
+    print("\nbatch load follows the match search")
+    code = strip_js_comments(PLAYER_JS.read_text(encoding="utf-8"))
+    html = PLAYER_HTML.read_text(encoding="utf-8")
+
+    check("the profile has the batch button", 'id="btn-load-all"' in html)
+    check("the batch request reuses the list query builder",
+          "demoQuery({ limit: 100, offset: 0 })" in code)
+    check("the query builder carries the search term",
+          "if (S.q) p.set('q', S.q)" in code)
+    check("there is no second hand-built list query",
+          "sort=date&limit=100" not in code
+          and "`/api/library/list?steamid=" not in code)
+    check("the button is disabled when the filter has no matches",
+          "S.total === 0" in code and "btn.disabled = none" in code)
+    check("the disabled button says why", "player.profile.loadAll.empty" in code)
+    check("both languages name the empty state",
+          (I18N_DIR / "players.js").read_text(encoding="utf-8").count(
+              "'player.profile.loadAll.empty'") == 2)
+
+
 def test_player_pages() -> None:
     """The player index and profile have to be reachable, and have to degrade.
 
@@ -1170,6 +1197,7 @@ def main() -> int:
     test_delete_is_consistent()
     test_extract_controls()
     test_player_pages()
+    test_load_all_follows_the_filter()
     test_player_names_and_storage()
     test_ui_copy()
     test_double_click_opens_analysis()

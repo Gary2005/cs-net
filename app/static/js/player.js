@@ -219,10 +219,25 @@ function matchHTML(d) {
   </div>`;
 }
 
+/**
+ * 「全部载入分析」跟着列表走：没有可载入的场次时禁用，并说明是筛选造成的。
+ * 载入用的是当前搜索条件，所以按钮的可用状态必须以列表的 `total` 为准。
+ */
+function syncLoadAllButton() {
+  const btn = $('btn-load-all');
+  if (!btn) return;
+  const none = S.total === 0;
+  btn.disabled = none;
+  btn.title = t(none
+    ? 'player.profile.loadAll.empty'
+    : 'player.profile.loadAll.title');
+}
+
 function renderDemos() {
   $('demo-count').textContent = S.total
     ? t('player.common.matchCount', { n: S.total })
     : '';
+  syncLoadAllButton();
   if (!S.items.length) {
     $('demo-list').innerHTML =
       `<div class="dim" style="font-size:12.5px">${t('player.profile.demos.empty')}</div>`;
@@ -245,13 +260,14 @@ function renderPager() {
     <button ${page >= pages ? 'disabled' : ''} data-page="last">${t('player.common.pager.last')} »</button>`;
 }
 
-function demoQuery() {
+/** 比赛列表的查询串。`loadAll()` 复用同一套筛选（尤其 `q`），只换分页。 */
+function demoQuery({ limit = S.limit, offset = S.offset } = {}) {
   const p = new URLSearchParams();
   p.set('steamid', SID);
   if (S.q) p.set('q', S.q);
   p.set('sort', 'date');
-  p.set('limit', S.limit);
-  p.set('offset', S.offset);
+  p.set('limit', limit);
+  p.set('offset', offset);
   return p.toString();
 }
 
@@ -308,8 +324,9 @@ async function loadAll() {
   const btn = $('btn-load-all');
   btn.disabled = true;
   try {
-    // 回放批次最多收 100 个，所以这里按同样上限取一遍 id，顺序和列表一致。
-    const r = await api(`/api/library/list?steamid=${SID}&sort=date&limit=100&offset=0`);
+    // 和列表用同一套筛选：屏幕上显示几场就载入几场。回放批次最多收 100 个，
+    // 所以这里按同样上限从头取一遍 id，顺序和列表一致。
+    const r = await api(`/api/library/list?${demoQuery({ limit: 100, offset: 0 })}`);
     const ids = (r.items || []).map((d) => d.id);
     if (!ids.length) return toast(t('player.profile.toast.noDemos'), 'error');
     if (r.total > ids.length) {
@@ -320,7 +337,7 @@ async function loadAll() {
   } catch (err) {
     toast(t('player.profile.toast.readFail', { msg: err.message }), 'error');
   } finally {
-    btn.disabled = false;
+    syncLoadAllButton();
   }
 }
 
