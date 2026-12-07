@@ -919,7 +919,41 @@ def test_storage(c, tmp: Path) -> None:
     eq("the original demos are reported separately", r["demos"]["count"], 1)
     check("the data directory is named", str(cfg_mod.DATA_DIR) in r["data_dir"])
 
+    print("\nspace the library pays for itself")
+    # 「复制 demo」打开时，入库会往 <库>/demos 里放一份副本。那是这个目录在买单，
+    # 所以要进合计；但它按场在 Demo 库里删，不是清一类缓存，所以没有清理按钮。
+    copy = cfg_mod.demos_dir() / "copied.dem"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(b"c" * 1024)
+    seed(c, tmp, "copied.dem", path=str(copy))
+    # 传统统计缓存以前根本没被数过（issue #26）。
+    cache = cfg_mod.trad_stats_dir() / "abcd1234.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(b"j" * 700)
+
+    r = c.get("/api/library/storage").get_json()
+    by = {e["key"]: e for e in r["entries"]}
+    eq("the copied demo is listed", by["demos"]["files"], 1)
+    eq("with its bytes", by["demos"]["bytes"], 1024)
+    eq("but it cannot be cleared", by["demos"]["removable"], False)
+    eq("the traditional stat cache is listed", by["stats"]["files"], 1)
+    eq("and counted", by["stats"]["bytes"], 700)
+    eq("and it can be cleared", by["stats"]["removable"], True)
+    check("the total covers both", r["total_bytes"] >= 1024 + 700
+          + 2048 + 768 + 4096, r["total_bytes"])
+    eq("a copy is not reported as an original", r["demos"]["count"], 1)
+    eq("so the originals keep their own bytes", r["demos"]["bytes"],
+       len(b"fake demo bytes"))
+
     print("\nclearing one cache")
+    r = c.post("/api/library/storage/clean", json={"targets": ["stats"]})
+    eq("the stat cache is clearable", r.status_code, 200)
+    eq("one file removed", r.get_json()["cleaned"]["stats"]["files"], 1)
+    check("the file is gone", not cache.exists())
+    check("and it is counted as zero afterwards",
+          {e["key"]: e for e in r.get_json()["overview"]["entries"]}["stats"]["files"] == 0)
+    check("the copy survived", copy.exists())
+
     r = c.post("/api/library/storage/clean", json={"targets": ["csz"]})
     eq("accepted", r.status_code, 200)
     body = r.get_json()
@@ -953,6 +987,8 @@ def test_storage(c, tmp: Path) -> None:
        c.post("/api/library/storage/clean", json={"targets": "csz"}).status_code, 400)
     eq("the database cannot be cleared",
        c.post("/api/library/storage/clean", json={"targets": ["db"]}).status_code, 400)
+    eq("nor can the demo copies",
+       c.post("/api/library/storage/clean", json={"targets": ["demos"]}).status_code, 400)
     r = c.post("/api/library/storage/clean", json={"targets": ["nonsense"]})
     eq("an unknown target", r.status_code, 400)
     check("with a message naming it", "nonsense" in r.get_json()["error"],

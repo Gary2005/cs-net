@@ -855,6 +855,20 @@ def test_player_names_and_storage() -> None:
           "原始 Demo" in I18N_LIB.read_text(encoding="utf-8"))
     check("every size is formatted, including zero", "sizeText" in lib_js)
 
+    # 后端每多一行，前端就得有一条翻译，否则英文界面直接露出中文标签 —— 不报错，
+    # 所以只能在这里盯着（issue #26 把 stats / demos 补上之前就是漏的）。
+    storage_py = (APP / "storage.py").read_text(encoding="utf-8")
+    rows = set(re.findall(r'_entry\(\s*"([a-z]+)"', storage_py)) | {"db"}
+    labels = set(re.findall(r"^\s+([a-z]+): \['lib\.storage\.label\.", lib_js, re.M))
+    check("every storage row has a label", rows <= labels,
+          f"missing {sorted(rows - labels)}")
+    i18n_lib = I18N_LIB.read_text(encoding="utf-8")
+    for key in ("ai", "stats", "demos"):
+        check(f"the {key} row is translated in both languages",
+              i18n_lib.count(f"'lib.storage.label.{key}'") == 2)
+        check("and so is its note",
+              i18n_lib.count(f"'lib.storage.note.{key}'") == 2)
+
     check("the clean dialog exists and starts hidden",
           re.search(r'id="clean-modal"[^>]*class="[^"]*hidden', lib) is not None)
     check("with a confirm button", 'id="btn-clean-confirm"' in lib)

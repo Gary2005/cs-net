@@ -2259,7 +2259,8 @@ sprite**、**3D 层里没有光环**（debug 里只有弧线）、CT% + T% == 10
 * **顶栏开关由 JS 插进 `.tb-actions`**，四个模板只多一行 import —— 一份代码保证
   四页长得一样，也不会漏掉某一页。样式在共用的 `topbar.css`。
 * **服务端返回的数据在前端翻显示名**：平台（`本地` / `5E` / `完美` / `官匹`）、
-  存储目录（`csz` / `thumbs` / `avatars` / `recycle` / `db`）、统计里的
+  存储目录（`csz` / `thumbs` / `avatars` / `ai` / `stats` / `imports` / `demos` /
+  `db`）、统计里的
   `队伍 A/B`。写回接口和 class 名的仍是原始值，翻译只影响显示。
 
 怎么验：

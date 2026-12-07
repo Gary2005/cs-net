@@ -8,12 +8,18 @@ files:
     thumbs/     radar thumbnails, plus a per-map render cache in thumbs/_maps
     avatars/    Steam profile pictures
     ai/         cached AI predictions
+    stats/      cached traditional statistics
     imports/    upload staging; cleared as soon as a demo is extracted
 
-The original ``.dem`` files are deliberately *not* in this list.  They stay
-where the user put them (a watch directory, or ``demos/`` when "复制 demo" is
-on), and the library only points at them; deleting one is a per-demo decision
-made in the Demo 库, not a cache clear.
+The original ``.dem`` files are deliberately *not* in the cache list.  They stay
+where the user put them (a watch directory), and the library only points at
+them; deleting one is a per-demo decision made in the Demo 库, not a cache
+clear.
+
+The exception is ``demos/``: when "复制 demo" is on, ingesting a demo leaves a
+copy in the library, and that copy *is* this folder's disk usage.  It is listed
+and counted, but it is not clearable either -- the library still needs it to
+re-extract, and the per-demo delete in the Demo 库 takes it away.
 
 Clearing a cache is a two-part operation: the files go, and the rows that
 pointed at them are updated so the library does not keep claiming data it no
@@ -28,7 +34,7 @@ from typing import Any, Iterable
 from . import config, db
 
 #: Everything the settings page is allowed to wipe, in display order.
-CLEANABLE = ("csz", "thumbs", "avatars", "ai", "imports")
+CLEANABLE = ("csz", "thumbs", "avatars", "ai", "stats", "imports")
 
 
 def ai_cache_dir() -> Path:
@@ -108,24 +114,29 @@ def _entry(key: str, label: str, path: Path, note: str,
 
 def overview() -> dict[str, Any]:
     """Sizes of the caches, plus what the library points at."""
+    usage = db.demo_usage(config.demos_dir())
     entries = [
         _entry("csz", "提取文件 .csz", config.CSZ_DIR, "清掉后需要重新提取"),
         _entry("thumbs", "雷达缩略图", config.THUMB_DIR, "清掉后会按需重建"),
         _entry("avatars", "Steam 头像", config.AVATAR_DIR, "清掉后会重新从 Steam 取"),
         _entry("ai", "AI 预测缓存", ai_cache_dir(), "清掉后打开 AI 面板会重新计算"),
+        _entry("stats", "传统统计缓存", config.trad_stats_dir(),
+               "清掉后打开传统统计会重新计算"),
         _entry("imports", "上传暂存", config.imports_dir(),
                "提取完的会自动删，清掉不影响库"),
         _db_entry(),
+        # 入库时复制的 .dem 副本：占的是这里的空间，但按场在 Demo 库里删，
+        # 不是"清掉一整类缓存"，所以只报大小、不给清理按钮。
+        _entry("demos", "库内 demo 副本", config.demos_dir(),
+               "入库时复制进来的，逐场在 Demo 库里删", removable=False),
     ]
-    library = db.stats()
     return {
         "data_dir": str(config.DATA_DIR),
         "total_bytes": sum(e["bytes"] for e in entries),
         "entries": entries,
-        # Informational: the originals live in the watch directories, which are
-        # outside app/data, and they are removed per demo from the library.
-        "demos": {"count": int(library.get("total") or 0),
-                  "bytes": int(library.get("bytes") or 0)},
+        # 库外的原始录像（监听目录 / 用户自己的文件夹）：只报数量和大小，
+        # 它们不占这里的空间，删一场也还是要在 Demo 库里做。
+        "demos": usage["outside"],
     }
 
 
@@ -181,11 +192,18 @@ def _clean_ai() -> dict[str, Any]:
     return _unlink_tree(ai_cache_dir())
 
 
+def _clean_stats() -> dict[str, Any]:
+    # 和 AI 缓存同一回事：键是 `.csz` 的 size+mtime，文件没了就当场重算，
+    # 库里没有任何一行指向它。
+    return _unlink_tree(config.trad_stats_dir())
+
+
 _CLEANERS = {
     "csz": _clean_csz,
     "thumbs": _clean_thumbs,
     "avatars": _clean_avatars,
     "ai": _clean_ai,
+    "stats": _clean_stats,
     "imports": _clean_imports,
 }
 

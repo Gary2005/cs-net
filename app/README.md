@@ -501,17 +501,26 @@ https://steamcommunity.com/miniprofile/<account_id>/json
 
 #### 存储管理
 
-设置面板底部列出 `app/data/` 下每一类缓存占了多少、有几个文件，可以整类清掉：
-`.csz`、雷达缩略图、Steam 头像、回收站。清缓存是**两件事**：文件删掉，库里指向它的
-路径也要清掉（`db.forget_csz` / `forget_thumbs` / `forget_avatar_files`），否则库会继续
-声称某场比赛已经提取过，而它的回放数据已经没了。有后台任务在跑时整个请求返回 `409` ——
-提取是在解析结束时才写 `.csz` 的，这时候删目录要么让任务失败，要么留下一个没人指向的文件。
+设置面板底部列出库文件夹里每一类缓存占了多少、有几个文件，可以整类清掉：
+`.csz`、雷达缩略图、Steam 头像、AI 预测缓存、传统统计缓存、上传暂存。清缓存是
+**两件事**：文件删掉，库里指向它的路径也要清掉（`db.forget_csz` / `forget_thumbs` /
+`forget_avatar_files`），否则库会继续声称某场比赛已经提取过，而它的回放数据已经没了。
+有后台任务在跑时整个请求返回 `409` —— 提取是在解析结束时才写 `.csz` 的，这时候删目录
+要么让任务失败，要么留下一个没人指向的文件。
 
 清 `.csz` 会把 `ready` 的记录退回 `discovered`，所以下次扫描会重新提取；清头像只删图，
 `player_avatars` 里的 Steam 昵称留着（那是已经花过一次网络请求换来的文字，玩家页的标题还要用）。
+AI 和传统统计两份缓存不碰库记录：键是 `.csz` 的 size+mtime，文件删了下次打开当场重算，
+所以整类清空是安全的。
 
-**原始 `.dem` 只显示不清理**：它在监听目录里，不在 `app/data/` 下，删一场录像是一次针对
-单个 demo 的决定，在 Demo 库里勾选后批量做，不是清缓存。
+**原始 `.dem` 只显示、不清理**，而且分两种：
+
+- **库外的**（监听目录、你自己下载的文件夹）：只报数量和大小，不占这里的空间，而且
+  **程序永远不会删它**。Demo 库里删一场只删记录和库内的派生文件，原片要删请自己在
+  文件管理器里删 —— 这是刻意的：一份看完就删的录像，用户可能再也下不到了。
+- **库内的**（`demos/`，开了「入库时把 .dem 复制到库文件夹」才有）：占的**是**这里的空间，
+  所以进合计，但同样按场在 Demo 库里删 —— 重新提取还要靠它，不能整类清空。
+  这一行没有清理按钮（`removable: false`），口径和 `db/` 一样。
 
 ### 为什么玩家数据不是一张表
 
@@ -597,14 +606,11 @@ missing   （文件从磁盘消失，记录保留）
 | --- | --- |
 | 库记录 | 一定删除 |
 | `.csz` + 缩略图 | 一定删除，除非另一条记录还指向同一个 `.csz` |
-| 原始 `.dem` | 默认留在原处；勾上「同时移走原始 .dem」才移到 `app/data/recycle/` |
+| 原始 `.dem` | 只删**库内副本**（`demos/`），没有别的记录指向同一个文件时才删；库外的文件永远不动 |
 
-勾选框**每次打开都是不勾的**，不记住上次的选择。库记录扫描一次就回来了，
-删掉的比赛录像不一定还能再下到，所以危险的那一项不能有粘性默认值。
-勾上以后确认按钮的文字会跟着变（「移除记录并移走 .dem」），
-省得勾选框在页脚、按钮在眼前、点下去才发现不对。
-
-选中的记录源文件全都已经丢失时勾选框会被禁用：那时「移走」没有对象。
+删除没有撤销，也没有回收站：删掉的库内副本要重新提取就得重新入库。这也是对话框里
+把体积和「库文件夹之外的文件不会动」都写出来的原因 —— 能删的和不能删的必须一目了然。
+源文件已经丢失的记录照样能删，删除本身不碰库外文件，所以也不会因为文件不见了而失败。
 
 `.csz` 跟着记录走是因为**扫描只认数据库**：没有记录指向的 `.csz` 再也不会被读到，
 下次扫描会把 `.dem` 当新文件重新提取一遍，旧文件只是占着磁盘的孤儿。
@@ -632,13 +638,18 @@ app/data/
   thumbs/_maps/        按地图缓存的雷达底图（带 .extent 边车文件）
   avatars/             <steamid>.<jpg|png|gif>，从 Steam 取的玩家头像
   ai/                  AI 预测缓存：<demo>/<权重>_s<stride>_r<回合>.json
-  recycle/             批量删除时移过来的源文件
+  stats/               传统统计缓存：<csz 的 size+mtime 键>.json，一场一份
+  demos/               入库时复制的 .dem 副本，只有开了「复制 demo」才有
 ```
+
+上面是还没选库时的默认位置；选好库之后，这一整套子目录（`csz/`、`thumbs/`、
+`avatars/`、`ai/`、`stats/`、`demos/`、`imports/`）都在库文件夹里，`app/data/`
+就不再被使用（见 `library.py`）。
 
 放在 `app/` 下面而不是仓库根目录，是因为**根目录的 `data/` 是放训练数据的**，
 两者没有关系。早期版本用的是根目录 `data/`，所以启动时会做一次搬迁：
 `db.migrate_legacy_data_dir()` 把整个目录挪到 `app/data/`，并把库里所有绝对
-路径（`csz_path` / `thumb_path` / `watch_root` / 头像文件 / recycle 里的 `.dem`）
+路径（`csz_path` / `thumb_path` / `watch_root` / 头像文件 / `demos/` 里的 `.dem`）
 改写成新前缀 —— 否则目录搬了、路径还指着旧地方，库看上去就是空的。三道保险
 让它绝不会误伤：两条路径都必须正好是默认值（测试把 `DATA_DIR` 指到临时目录，
 不比对默认值的话就会把真实的库搬进临时目录）、旧目录必须真的有 `demo_files`
@@ -649,8 +660,9 @@ app/data/
 头像暂时变回名字首字，下次同步会重新下载。`player_avatars` 里的行会保留，
 只把 `file_path` 清掉、状态退回 `pending`（见下面「存储管理」）。
 
-体积可以在设置面板底部的**存储管理**里看，也可以在那边整类清掉。`recycle/` 里的
-`.dem` 是最占地方的一块（这批 demo 的原始文件合计 1.3 GB，`.csz` 只有 44 MB）。
+体积可以在设置面板底部的**存储管理**里看，也可以在那边整类清掉。原始 `.dem` 里库外的
+那部分不在这个合计里（库只记着它指向哪儿），只有开了「复制 demo」之后落进 `demos/`
+的副本才算这里的占用。
 
 ### 打包成 exe 之后去哪了
 
@@ -687,7 +699,7 @@ app/data/
 | GET | `/stats` | 总数、体积、按状态 / 来源 / 地图分组 |
 | GET | `/demo/<id>` | 单条完整信息（含名单、记分板、关注命中） |
 | PATCH | `/demo/<id>` | 改展示名 / 备注 / 来源 / 队名 / `swap_teams` |
-| DELETE | `/demo/<id>` | 删除。`?delete_file=1` 连源文件移到 `app/data/recycle/`。回 `recycled` / `csz_removed` / `thumb_removed` |
+| DELETE | `/demo/<id>` | 删除。库外文件永远不动；库内副本（`demos/`）在没有别的记录指向时才删。回 `deleted` / `csz_removed` / `demo_removed` / `thumb_removed` |
 | GET | `/thumb/<id>` | 缩略图 PNG |
 | GET | `/players` | 玩家索引（聚合）。`q` 同时匹配游戏内名字（含历史）、Steam 昵称、SteamID。`watched` `sort` `limit` `offset` |
 | GET | `/players/search` | `q` `limit`，按匹配度排序的候选（下拉用）。每项带 `score` / `match` / `match_text` |
@@ -709,8 +721,8 @@ app/data/
 | GET | `/watch/suggest` | 本机候选目录 |
 | POST | `/watch/scan` | `{force, extract}` 立即扫描；`extract` 缺省跟随 `auto_extract` |
 | GET/PUT | `/config` | 关注玩家、采样、自动提取、头像开关与 TTL 等。`watched_players` 两种条目都收：17 位 SteamID（精确匹配账号）或游戏内名字（子串匹配）。改它时回 `watched_resynced: {checked, changed}` |
-| GET | `/storage` | `app/data` 下各类缓存的文件数与体积，外加原始 `.dem` 的合计 |
-| POST | `/storage/clean` | `{targets: ["csz" / "thumbs" / "avatars" / "recycle"]}`。回每类的 `files`/`bytes`/`errors` 和一份新统计。有任务在跑时 409 |
+| GET | `/storage` | 库文件夹里各类缓存的文件数与体积（含 `stats/`、`demos/` 副本），外加库外原始 `.dem` 的数量与合计 |
+| POST | `/storage/clean` | `{targets: ["csz" / "thumbs" / "avatars" / "ai" / "stats" / "imports"]}`。回每类的 `files`/`bytes`/`errors` 和一份新统计。有任务在跑时 409；`db`、`demos` 不是可清理目标，传了就是 400 |
 | GET | `/jobs`、`/jobs/<id>` | 任务队列 |
 | POST | `/jobs/clear` | 清除已完成 |
 | GET | `/maps` | 地图几何解压了没（只查本地文件，不解压、不联网）。库页面的「解压地图」横幅读它；`extract` 字段顺手带上最近一次解压任务 |
@@ -821,16 +833,9 @@ python app/tests/test_radar.py
 > 把坏文件喂给 demoparser，Rust 的 panic 信息打到 stderr，PowerShell 把它当成
 > `NativeCommandError`。`run_all.ps1` 里已经把 stderr 丢弃、只看真实退出码。
 
-删除对话框另有一个 **node 手工冒烟脚本**，用 DOM 桩把 `library.js` 真跑起来，
-按用户的动作走一遍（打开、勾选、确认、取消），再检查它发出的请求：
-
-```powershell
-node .build\smoke\delete_dialog.mjs
-```
-
-静态检查只能证明代码里出现了 `withFile` 这个词，证明不了「不勾就发 `delete_file=0`」。
-这个脚本证明得了，所以它盯的是行为而不是字符串。它不在 `run_all.ps1` 里，因为
-那套检查只依赖 python。
+删除对话框的行为（跨页选择、体积估算、确认后发出的请求）由 `test_ui_wiring.py`
+的静态检查加上 `test_api.py` 的删除用例一起盯：静态检查看代码形状，接口用例看
+「库内副本删、库外文件不动」这个真正的边界。
 
 回放那边的原有检查照旧：
 
@@ -923,11 +928,13 @@ demoparser 是 Rust 写的，**残缺的 demo 会让它 panic**，PyO3 把 panic
 **看起来像两个都得挑一个的并列选项**，而不是「一个默认 + 一个例外」。实际用起来
 每次都要先读懂哪个是默认，而且「保留」被放在左边当主按钮，视觉上也不像主按钮。
 
-现在的形态是一个确认按钮加一个勾选框：库记录一定删，`.dem` 默认保留，
-勾上「同时移走原始 .dem」才动文件。勾选框每次打开重置为不勾，
-确认按钮的文字随勾选变化。测试盯着三件事：标记里不能出现 `checked`、
-`box.checked = false` 必须在每次打开时执行、取消判断必须是 `withFile === null`
-而不能是 `if (!withFile)` —— 后者会把「只删记录」这个正常结果当成取消。
+后来试过在页脚放一个勾选框（「同时移走原始 .dem」），但那个勾选框其实只对库内副本
+有意义：库外的文件本来就永远不会被删（`ingest.delete_demo_file_if_unreferenced` 只碰
+库内路径），给一个"删不删"的选项等于暗示它可能删掉用户的录像。
+
+现在的形态没有选项：对话框用一行说明「库记录、.csz、缩略图和 AI 缓存都会删除，库文件夹
+之外的文件不会动」，列出体积和名字，一个确认按钮。真正的边界交给后端 —— 库内副本在没有
+别的记录指向时才删，库外一律不动。
 
 顺带修掉一个连带问题：删除对话框的体积和状态统计原来用 `S.items`（当前页）
 去查选中的 id，而**选择是跨页保留的**，所以跨页选择时这些数字会静默偏小。
@@ -1090,7 +1097,7 @@ Steam 昵称只作副标题。反过来做的话，用户按自己认识的名�
 ### 17. 数据目录搬到 `app/data/`
 
 库原来放在仓库根目录的 `data/`，但那个目录是放训练数据的。搬的时候有个陷阱：
-**库里存的全是绝对路径**（`csz_path` / `thumb_path` / 头像文件 / recycle 里的
+**库里存的全是绝对路径**（`csz_path` / `thumb_path` / 头像文件 / `demos/` 里的
 `.dem`），只 `mv` 目录的话，文件都在新地方、每一行却还指着旧地方 —— 库看上去是
 空的。
 
@@ -1155,7 +1162,7 @@ SQLite 允许 FROM 子句里的子查询引用外层的 `a.steamid`（标准 SQL
 | `.csz` | `app/data/csz/*` | `csz_path = NULL`，`ready` 退回 `discovered` |
 | 缩略图 | `app/data/thumbs/**`（含 `_maps/`） | `thumb_path` / `thumb_key` 都清 |
 | 头像 | `app/data/avatars/*` | `file_path = NULL`、`status = 'pending'`，**`persona_name` 留着** |
-| 回收站 | `app/data/recycle/*` | 没有对应记录，不用管 |
+| AI / 传统统计缓存 | `ai/*`、`stats/*` | 没有对应记录：键是 `.csz` 的 size+mtime，删了下次打开重算 |
 
 `thumb_key` 必须跟着 `thumb_path` 一起清：它记的是「这张图是从哪份 `.csz` 生成的」，
 留着会让一张不存在的缩略图看起来像缓存命中。

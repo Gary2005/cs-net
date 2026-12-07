@@ -63,7 +63,9 @@ def _log(msg: str) -> None:
 
 
 def trad_cache_root() -> Path:
-    return Path(config.DATA_DIR) / "stats"
+    # 路径只在 `config` 里定义一份：设置页的存储管理要数这个目录，两处各拼一次
+    # 迟早会漂（改了目录名就会有一边数的是空文件夹）。
+    return config.trad_stats_dir()
 
 
 def _demo_key(csz_path: str | Path | None) -> str:

@@ -10,6 +10,7 @@ startup (see :mod:`app.library`):
     <库>/thumbs/        generated radar thumbnails
     <库>/avatars/       Steam avatars downloaded for the player pages
     <库>/ai/            cached AI predictions
+    <库>/stats/         cached traditional statistics, one file per match
     <库>/demos/         copies of the demos, only when "复制 demo" is on
     <库>/imports/       upload staging (cleared once a demo is extracted)
 
@@ -108,6 +109,14 @@ def imports_dir() -> Path:
 def demos_dir() -> Path:
     """库内保存的 demo 副本（``<库>/demos``）。只有开了"复制 demo"才有文件。"""
     return DATA_DIR / "demos"
+
+
+def trad_stats_dir() -> Path:
+    """传统统计的磁盘缓存（``<库>/stats``，一场一份，见 :mod:`app.stats_api`）。
+
+    和 :func:`imports_dir` 一样是函数：设置页要在库切换之后才数得准。
+    """
+    return DATA_DIR / "stats"
 
 
 # ── demo sources ─────────────────────────────────────────────────────────────

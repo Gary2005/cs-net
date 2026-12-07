@@ -663,6 +663,50 @@ def stats(db_path: Optional[Path] = None) -> dict[str, Any]:
     }
 
 
+def demo_usage(root: Path) -> dict[str, dict[str, int]]:
+    """Split the demo rows by whether their file lives under ``root``.
+
+    ``inside`` are the copies the library made for itself (``<库>/demos``, when
+    "复制 demo" is on); ``outside`` are the user's own recordings, still in a
+    watch folder.  The settings page needs that split: the first kind is disk
+    space this library is paying for and has to report, while the second sits
+    elsewhere and is only pointed at.
+
+    Paths are stored library-relative when they are inside the library (see
+    :func:`store_path`), so every value goes through :func:`resolve_path` before
+    it is compared.
+    """
+    base = os.path.normcase(os.path.abspath(str(root)))
+    buckets = {
+        "inside": {"count": 0, "bytes": 0},
+        "outside": {"count": 0, "bytes": 0},
+    }
+    with connect() as conn:
+        rows = conn.execute("SELECT path, file_size FROM demo_files").fetchall()
+    for row in rows:
+        where = "inside" if _under(resolve_path(row["path"]), base) else "outside"
+        buckets[where]["count"] += 1
+        buckets[where]["bytes"] += int(row["file_size"] or 0)
+    return buckets
+
+
+def _under(path: Any, base: str) -> bool:
+    """True when ``path`` is ``base`` itself or inside it.
+
+    Only string work, no ``resolve()``: the settings page walks every row, and on
+    a library sitting on a network share a stat per row is the difference
+    between an instant list and a few seconds of nothing.
+
+    ``base`` is already normalized by :func:`demo_usage`; normalizing both sides
+    keeps a Windows drive letter written either way in the same bucket.
+    """
+    try:
+        here = os.path.normcase(os.path.abspath(str(path)))
+    except OSError:            # a path far too long for the OS to even look at
+        return False
+    return here == base or here.startswith(base + os.sep)
+
+
 # ── players ──────────────────────────────────────────────────────────────────
 #
 # The player pages need "every player across every demo, with totals".  There is

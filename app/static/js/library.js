@@ -82,11 +82,16 @@ const SOURCE_LABELS = {
 };
 const sourceText = (s) => (SOURCE_LABELS[s] ? t(SOURCE_LABELS[s]) : (s || ''));
 
+// 每一个 storage.py 会返回的 key 都要在这里有一条：漏一个就只是英文界面里
+// 露出后端的中文标签，不会报错，所以测试盯着这张表。
 const STORAGE_LABELS = {
   csz: ['lib.storage.label.csz', 'lib.storage.note.csz'],
   thumbs: ['lib.storage.label.thumbs', 'lib.storage.note.thumbs'],
   avatars: ['lib.storage.label.avatars', 'lib.storage.note.avatars'],
-  recycle: ['lib.storage.label.recycle', 'lib.storage.note.recycle'],
+  ai: ['lib.storage.label.ai', 'lib.storage.note.ai'],
+  stats: ['lib.storage.label.stats', 'lib.storage.note.stats'],
+  imports: ['lib.storage.label.imports', 'lib.storage.note.imports'],
+  demos: ['lib.storage.label.demos', 'lib.storage.note.demos'],
   db: ['lib.storage.label.db', 'lib.storage.note.db'],
 };
 const storageLabel = (e) => (STORAGE_LABELS[e.key] ? t(STORAGE_LABELS[e.key][0]) : e.label);

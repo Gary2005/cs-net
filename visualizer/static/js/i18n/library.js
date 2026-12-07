@@ -199,8 +199,8 @@ export default {
 
     // ── 存储管理 ────────────────────────────────────────────────────────
     'lib.storage.total': '共 {size}，都在 {dir}',
-    'lib.storage.rawDemos': '原始 Demo',
-    'lib.storage.rawDemosNote': '在监听目录里，不占这里的空间，在库中逐条删除',
+    'lib.storage.rawDemos': '库外原始 Demo',
+    'lib.storage.rawDemosNote': '这些原片不在库文件夹里，不计入上面的合计，程序也不会删它们（要删就去文件管理器里删）',
     'lib.storage.count': '{n} 个',
     'lib.storage.files': '{n} 个文件',
     'lib.storage.empty': '空',
@@ -214,8 +214,12 @@ export default {
     'lib.storage.note.avatars': '清掉后会重新从 Steam 取',
     'lib.storage.label.ai': 'AI 预测缓存',
     'lib.storage.note.ai': '清掉后打开 AI 面板会重新计算',
+    'lib.storage.label.stats': '传统统计缓存',
+    'lib.storage.note.stats': '清掉后打开传统统计会重新计算',
     'lib.storage.label.imports': '上传暂存',
     'lib.storage.note.imports': '提取完的会自动删，清掉不影响库',
+    'lib.storage.label.demos': '库内 demo 副本',
+    'lib.storage.note.demos': '入库时复制进来的，逐场在 Demo 库里删',
     'lib.storage.label.db': '库数据库',
     'lib.storage.note.db': '库记录本身',
 
@@ -505,8 +509,8 @@ export default {
 
     // ── storage ─────────────────────────────────────────────────────────
     'lib.storage.total': '{size} in total, all under {dir}',
-    'lib.storage.rawDemos': 'Original demos',
-    'lib.storage.rawDemosNote': 'They sit in the watch folders, take no space here, and are deleted one by one in the library',
+    'lib.storage.rawDemos': 'Original demos (outside the library)',
+    'lib.storage.rawDemosNote': 'These sit outside the library folder, so they are not part of the total above -- and the app never deletes them (remove them in your file manager)',
     'lib.storage.count': '{n}',
     'lib.storage.files': '{n} files',
     'lib.storage.empty': 'Empty',
@@ -519,8 +523,12 @@ export default {
     'lib.storage.note.avatars': 'Fetched from Steam again',
     'lib.storage.label.ai': 'AI predictions',
     'lib.storage.note.ai': 'Recomputed when you next open an AI panel',
+    'lib.storage.label.stats': 'Traditional stat cache',
+    'lib.storage.note.stats': 'Recomputed when you next open the traditional tab',
     'lib.storage.label.imports': 'Upload staging',
     'lib.storage.note.imports': 'Removed once extracted; clearing it is safe',
+    'lib.storage.label.demos': 'Demo copies in the library',
+    'lib.storage.note.demos': 'Copied in at import; delete them one by one in the library',
     'lib.storage.label.db': 'Library database',
     'lib.storage.note.db': 'The library records themselves',
 
