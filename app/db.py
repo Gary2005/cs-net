@@ -675,8 +675,13 @@ def stats(db_path: Optional[Path] = None) -> dict[str, Any]:
 # library; a demo deleted from the library stops counting immediately.
 
 #: One row per (demo, player).  ``json_valid`` guards a hand-edited row.
+#:
+#: ``MATERIALIZED`` is load-bearing, not decoration: the CTE is referenced again
+#: by every later CTE, and without the keyword SQLite inlines the ``json_each``
+#: expansion into each of them.  That shipped as a 550 ms player list -- the
+#: scoreboard of all 85 demos was re-exploded once per player.
 _PLAYER_ROWS = """
-WITH sb AS (
+WITH sb AS MATERIALIZED (
     SELECT
         json_extract(s.value, '$.steamid')    AS steamid,
         json_extract(s.value, '$.name')       AS name,
@@ -704,31 +709,52 @@ WITH sb AS (
 #: Totals per player.  ``team`` is 0 for the left-hand team and 1 for the other,
 #: which is all the win/loss split needs -- both scores are on the same row.
 #:
-#: Two of the columns come from outside the scoreboard:
+#: Two columns come from outside the scoreboard:
 #:
 #: * ``persona`` is the Steam profile name, which no demo carries.  It is joined
 #:   in from ``player_avatars`` so the player list can be titled by it and
 #:   searched by it.  ``MAX`` is safe because the row is one per SteamID.
 #: * ``names_json`` is every in-game name this SteamID has used, newest first.
-#:   A correlated subquery rather than an aggregate over the group: the *order*
-#:   is the point, and ``json_group_array(DISTINCT ...)`` would hand back
-#:   whatever order SQLite's DISTINCT b-tree produced.
+#:   Built as an ordered subquery + ``json_group_array`` rather than an aggregate
+#:   over the group: the *order* is the point, and ``json_group_array(DISTINCT
+#:   ...)`` would hand back whatever order SQLite's DISTINCT b-tree produced.
+#:
+#: Both of those, plus "the demo this player played last", used to be correlated
+#: scalar subqueries over ``sb``.  Correlated subqueries re-run per group, so the
+#: scoreboard explosion ran once per player instead of once per query.  As a
+#: plain CTE + hash join it is one pass, and the numbers are identical: the
+#: subqueries also resolved to exactly one row per SteamID.
 _PLAYER_TOTALS = _PLAYER_ROWS + """
+, latest AS (
+    SELECT steamid, name, map_name, demo_id
+    FROM (
+        SELECT steamid, name, map_name, demo_id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY steamid ORDER BY added_at DESC, demo_id DESC
+               ) AS rn
+        FROM sb
+    )
+    WHERE rn = 1
+)
+, names AS (
+    SELECT steamid, json_group_array(n) AS names_json
+    FROM (
+        SELECT steamid, name AS n,
+               MAX(added_at) AS last_added, MAX(demo_id) AS last_demo
+        FROM sb
+        WHERE IFNULL(name, '') <> ''
+        GROUP BY steamid, name
+        ORDER BY last_added DESC, last_demo DESC
+    )
+    GROUP BY steamid
+)
 SELECT
     a.steamid AS steamid,
-    (SELECT b.name FROM sb b WHERE b.steamid = a.steamid
-      ORDER BY b.added_at DESC, b.demo_id DESC LIMIT 1) AS name,
+    MAX(l.name)      AS name,
     MAX(pa.persona_name) AS persona,
-    (SELECT json_group_array(n) FROM (
-        SELECT b.name AS n FROM sb b
-        WHERE b.steamid = a.steamid AND IFNULL(b.name, '') <> ''
-        GROUP BY b.name
-        ORDER BY MAX(b.added_at) DESC, MAX(b.demo_id) DESC
-     )) AS names_json,
-    (SELECT b.demo_id FROM sb b WHERE b.steamid = a.steamid
-      ORDER BY b.added_at DESC, b.demo_id DESC LIMIT 1) AS last_demo_id,
-    (SELECT b.map_name FROM sb b WHERE b.steamid = a.steamid
-      ORDER BY b.added_at DESC, b.demo_id DESC LIMIT 1) AS last_map,
+    MAX(n.names_json) AS names_json,
+    MAX(l.demo_id)   AS last_demo_id,
+    MAX(l.map_name)  AS last_map,
     MAX(COALESCE(a.match_date, a.added_at)) AS last_seen,
     COUNT(*)                                AS matches,
     COALESCE(SUM(a.kills), 0)               AS kills,
@@ -743,6 +769,8 @@ SELECT
     SUM(CASE WHEN (a.team = 0 AND a.score_a < a.score_b)
               OR (a.team = 1 AND a.score_b < a.score_a) THEN 1 ELSE 0 END) AS losses
 FROM sb a
+LEFT JOIN latest l USING (steamid)
+LEFT JOIN names  n USING (steamid)
 LEFT JOIN player_avatars pa ON pa.steamid = a.steamid
 GROUP BY a.steamid
 """
