@@ -83,8 +83,79 @@ def csz_path_for(dem_path: Path, md5: str) -> Path:
     return config.CSZ_DIR / f"{safe_stem(dem_path.name)}__{md5[:8]}.csz"
 
 
+def _drop_other_encoding(path: Path) -> None:
+    """写完 WebP 缩略图之后，删掉同一场留下的旧 PNG。
+
+    换编码之后重新提取/重建一场，会在 ``demo_<id>.webp`` 旁边留下上次的
+    ``demo_<id>.png``（170 KB 的垃圾，存储页还会把它算进占用）。文件名只由
+    demo id 决定，所以同 stem 的 ``.png`` 一定是这一场的旧图。
+    """
+    if path.suffix.lower() != ".webp":
+        return
+    try:
+        path.with_suffix(".png").unlink(missing_ok=True)
+    except OSError:  # 只读 / 被占用：留到下次，不影响缩略图本身
+        pass
+
+
+def thumb_suffix() -> str:
+    """``.webp`` when this Pillow can write it, else ``.png``.
+
+    Checked rather than assumed: a Pillow built without libwebp makes ``save``
+    raise, ingest swallows that (a thumbnail must never fail an extraction), and
+    the library would silently end up with no thumbnails at all.
+    """
+    try:
+        from PIL import features
+    except Exception:  # pragma: no cover - Pillow missing entirely
+        return ".png"
+    try:
+        return ".webp" if features.check("webp") else ".png"
+    except Exception:  # pragma: no cover - older Pillow without features.check
+        return ".png"
+
+
 def thumb_path_for(demo_id: int) -> Path:
-    return config.THUMB_DIR / f"demo_{demo_id}.png"
+    return config.THUMB_DIR / f"demo_{demo_id}{thumb_suffix()}"
+
+
+def legacy_thumb_path(path: Path) -> Optional[Path]:
+    """Re-encode a pre-WebP PNG thumbnail in place; return the file to serve.
+
+    Thumbnails used to be 640x640 lossless PNGs (~170 KB each, 10 MB for one
+    page of cards).  New ones are written as WebP directly; the ones already on
+    disk are converted here on their first request -- same pixels, ~1/5 of the
+    bytes -- and the row's ``thumb_path`` is updated by the caller, so it happens
+    exactly once per demo.
+
+    Returns ``None`` when there is nothing to do, and on *any* failure: a broken
+    file, a read-only folder or a Pillow without libwebp must still get the old
+    picture served, because a thumbnail disappearing is worse than a big one.
+    """
+    if path.suffix.lower() != ".png":
+        return None
+    target = path.with_suffix(".webp")
+    if target.is_file():
+        # 已经转过了（并发请求里的后来者、或者上次删 PNG 失败）——直接发新的。
+        return target
+    if not path.is_file():
+        return None
+    try:
+        from PIL import Image
+    except Exception:  # pragma: no cover
+        return None
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        with Image.open(path) as im:
+            im.convert("RGB").save(
+                tmp, format="WEBP", quality=radar.THUMB_WEBP_QUALITY, method=4
+            )
+        tmp.replace(target)
+    except Exception:  # noqa: BLE001 - 见 docstring
+        tmp.unlink(missing_ok=True)
+        return None
+    path.unlink(missing_ok=True)
+    return target
 
 
 def _rel_or_abs(p: Path) -> str:
@@ -588,6 +659,7 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
                 score=(md.get("team_a_score"), md.get("team_b_score")),
                 out_path=out,
             ):
+                _drop_other_encoding(out)
                 thumb = str(out)
         except Exception as exc:  # noqa: BLE001 - a thumbnail must never fail ingest
             print(f"[thumb] demo {demo_id} 缩略图失败：{type(exc).__name__}: {exc}")
@@ -735,6 +807,7 @@ def refresh_metadata(demo_id: int, job: Optional[jobs.Job] = None) -> dict[str, 
                 score=(md.get("team_a_score"), md.get("team_b_score")),
                 out_path=out,
             ):
+                _drop_other_encoding(out)
                 updates["thumb_path"] = str(out)
                 updates["thumb_key"] = row.get("content_md5")
         except Exception as exc:  # noqa: BLE001

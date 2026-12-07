@@ -294,6 +294,14 @@ def api_thumb(demo_id: int):
     if row is None:
         return _bad("demo 不存在", 404)
     path = row.get("thumb_path")
+    # 老库里的 PNG 缩略图（一场 ~170 KB）在第一次请求时换成 WebP（~35 KB）：
+    # 同样的像素，只是重新编码。行里的 thumb_path 跟着改，所以只做一次；并发
+    # 的另一个请求会直接看到 .webp，转换失败则原样发 PNG。
+    upgraded = ingest.legacy_thumb_path(Path(path)) if path else None
+    if upgraded is not None:
+        if str(upgraded) != path:
+            db.update_demo(demo_id, thumb_path=str(upgraded))
+        path = str(upgraded)
     if request.args.get("rebuild") == "1" or not path or not Path(path).is_file():
         job = jobs.manager.submit(
             "thumb",
@@ -301,7 +309,8 @@ def api_thumb(demo_id: int):
             lambda j, i=demo_id: ingest.refresh_metadata(i, j),
         )
         return _bad(f"缩略图不存在，已提交重建任务 {job.id}", 404)
-    resp = send_file(path, mimetype="image/png", conditional=True)
+    mime = "image/webp" if Path(path).suffix.lower() == ".webp" else "image/png"
+    resp = send_file(path, mimetype=mime, conditional=True)
     resp.headers["Cache-Control"] = "public, max-age=300"
     return resp
 

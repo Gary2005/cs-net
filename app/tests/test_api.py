@@ -224,6 +224,37 @@ def test_demo_crud(c, tmp: Path) -> None:
        c.get(f"/api/library/thumb/{did}").status_code, 404)
     eq("thumb 404 for missing demo", c.get("/api/library/thumb/99999").status_code, 404)
 
+    # A thumbnail written before the WebP switch: the first request re-encodes it
+    # and updates the row, so the page stops shipping a 170 KB PNG per card.
+    from app import db as _db, ingest
+    if ingest.thumb_suffix() == ".webp":
+        from PIL import Image
+        eq("new thumbnails are written next to the old ones as WebP",
+           ingest.thumb_path_for(did).suffix, ".webp")
+        legacy = config.THUMB_DIR / f"demo_{did}.png"
+        Image.new("RGB", (640, 640), (12, 20, 32)).save(legacy, format="PNG")
+        _db.update_demo(did, thumb_path=str(legacy))
+
+        r = c.get(f"/api/library/thumb/{did}")
+        eq("a legacy PNG is still served", r.status_code, 200)
+        eq("… as WebP", r.mimetype, "image/webp")
+        check("… the PNG is gone", not legacy.is_file())
+        check("… and the row points at the WebP",
+              str(_db.get_demo(did)["thumb_path"]).endswith(".webp"))
+        eq("the second request serves it without converting again",
+           c.get(f"/api/library/thumb/{did}").mimetype, "image/webp")
+
+        # A file that cannot be decoded must not vanish from the UI: the
+        # conversion is skipped and the original is sent.
+        broken = config.THUMB_DIR / f"demo_{did}_broken.png"
+        broken.write_bytes(b"\x89PNG not really a png")
+        _db.update_demo(did, thumb_path=str(broken))
+        r = c.get(f"/api/library/thumb/{did}")
+        eq("a broken legacy PNG is still served", r.status_code, 200)
+        eq("… untouched", r.mimetype, "image/png")
+        check("… and nothing was half-written", not broken.with_suffix(".webp").is_file())
+        _db.update_demo(did, thumb_path=None)
+
     print("\ndelete")
     r = c.delete(f"/api/library/demo/{did}")
     eq("delete ok", r.status_code, 200)
