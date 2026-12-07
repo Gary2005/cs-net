@@ -471,9 +471,10 @@ async function shareImage() {
 
 const PS = {
   tab: 'trad',
-  trad: null, tradErr: null, tradLoading: false, tradPct: 0, tradStage: '',
-  ai: null, aiErr: null, aiLoading: false, aiPct: 0, aiStage: '',
-  seq: 0,
+  // 传统统计和 AI 统计是两条独立的流：切页签时会同时跑着，所以结果、错误、
+  // 进度和「最新一次请求」的序号都各存一份，互不覆盖。
+  trad: null, tradErr: null, tradLoading: false, tradPct: 0, tradStage: '', tradSeq: 0,
+  ai: null, aiErr: null, aiLoading: false, aiPct: 0, aiStage: '', aiSeq: 0,
 };
 
 /** 比例 → 百分比文本（1 位小数，和 AI 那一栏一致）；没有样本时给 —。 */
@@ -705,13 +706,19 @@ function switchStatsTab(tab) {
 
 /** 两条统计请求共用的跑法（NDJSON 流 + 进度）。 */
 async function runStats(kind) {
-  const seq = ++PS.seq;
+  // 两种统计各自独立：传统统计还在跑时切到 AI 页签，会再开一条流。共用一个
+  // 序号的话，后发起的那条会把先发起的响应整条判成过期：请求明明成功返回
+  // 了，PS 里却没有结果，loading 也永远不清，界面就停在「加载中」。
+  const seqKey = kind === 'trad' ? 'tradSeq' : 'aiSeq';
+  const seq = ++PS[seqKey];
+  const stale = () => seq !== PS[seqKey];
   const loadingKey = kind === 'trad' ? 'tradLoading' : 'aiLoading';
   const pctKey = kind === 'trad' ? 'tradPct' : 'aiPct';
   const stageKey = kind === 'trad' ? 'tradStage' : 'aiStage';
+  const errKey = kind === 'trad' ? 'tradErr' : 'aiErr';
   const labelKey = kind === 'trad' ? 'player.stats.loading' : 'player.stats.aiLoading';
   PS[loadingKey] = true;
-  PS[kind === 'trad' ? 'tradErr' : 'aiErr'] = null;
+  PS[errKey] = null;
   PS[pctKey] = 0;
   PS[stageKey] = '';
   renderStatsSection();
@@ -719,9 +726,12 @@ async function runStats(kind) {
     const payload = await streamJson(
       `/api/library/players/${encodeURIComponent(SID)}/${kind === 'trad' ? 'stats' : 'ai'}?progress=1`,
       (ev) => {
-        if (seq !== PS.seq) return;
+        if (stale()) return;
         if (typeof ev.pct === 'number') PS[pctKey] = Math.max(PS[pctKey], Math.min(1, ev.pct));
         if (typeof ev.stage === 'string' && ev.stage) PS[stageKey] = ev.stage;
+        // 两条流可能同时在跑，而屏幕上只有一块进度条：后台那条只更新自己的
+        // 状态，不往当前页签的画面上写；切回去时由 renderStatsSection 重画。
+        if (PS.tab !== kind) return;
         // 进度条只改宽度和文字，不重建整块（每 80 ms 一个事件，重建会闪）
         const fill = document.querySelector('.pstats-progress-fill');
         const txt = document.querySelectorAll('.pstats-progress-text');
@@ -732,13 +742,13 @@ async function runStats(kind) {
       },
       { brokenText: t('player.stats.streamBroken') },
     );
-    if (seq !== PS.seq) return;
+    if (stale()) return;
     PS[kind] = payload;
   } catch (err) {
-    if (seq !== PS.seq) return;
-    PS[kind === 'trad' ? 'tradErr' : 'aiErr'] = err;
+    if (stale()) return;
+    PS[errKey] = err;
   } finally {
-    if (seq === PS.seq) {
+    if (!stale()) {
       PS[loadingKey] = false;
       renderStatsSection();
     }

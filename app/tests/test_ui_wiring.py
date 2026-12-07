@@ -721,6 +721,37 @@ def test_suggest_layering() -> None:
           "library.css" in PLAYERS_HTML.read_text(encoding="utf-8"))
 
 
+def test_stats_tabs_run_independently() -> None:
+    """两条统计流各自独立，切页签不会把另一条判成过期。
+
+    bug 的形态是「切到 AI 再切回来，传统统计一直停在加载中」：传统统计还在
+    跑时切页签会再开一条流，两条共用一个序号，后发起的那条把先发起的响应
+    整条判成过期——请求成功返回了，状态里却没有结果，loading 也永远不清。
+    这里钉住四件事：序号按类型分开、后台那条不往当前页签的进度条上写、返回
+    后各清各的 loading、切回来复用已经拿到的结果而不是重跑。
+    """
+    print("\nstats tabs run independently")
+    code = strip_js_comments(PLAYER_JS.read_text(encoding="utf-8"))
+    body = code[code.index("async function runStats"):code.index("function loadTradStats")]
+
+    check("each stats stream keeps its own sequence",
+          "tradSeq: 0" in code and "aiSeq: 0" in code)
+    check("neither stream borrows the other's sequence", "PS.seq" not in code)
+    check("runStats books the request against its own stream",
+          "const seq = ++PS[seqKey];" in body)
+    check("a stale response is dropped per stream, not globally",
+          "const stale = () => seq !== PS[seqKey];" in body
+          and body.count("stale()") >= 3)
+    guard = body.find("if (PS.tab !== kind) return;")
+    paint = body.find("pstats-progress-fill")
+    check("a background stream does not repaint the visible progress bar",
+          guard != -1 and paint != -1 and guard < paint, f"guard={guard}, paint={paint}")
+    check("each stream clears its own loading state",
+          "PS[loadingKey] = false;" in body and "PS[errKey] = err;" in body)
+    check("revisiting a tab reuses the finished result",
+          "tab === 'ai' && !PS.ai && !PS.aiLoading && !PS.aiErr" in code)
+
+
 def test_player_pages() -> None:
     """The player index and profile have to be reachable, and have to degrade.
 
@@ -1232,6 +1263,7 @@ def main() -> int:
     test_player_pages()
     test_load_all_follows_the_filter()
     test_suggest_layering()
+    test_stats_tabs_run_independently()
     test_player_names_and_storage()
     test_ui_copy()
     test_double_click_opens_analysis()
