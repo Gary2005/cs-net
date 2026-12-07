@@ -414,7 +414,7 @@ def test_real_banners() -> None:
     for label, value in (("Demo 库:", "http://127.0.0.1:5000/library"),
                          ("玩家:", "http://127.0.0.1:5000/players"),
                          ("回放页:", "http://127.0.0.1:5000/replay"),
-                         ("数据目录:", "D:\\project\\cs-net-v5\\app\\data"),
+                         ("库文件夹:", "D:\\project\\cs-net-v5\\app\\data"),
                          ("地图:", "D:\\project\\cs-net-v5\\maps\\optimized_obj_files"),
                          ("提取器:", "demo_extract（每个 tick）")):
         check(f"app 横幅里「{label}」指向 {value}", kv.get(label) == value,

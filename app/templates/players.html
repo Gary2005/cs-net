@@ -29,6 +29,13 @@
   </nav>
 
   <div class="tb-actions">
+    <span id="analysis-stat" class="analysis-stat" title=""></span>
+    <button id="btn-analyze-all" class="btn-glass"
+            data-i18n-title="common.analyze.title"
+            title="把库里每一场的传统统计和 AI 统计都算完并缓存，已缓存的自动跳过">
+      <span class="ico">✦</span> <span data-i18n="common.analyze">一键分析</span>
+      <span id="analysis-badge" class="badge hidden">0</span>
+    </button>
     <span id="avatar-stat" class="avatar-stat"></span>
     <button id="btn-sync-avatars" class="btn-glass"
             data-i18n-title="player.index.sync.title"
@@ -72,6 +79,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/players.js?v=20261121a"></script>
+<script type="module" src="/lib-static/js/players.js?v=20261207c"></script>
 </body>
 </html>

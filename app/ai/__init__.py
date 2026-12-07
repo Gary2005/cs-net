@@ -17,7 +17,8 @@
   时不 import 推理栈）
 * :mod:`app.ai.service`  推理（spatial 5 个头 + aim 对枪）、对枪窗口、三层缓存、进度
 * :mod:`app.ai.stats`    五个 AI 统计指标 + 整场汇总
-* :mod:`app.ai.prewarm`  库页面的一键预分析：把还没有缓存的 Demo 逐个交给 AI 队列
+* :mod:`app.ai.prewarm`  每场的缓存判定 / 入库后排队 / 把一场交给 AI 队列并等待
+  （全库批量在 :mod:`app.analysis`：两个页面的「一键分析」共用它）
 * :mod:`app.ai.api`      回放页 / 统计页的 Flask 路由
 
 这个 `__init__` **不 import 上面任何一个**：torch / numba / demo_extract 都是

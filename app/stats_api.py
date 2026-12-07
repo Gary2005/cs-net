@@ -67,9 +67,14 @@ def trad_cache_root() -> Path:
 
 
 def _demo_key(csz_path: str | Path | None) -> str:
-    """和 AI 缓存同一套键（`.csz` 的 size+mtime，重新提取即失效）；懒 import 是
-    为了不在启动时把 torch / numba 那一串拖进来。"""
-    from .ai.service import demo_key
+    """和 AI 缓存同一套键（`.csz` 的 size+mtime，重新提取即失效）。
+
+    键的实现在 `app.ai.cache`（`service` 只是把它 re-export 出来）。这里必须走
+    `cache` 而不是 `service`：玩家页一打开会问"还有几场没算传统统计"，那个查询
+    只 stat 文件 + 读 JSON，不该为了一个 `demo_key` 把 torch 拖进来（`analysis`
+    的批量状态接口也走这条路）。
+    """
+    from .ai.cache import demo_key
 
     return demo_key(csz_path, {})
 
@@ -97,6 +102,25 @@ def _write(path: Path, payload: dict) -> None:
         _log(f"缓存写入失败（不影响本次结果）：{exc}")
 
 
+def trad_cache_path(csz_path: str | Path) -> Path:
+    """一场比赛的传统统计缓存（`app/data/stats/<key>.json`）。"""
+    return trad_cache_root() / f"{_demo_key(csz_path)}.json"
+
+
+def trad_cached(csz_path: str | Path | None) -> bool:
+    """这一场的传统统计缓存已经在磁盘上了吗（版本 / `ok` 都要对得上）。
+
+    只读文件、不解码 `.csz`：玩家页的「一键分析」靠它决定还有哪几场要算，
+    那个查询不能把 `visualizer.stats`（numpy / 地图几何）拖进页面启动路径。
+    """
+    if not csz_path:
+        return False
+    try:
+        return _read(trad_cache_path(csz_path)) is not None
+    except OSError:
+        return False
+
+
 def demo_trad_stats(
     csz_path: str | Path, *, refresh: bool = False, progress=None
 ) -> dict:
@@ -109,8 +133,7 @@ def demo_trad_stats(
     from demo_extract import codec
     from visualizer.stats import build_stats
 
-    key = _demo_key(csz_path)
-    path = trad_cache_root() / f"{key}.json"
+    path = trad_cache_path(csz_path)
     if not refresh:
         hit = _read(path)
         if hit is not None:
@@ -122,7 +145,8 @@ def demo_trad_stats(
     if progress:
         progress(0.6, "统计击杀 / 伤害 / 站位…")
     payload = dict(build_stats(data))
-    payload.update({"ok": True, "version": TRAD_VERSION, "demo": key, "cached": False})
+    payload.update({"ok": True, "version": TRAD_VERSION,
+                    "demo": _demo_key(csz_path), "cached": False})
     _write(path, payload)
     return payload
 

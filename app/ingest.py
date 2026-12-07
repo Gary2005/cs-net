@@ -444,7 +444,7 @@ def _queue_auto_ai(demo_id: int, job: Optional[jobs.Job] = None,
 
     单独一个函数只为了能直接测：``run_extraction`` 本身要真的解析一份 demo。
     没下权重 / 没装 torch 时 :func:`app.ai.prewarm.queue_demo` 安静返回 ``None``
-    —— AI 的可用性不该拖垮提取，装好权重后在库页面点一次「AI 分析」就能把历史
+    —— AI 的可用性不该拖垮提取，装好权重后在库页面点一次「一键分析」就能把历史
     的补上。任何意外也只打印，提取已经成功了。
     """
     cfg = config.Config() if cfg is None else cfg

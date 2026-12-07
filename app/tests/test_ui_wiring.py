@@ -1009,36 +1009,83 @@ def test_replay_ai_overlay() -> None:
 
 
 def test_ai_prewarm_wiring() -> None:
-    """库页面的「AI 分析」按钮 + 设置里的「入库后自动运行 AI 分析」。
+    """设置里的「入库后自动运行 AI 分析」开关。
 
-    数据层在 ``app/tests/test_ai_prewarm.py``。这里只查"线接上了没有"：
-    按钮 / 角标 / 复选框都在模板里，``library.js`` 打的接口真的有人服务，
-    关掉后也真的会存回配置。少一根就是浏览器里"点了没反应"。
+    按钮本身（库页面和玩家索引页共用的「一键分析」）在
+    :func:`test_one_click_analysis_wiring` 里查；这里只查这个设置项接线：
+    复选框在、``library.js`` 读得出来、改完真的存回配置。数据层在
+    ``app/tests/test_ai_prewarm.py``。
     """
-    print("\nAI prewarm wiring")
+    print("\nauto-AI setting wiring")
     html = LIB_HTML.read_text(encoding="utf-8")
     js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
     css = LIB_CSS.read_text(encoding="utf-8")
-
-    check("the topbar has the one-click button", 'id="btn-ai-all"' in html)
-    check("with a pending-count badge", 'id="ai-badge"' in html)
-    check("the button label is translated", 'data-i18n="lib.topbar.ai"' in html)
-    check("and carries a translated tooltip", 'data-i18n-title="lib.topbar.aiTitle"' in html)
-
-    check("library.js reads the prewarm status", "api('/api/library/ai')" in js)
-    check("the button queues the batch",
-          "post('/api/library/ai/prewarm')" in js)
-    check("the button is bound", "$('btn-ai-all').onclick = runAiAll;" in js)
-    check("the status is asked for on page load", "loadAiStatus()" in js
-          and re.search(r"await Promise\.all\(\[[^\]]*loadAiStatus\(\)", js) is not None)
-    check("and refreshed when a job finishes",
-          re.search(r"if \(finished\) \{[\s\S]{0,120}?loadAiStatus\(\);", js) is not None)
-    check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
 
     check("the settings modal has the auto-AI checkbox", 'id="auto-ai"' in html)
     check("library.js reads the saved value", "CFG.auto_ai !== false" in js)
     check("and sends it back", "auto_ai: $('auto-ai').checked" in js)
     check("the option is explained", 'data-i18n="lib.settings.autoAiNote"' in html)
+    check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
+
+
+def test_one_click_analysis_wiring() -> None:
+    """库页面和玩家索引页顶栏的「一键分析」：同一个按钮、同一批接口。
+
+    用户要的是"两个按钮效果一样" —— 那就只能有**一份**实现。这里把两页钉在一起：
+    同样的 id、同样的 `common.analyze` 文案、同样的两条接口；任何一页单独改回
+    "只补 AI"或者换一个路径，这里立刻红。数据层在 ``app/tests/test_analysis.py``。
+    """
+    print("\none-click analysis wiring")
+    lib_html = LIB_HTML.read_text(encoding="utf-8")
+    lib_js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    idx_html = PLAYERS_HTML.read_text(encoding="utf-8")
+    idx_js = strip_js_comments(PLAYERS_JS.read_text(encoding="utf-8"))
+    i18n = (I18N_DIR / "common.js").read_text(encoding="utf-8")
+
+    for label, html, js in (("library", lib_html, lib_js),
+                            ("players", idx_html, idx_js)):
+        check(f"{label}: the topbar has the button",
+              'id="btn-analyze-all"' in html)
+        check(f"{label}: with a pending-count badge", 'id="analysis-badge"' in html)
+        check(f"{label}: and a place for the running percentage",
+              'id="analysis-stat"' in html)
+        check(f"{label}: the label is translated",
+              'data-i18n="common.analyze"' in html)
+        check(f"{label}: and carries a translated tooltip",
+              'data-i18n-title="common.analyze.title"' in html)
+        check(f"{label}: the status comes from the shared endpoint",
+              "api('/api/library/analysis')" in js)
+        check(f"{label}: the batch uses the shared endpoint",
+              "post('/api/library/analysis/prewarm')" in js)
+        check(f"{label}: the button is bound",
+              "$('btn-analyze-all').onclick = analyzeAll;" in js)
+        check(f"{label}: the status is asked for on page load",
+              "loadAnalysisStatus();" in js)
+        check(f"{label}: progress comes from the shared task endpoint",
+              "/api/library/jobs/${jobId}" in js)
+        check(f"{label}: a percentage is shown while it runs",
+              "common.analyze.pct" in js)
+        check(f"{label}: the result is reported with the shared copy",
+              "common.analyze.done" in js and "common.analyze.failed" in js)
+
+    check("players.js picks up a job already running on page load",
+          "pollAnalysis(job.id)" in idx_js)
+    check("the library page opens the task drawer for the batch",
+          re.search(r"async function analyzeAll\(\)[\s\S]{0,900}?openDrawer\(\);",
+                    lib_js) is not None)
+    check("the library list refreshes when the batch finishes",
+          re.search(r"job\.state === 'done'[\s\S]{0,700}?load\(\{ keepSelection: true \}\)",
+                    lib_js) is not None)
+
+    for key in ("common.analyze", "common.analyze.title", "common.analyze.running",
+                "common.analyze.pct", "common.analyze.noModels",
+                "common.analyze.started", "common.analyze.already",
+                "common.analyze.none", "common.analyze.done",
+                "common.analyze.parts", "common.analyze.failed",
+                "common.analyze.skipped", "common.analyze.aiOff",
+                "common.analyze.fail"):
+        check(f"i18n has {key} in both languages", i18n.count(f"'{key}'") == 2,
+              f"found {i18n.count(chr(39) + key + chr(39))}")
 
     print("\nthe API behind the button")
     saved = {k: getattr(config, k) for k in
@@ -1061,10 +1108,13 @@ def test_ai_prewarm_wiring() -> None:
             for k, v in saved.items():
                 setattr(config, k, v)
 
-    check("the server serves the status endpoint", "/api/library/ai" in served,
-          "not in the url_map")
+    check("the server serves the status endpoint",
+          "/api/library/analysis" in served, "not in the url_map")
     check("the server serves the prewarm endpoint",
-          "/api/library/ai/prewarm" in served, "not in the url_map")
+          "/api/library/analysis/prewarm" in served, "not in the url_map")
+    check("the old AI-only prewarm endpoint is gone",
+          "/api/library/ai" not in served and "/api/library/ai/prewarm" not in served,
+          "still in the url_map")
 
 
 def test_i18n_wiring() -> None:
@@ -1130,6 +1180,7 @@ def main() -> int:
     test_replay_stats_panel()
     test_replay_ai_overlay()
     test_ai_prewarm_wiring()
+    test_one_click_analysis_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")
     if _failed:

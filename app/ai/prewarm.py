@@ -1,26 +1,27 @@
-"""一键补齐 AI 预测缓存：把库里还没有缓存的 Demo 逐个分析完并落盘。
+"""AI 预测缓存的判定与排队：**这一场算过没有**、**入库后要不要排一场**。
 
-为什么要"逐个提交"而不是排一个大任务
-----------------------------------
-:mod:`app.ai.queue` 只有一个 worker（模型常驻显存，两个推理只会互相抢）。如果
-把整库塞成**一个** AI 任务，它会占住这个 worker 几十分钟到几个小时；用户中途
-想点开一场回放看某一回合的 AI，就得排在整库后面。
+全库批量不在这里
+---------------
+"把库里还没分析的 Demo 一次补齐"现在只有一份实现：:mod:`app.analysis` 的「一键
+分析」（库页面和玩家索引页顶栏的按钮都打同一批接口）。它一场一场地把活交给 AI
+队列，AI 那一半用的就是这里的 :func:`analyze_one` —— 所以两个按钮点同一场不会
+算两遍。
 
-所以这里只有**控制器**：一次只把"这一场 Demo"交给 AI 队列，等它跑完再交下一场。
-用户插进来的单回合请求最多排在当前这一场后面，而不是排在整库后面。
+这个模块只留三件和"一场"有关的事：
 
-控制器自己也占一个 worker（:data:`manager`），因为它在等 AI 队列时是睡着的：
-不能占提取队列（新 demo 还要入库），更不能占 AI 队列（那正是它要等的东西）。
-它跑在「任务」抽屉里能看到的那条 `ai-batch` 任务上。
+* :func:`demo_cached` —— 这一场的 AI 缓存齐了没（比赛级汇总 + **每个回合**的
+  载荷，版本还要对得上）。只剩汇总、回合载荷被删掉的那种算没齐：`predict_match`
+  会补缺的回合，已有的直接读盘。
+* :func:`analyze_one` —— 把一场交给 AI 队列并等它跑完（批量控制器用）。
+* :func:`queue_demo` —— 入库后给这一场排一次 AI 分析（设置里的 `auto_ai`）。
 
-缓存怎么算"已经有了"
--------------------
-一个 Demo 算分析过 = 比赛级汇总（`app.ai.cache.match_cache_path`）的版本对得上，
-并且每个回合的载荷（`app.ai.cache.cache_path`）都在。只有汇总在、回合载荷被删掉
-的那种，`predict_match` 会把缺的回合补上：已有的回合直接读盘，不重算。
+为什么是"一场一场"：AI 队列只有一个 worker（模型常驻显存，两个推理只会互相抢）。
+把整库塞成一个任务会让它占住那个 worker 几十分钟到几小时，用户中途点开一场回放
+就得排在整库后面。控制器自己占一个 worker（`app.analysis.manager`），因为它等
+AI 队列时是睡着的：不能占提取队列（新 demo 还要入库），更不能占 AI 队列。
 
-判断只读文件系统（`:mod:`app.ai.cache` 是轻量模块），所以库页面一打开就能问
-"还有几场没分析"，不会为了一个数字把 torch 拖进来。
+判断只读文件系统（`:mod:`app.ai.cache` 是轻量模块），所以页面一打开就能问"还有
+几场没分析"，不会为了一个数字把 torch 拖进来。
 """
 
 from __future__ import annotations
@@ -32,12 +33,6 @@ from typing import Any, Optional
 
 from .. import db, jobs
 
-#: 批量补齐的控制器队列。真正的推理在 `app.ai.queue`，这里只负责"交给它、等它"。
-manager = jobs.JobManager(workers=1)
-
-#: 任务类型（出现在「任务」抽屉里）。
-KIND = "ai-batch"
-
 #: 等 AI 队列时多久看一次进度。比一帧慢、比人的耐心快得多。
 _WAIT = 0.25
 
@@ -47,15 +42,6 @@ _FATAL = (KeyboardInterrupt, SystemExit, GeneratorExit)
 _model_lock = threading.Lock()
 #: 成功算出来的 `(ok, reason, model_key)`。失败不缓存：用户可能正要去下权重。
 _model_cache: Optional[tuple[bool, Optional[str], Optional[str]]] = None
-
-
-def _log(msg: str) -> None:
-    print(f"[ai] {msg}", flush=True)
-
-
-def _one_line(exc: BaseException, limit: int = 200) -> str:
-    text = " ".join(str(exc).split())
-    return (text or type(exc).__name__)[:limit]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -112,98 +98,16 @@ def demo_cached(row: dict[str, Any], model_key: str, *,
     )
 
 
-def pending_rows(*, stride: Optional[int] = None) -> list[dict[str, Any]]:
-    """还没缓存 AI 的 Demo（新→旧）。模型不可用时返回全部 —— 它们确实都没缓存。"""
-    from .cache import DEFAULT_STRIDE
-
-    rows = db.ai_analysis_rows()
-    ok, _reason, model_key = model_status()
-    if not ok or not model_key:
-        return rows
-    stride = int(stride or DEFAULT_STRIDE)
-    return [r for r in rows if not demo_cached(r, model_key, stride=stride)]
-
-
-def status(*, stride: Optional[int] = None) -> dict[str, Any]:
-    """库页面的「一键运行 AI」按钮要的全部信息。"""
-    from .cache import DEFAULT_STRIDE
-
-    stride = int(stride or DEFAULT_STRIDE)
-    rows = db.ai_analysis_rows()
-    ok, reason, model_key = model_status()
-    if ok and model_key:
-        pending = sum(1 for r in rows if not demo_cached(r, model_key, stride=stride))
-    else:
-        pending = len(rows)
-    return {
-        "ok": ok,
-        "reason": reason,
-        "stride": stride,
-        "total": len(rows),
-        "pending": pending,
-        "cached": len(rows) - pending,
-        "job": _active_job(),
-    }
-
-
-def _active_job() -> Optional[dict[str, Any]]:
-    return next(
-        (j for j in manager.list(active_only=True) if j.get("kind") == KIND), None
-    )
-
-
 # ═══════════════════════════════════════════════════════════════════════════
-# 排队
+# 入库后给这一场排队
 # ═══════════════════════════════════════════════════════════════════════════
-
-
-def queue_batch(*, stride: Optional[int] = None) -> dict[str, Any]:
-    """给库里所有还没有缓存的 Demo 排一次分析。
-
-    返回 ``{job_id, queued, pending, already}``；`job_id=None` 表示没有要做的活。
-    模型不可用时抛 :class:`app.ai.models.ModelUnavailable`，路由把它变成 503 +
-    `kind="models"`，界面直接引导去下权重。
-    """
-    from .cache import DEFAULT_STRIDE
-    from .models import ModelUnavailable
-
-    stride = int(stride or DEFAULT_STRIDE)
-    ok, reason, model_key = model_status()
-    if not ok or not model_key:
-        raise ModelUnavailable(reason or "AI 模型不可用")
-
-    rows = db.ai_analysis_rows()
-    todo = [r for r in rows if not demo_cached(r, model_key, stride=stride)]
-    active = _active_job()
-    if active is not None:
-        # 连点两下 / 两个浏览器：第二个跟着看已有的那个任务，不再排一份。
-        return {"job_id": active["id"], "queued": 0, "pending": len(todo),
-                "already": True}
-    if not todo:
-        return {"job_id": None, "queued": 0, "pending": 0, "already": False}
-
-    ids = [int(r["id"]) for r in todo]
-    manager.start()
-    job = manager.submit_unique(
-        KIND,
-        f"AI 分析 {len(ids)} 个 Demo",
-        lambda worker: _run_batch(worker, ids, stride),
-        subject=(KIND, model_key, stride),
-    )
-    if job is None:                     # 刚好有人抢先提交了同一批
-        active = _active_job()
-        return {"job_id": active["id"] if active else None, "queued": 0,
-                "pending": len(todo), "already": True}
-    _log(f"批量 AI 分析入队：{len(ids)} 个 Demo（stride={stride}）")
-    return {"job_id": job.id, "queued": len(ids), "pending": len(todo),
-            "already": False}
 
 
 def queue_demo(demo_id: int, *, stride: Optional[int] = None) -> Optional[str]:
     """入库之后给**这一场**排一次 AI 分析（设置里的 `auto_ai`）。
 
     没有权重 / 没有 torch 时安静返回 None：提取本身不能被 AI 的可用性拖累，
-    用户装好权重之后在库页面点一次「AI 分析」就能把历史补上。
+    用户装好权重之后在页面点一次「一键分析」就能把历史补上。
     """
     from . import queue as ai_queue
     from .cache import DEFAULT_STRIDE
@@ -248,48 +152,26 @@ def _demo_subject(csz_path: str | Path, stride: int) -> tuple:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 控制器
+# 交给 AI 队列并等它跑完
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _run_batch(job: jobs.Job, ids: list[int], stride: int) -> dict[str, Any]:
-    total = len(ids)
-    ok = failed = skipped = 0
-    errors: list[str] = []
-    for i, demo_id in enumerate(ids):
-        row = db.get_demo(demo_id)
-        name = " ".join(
-            str((row or {}).get("display_name") or (row or {}).get("filename")
-                or f"#{demo_id}").split()
-        )
-        job.set_step(f"AI 分析 {i + 1}/{total} · {name}", i / total)
-        try:
-            outcome = _analyze_one(demo_id, stride=stride, job=job, index=i, total=total)
-        except _FATAL:
-            raise
-        except BaseException as exc:  # noqa: BLE001 - 一场失败不该停掉整批
-            # BaseException 而不是 Exception：`.csz` 的解码栈里也有 Rust
-            # （demoparser2 的 PanicException 不是 Exception），一份坏文件不该
-            # 让整批停下，更不该把 worker 线程弄丢。
-            failed += 1
-            if len(errors) < 10:
-                errors.append(f"{name}：{_one_line(exc)}")
-            continue
-        if outcome == "skipped":
-            skipped += 1
-        else:
-            ok += 1
+def analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
+                index: int = 0, total: int = 1, prefix: str = "AI 分析",
+                progress_at: float = 0.0) -> str:
+    """把**一场** Demo 交给 AI 队列并等它跑完。返回 ``"ok"`` / ``"skipped"``。
 
-    tail = f"，{failed} 个失败" if failed else ""
-    job.set_step(f"完成：{ok} 个成功{tail}", 1.0)
-    _log(f"批量 AI 分析结束：{ok} 成功 / {failed} 失败 / {skipped} 跳过")
-    return {"total": total, "ok": ok, "failed": failed, "skipped": skipped,
-            "errors": errors}
+    这是「一键分析」（:mod:`app.analysis`）用的入口：两个按钮点同一场不会算
+    两遍（AI 队列按 `_demo_subject` 去重）。
 
+    Args:
+        prefix: 进度文案的开头（一键分析那边传「分析」）。
+        progress_at: 这一场在总进度里已经走过的比例（0~1）。控制器先算完传统
+            统计再交过来，传 0.25 让进度条从上一格**往前**接着走，而不是先跳
+            上去再退回来。
 
-def _analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
-                 index: int = 0, total: int = 1) -> str:
-    """把一场交给 AI 队列并等它跑完。返回 ``"ok"`` / ``"skipped"``。"""
+    已经在算的那一场直接返回 ``"skipped"``，不排第二份。
+    """
     from . import queue as ai_queue
 
     row = db.get_demo(demo_id)
@@ -317,7 +199,8 @@ def _analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
         # 这一场已经在算了（比如刚入库时自动排的那次）：等它也一样，别排第二份。
         return "skipped"
 
-    _wait(inner, handoff, job, index=index, total=total, name=name)
+    _wait(inner, handoff, job, index=index, total=total, name=name, prefix=prefix,
+          progress_at=progress_at)
     if handoff.error is not None:
         raise handoff.error
     if handoff.result is None:
@@ -337,10 +220,12 @@ class _Handoff:
 
 
 def _wait(inner: jobs.Job, handoff: _Handoff, job: Optional[jobs.Job], *,
-          index: int, total: int, name: str) -> None:
-    """一边等一边把内层任务的进度映到批量任务上。"""
+          index: int, total: int, name: str, prefix: str = "AI 分析",
+          progress_at: float = 0.0) -> None:
+    """一边等一边把内层任务的进度映到批量任务上（``progress_at`` 见 `analyze_one`）。"""
     from . import queue as ai_queue
 
+    base = min(max(float(progress_at), 0.0), 0.95)
     while not handoff.done.wait(_WAIT):
         snap = ai_queue.manager.get(inner.id)
         state = snap.state if snap is not None else "gone"
@@ -351,8 +236,9 @@ def _wait(inner: jobs.Job, handoff: _Handoff, job: Optional[jobs.Job], *,
             handoff.done.wait(1.0)
             return
         if job is not None:
-            frac = (index + float(snap.progress or 0.0)) / max(1, total)
-            job.set_step(f"AI 分析 {index + 1}/{total} · {name} · {snap.step}", frac)
+            frac = (index + base + (1.0 - base) * float(snap.progress or 0.0)
+                    ) / max(1, total)
+            job.set_step(f"{prefix} {index + 1}/{total} · {name} · {snap.step}", frac)
 
 
 def _predict_demo(demo_id: int, csz: Path, stride: int, progress=None) -> dict[str, Any]:

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """
-库页面「AI 分析」按钮的数据层：缓存判定、排队、以及入库后的自动分析。
+AI 预测缓存的判定、把一场交给 AI 队列、以及入库后的自动排队。
+
+全库批量（库页面 / 玩家索引页的「一键分析」）在 `app/tests/test_analysis.py`；
+这里只管"一场"的三件事：`demo_cached` 判得准不准、`analyze_one` 能不能把一场
+交出去并等回来、`queue_demo` 在 `auto_ai` 打开时会不会重复排队。
 
 这里**不加载权重、不跑模型**：`prewarm.model_status` 和 `prewarm._predict_demo`
-被替换成假的，其余全是真实代码 —— 队列、去重、缓存是否齐全的判定、HTTP 路由。
-那三件事才是容易悄悄出错的地方（少写一个回合文件就会永远重算，判太松又会把
-没算过的 Demo 标成已缓存）。
+被替换成假的，其余全是真实代码 —— 队列、去重、缓存是否齐全的判定。那几件事才是
+容易悄悄出错的地方（少写一个回合文件就会永远重算，判太松又会把没算过的 Demo
+标成已缓存）。
 
 Run:  python app/tests/test_ai_prewarm.py
 """
@@ -15,7 +19,6 @@ from __future__ import annotations
 import contextlib
 import shutil
 import sys
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -89,10 +92,9 @@ def scratch_env():
 
 
 def _stop_queues() -> None:
-    """停掉两条后台队列：每个测试用的都是新的临时库，别让上一组的活带过来。"""
-    from app.ai import prewarm, queue as ai_queue
+    """停掉 AI 队列：每个测试用的都是新的临时库，别让上一组的活带过来。"""
+    from app.ai import queue as ai_queue
 
-    prewarm.manager.stop()
     ai_queue.manager.stop()
 
 
@@ -148,7 +150,7 @@ def fake_models(ok: bool = True):
 @contextlib.contextmanager
 def fake_analysis(ok: bool = True):
     """把真正的推理换成"写缓存 + 记一笔"。"""
-    from app.ai import cache, prewarm
+    from app.ai import prewarm
 
     saved = prewarm._predict_demo
     CALLS.clear()
@@ -244,59 +246,40 @@ def test_cache_discard() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# "还有几场没缓存"
+# "这一场算过没有"（一键分析按钮的数字也走这里）
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def test_status_and_pending() -> None:
-    from app.ai import prewarm
+def test_demo_cached() -> None:
+    from app.ai import cache, prewarm
 
-    with scratch_env() as tmp, fake_models():
-        a, csz_a = make_demo(tmp, "a.dem", rounds=2)
-        b, csz_b = make_demo(tmp, "b.dem", rounds=3)
+    with scratch_env() as tmp:
+        demo_id, csz = make_demo(tmp, "a.dem", rounds=2)
+        row = db.get_demo(demo_id)
 
-        st = prewarm.status()
-        eq("库里两场", st["total"], 2)
-        eq("都还没缓存", st["pending"], 2)
-        eq("缓存数 0", st["cached"], 0)
-        check("模型可用", st["ok"] is True)
-        check("没有批量任务", st["job"] is None)
-        eq("stride 用默认值", st["stride"], 16)
+        eq("什么都没算 → 没缓存", prewarm.demo_cached(row, MODEL, stride=16), False)
 
-        write_cache(csz_a, 2)
-        eq("分析完一场 → pending 少一个", prewarm.status()["pending"], 1)
-        eq("相等地，cached 多一个", prewarm.status()["cached"], 1)
+        write_cache(csz, 2)
+        eq("整套缓存都在 → 算分析过", prewarm.demo_cached(row, MODEL, stride=16), True)
 
-        # 缺一个回合文件 = 没分析完：Replay 点进去那一回合还得现算。
-        from app.ai import cache
-
-        demo = cache.demo_key(csz_a, {})
+        demo = cache.demo_key(csz, {})
         cache.cache_path(demo, MODEL, 16, 1).unlink()
-        eq("少一个回合文件 → 又算没缓存", prewarm.status()["pending"], 2)
+        eq("少一个回合文件 → 又算没缓存",
+           prewarm.demo_cached(row, MODEL, stride=16), False)
 
-        write_cache(csz_a, 2)
-        eq("补齐之后又算齐了", prewarm.status()["pending"], 1)
+        write_cache(csz, 2)
+        eq("补齐之后又算齐了", prewarm.demo_cached(row, MODEL, stride=16), True)
 
-        # 汇总版本换代（改了 payload 口径）时，旧汇总不算数。
-        from app.ai import cache
+        write_cache(csz, 2, round_version=cache.CACHE_VERSION - 1)
+        eq("回合版本对不上 → 不算缓存",
+           prewarm.demo_cached(row, MODEL, stride=16), False)
 
-        write_cache(csz_b, 3, round_version=cache.CACHE_VERSION - 1)
-        eq("回合版本对不上的汇总不算缓存", prewarm.status()["pending"], 1)
-        eq("… 缺的就是 b",
-           [int(r["id"]) for r in prewarm.pending_rows()], [b])
-        eq("pending_rows 和 status 口径一致",
-           len(prewarm.pending_rows()), prewarm.status()["pending"])
+        write_cache(csz, 2, stride=8)
+        eq("stride 不同 → 是另一份缓存",
+           prewarm.demo_cached(row, MODEL, stride=16), False)
 
-        write_cache(csz_b, 3)
-        eq("版本对上了 → 全齐", prewarm.status()["pending"], 0)
-        eq("b 也不在待分析里了", [int(r["id"]) for r in prewarm.pending_rows()], [])
-
-    with scratch_env() as tmp, fake_models(ok=False):
-        make_demo(tmp, "a.dem")
-        st = prewarm.status()
-        check("没权重 → ok False", st["ok"] is False)
-        eq("没权重 → 全部算没缓存", st["pending"], 1)
-        check("带上原因", "没有权重" in (st["reason"] or ""), str(st["reason"]))
+        eq("没有 .csz 路径 → 没缓存",
+           prewarm.demo_cached({"csz_path": ""}, MODEL, stride=16), False)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -392,73 +375,6 @@ def test_predict_demo_wiring() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 批量排队
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-def test_queue_batch() -> None:
-    from app.ai import prewarm
-
-    with scratch_env() as tmp, fake_models(), fake_analysis():
-        a, csz_a = make_demo(tmp, "a.dem", rounds=2)
-        b, _ = make_demo(tmp, "b.dem", rounds=2)
-        c, csz_c = make_demo(tmp, "c.dem", rounds=2)
-        write_cache(csz_a, 2)                     # a 已经算过
-
-        r = prewarm.queue_batch()
-        check("排出一个批量任务", bool(r["job_id"]), str(r))
-        eq("只排没缓存的那两场", r["queued"], 2)
-        eq("pending 也报对了", r["pending"], 2)
-        check("不是 already", r["already"] is False)
-
-        job = wait_job(prewarm.manager, r["job_id"])
-        check("批量任务跑完了", job is not None and job.state == "done",
-              str(job.state if job else None))
-        eq("两场都成功", job.result["ok"], 2)
-        eq("没有失败", job.result["failed"], 0)
-        eq("按顺序各算一次", sorted(CALLS), sorted([b, c]))
-        eq("已经缓存过的那场没有重算", a in CALLS, False)
-        check("结果里带总数", job.result["total"] == 2, str(job.result))
-
-        eq("全齐了 → pending 0", prewarm.status()["pending"], 0)
-        r2 = prewarm.queue_batch()
-        eq("没有可做的活 → 不排队", r2["job_id"], None)
-        eq("queued 0", r2["queued"], 0)
-
-
-def test_queue_batch_dedupes() -> None:
-    """连点两下：第二个请求跟着看第一个任务，不排第二份。"""
-    from app.ai import prewarm
-
-    with scratch_env() as tmp, fake_models(), fake_analysis():
-        make_demo(tmp, "a.dem")
-
-        # 让第一场的分析停住，好观察"正在跑"时再点一次。
-        saved = prewarm._predict_demo
-        release = threading.Event()
-
-        def slow(demo_id, csz, stride, progress=None):
-            release.wait(timeout=10.0)
-            return saved(demo_id, csz, stride, progress)
-
-        prewarm._predict_demo = slow
-        first = None
-        try:
-            first = prewarm.queue_batch()
-            second = prewarm.queue_batch()
-            check("第二个请求认领同一个任务", second["already"] is True)
-            eq("job_id 是同一个", second["job_id"], first["job_id"])
-            check("正在跑的那条在列表里",
-                  any(j["kind"] == prewarm.KIND
-                      for j in prewarm.manager.list(active_only=True)))
-        finally:
-            release.set()
-            if first is not None:
-                wait_job(prewarm.manager, first["job_id"])
-            prewarm._predict_demo = saved
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 # 入库后自动分析（单个 Demo）
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -475,7 +391,8 @@ def test_queue_demo() -> None:
         job = wait_job(ai_queue.manager, job_id)
         check("这一场跑完了", job is not None and job.state == "done",
               str(job.state if job else None))
-        eq("缓存写好了", prewarm.status()["pending"], 0)
+        eq("缓存写好了",
+           prewarm.demo_cached(db.get_demo(demo_id), MODEL, stride=16), True)
         eq("再排一次 → 已经有缓存，不再排", prewarm.queue_demo(demo_id), None)
 
     with scratch_env() as tmp, fake_models(), fake_analysis(ok=False):
@@ -484,11 +401,45 @@ def test_queue_demo() -> None:
         job = wait_job(ai_queue.manager, job_id)
         check("推理失败 → 任务报 error", job is not None and job.state == "error",
               str(job.state if job else None))
-        eq("失败不写汇总 → 还是待分析", prewarm.status()["pending"], 1)
+        eq("失败不写汇总 → 还是没缓存",
+           prewarm.demo_cached(db.get_demo(demo_id), MODEL, stride=16), False)
 
     with scratch_env() as tmp, fake_models(ok=False):
         demo_id, _ = make_demo(tmp, "c.dem")
         eq("没有权重 → 安静跳过", prewarm.queue_demo(demo_id), None)
+
+
+def test_analyze_one_skips_a_running_demo() -> None:
+    """AI 队列里已经在算这一场（比如刚入库自动排的那次），第二次直接跳过。"""
+    import threading
+
+    from app.ai import prewarm
+    from app.ai import queue as ai_queue
+
+    with scratch_env() as tmp, fake_models(), fake_analysis():
+        demo_id, _ = make_demo(tmp, "a.dem", rounds=1)
+
+        # 让第一场停住，否则假推理快到第二次提交时它已经跑完、去重就测不到了。
+        saved = prewarm._predict_demo
+        release = threading.Event()
+
+        def slow(*args, **kwargs):
+            release.wait(timeout=10.0)
+            return saved(*args, **kwargs)
+
+        prewarm._predict_demo = slow
+        first = None
+        try:
+            first = prewarm.queue_demo(demo_id)
+            check("先排一场", bool(first), str(first))
+            eq("同一场再交一次 → skipped",
+               prewarm.analyze_one(demo_id, stride=16), "skipped")
+        finally:
+            release.set()
+            if first is not None:
+                wait_job(ai_queue.manager, first)
+            prewarm._predict_demo = saved
+        eq("只算了一次", len(CALLS), 1)
 
 
 def test_auto_ai_hook() -> None:
@@ -533,83 +484,16 @@ def test_auto_ai_hook() -> None:
             prewarm.queue_demo = saved
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HTTP 路由
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-def test_routes() -> None:
-    from flask import Flask
-
-    from app.ai import prewarm
-    from app.api import bp as library_bp
-
-    with scratch_env() as tmp, fake_models(ok=False):
-        app = Flask(__name__)
-        app.register_blueprint(library_bp)
-        client = app.test_client()
-        make_demo(tmp, "a.dem")
-
-        r = client.get("/api/library/ai")
-        eq("状态 → 200", r.status_code, 200)
-        body = r.get_json()
-        eq("没权重时 ok=False", body["ok"], False)
-        eq("… 并且都算没缓存", body["pending"], 1)
-
-        r = client.post("/api/library/ai/prewarm")
-        eq("没权重时不让排 → 503", r.status_code, 503)
-        eq("… 带上 kind=models", r.get_json().get("kind"), "models")
-
-    with scratch_env() as tmp, fake_models(), fake_analysis():
-        app = Flask(__name__)
-        app.register_blueprint(library_bp)
-        client = app.test_client()
-        demo_id, _ = make_demo(tmp, "a.dem", rounds=2)
-
-        r = client.post("/api/library/ai/prewarm")
-        eq("排上了 → 200", r.status_code, 200)
-        body = r.get_json()
-        eq("说清楚排了几场", body["queued"], 1)
-        job = wait_job(prewarm.manager, body["job_id"])
-        check("批量任务完成", job is not None and job.state == "done",
-              str(job.state if job else None))
-
-        body = client.get("/api/library/ai").get_json()
-        eq("之后没有待分析的", body["pending"], 0)
-        eq("缓存的算一场", body["cached"], 1)
-
-        r = client.post("/api/library/ai/prewarm")
-        eq("全齐了就 no-op", r.status_code, 200)
-        eq("… 不排任务", r.get_json()["job_id"], None)
-
-        print("\nsettings round-trip")
-        r = client.put("/api/library/config", json={"auto_ai": False})
-        eq("设置里能关掉", r.status_code, 200)
-        eq("存下来了", config.Config().get("auto_ai"), False)
-        check("响应里带着新值", r.get_json().get("auto_ai") is False)
-
-        print("\nthe batch job shows up in the task drawer")
-        from app import api
-
-        queues = dict(api._job_queues())
-        check("三个队列都列上了", set(queues) == {"extract", "ai", "ai-batch"},
-              str(sorted(queues)))
-        check("批量控制器就是 prewarm 的 manager",
-              queues["ai-batch"] is prewarm.manager)
-
-
 def main() -> int:
-    print("AI 预分析（一键补齐缓存）单元测试")
+    print("AI 预分析（单场缓存判定 / 交给 AI 队列 / 入库后自动排队）单元测试")
     for name, fn in [
         ("cache layout", test_cache_layout),
         ("cache discard", test_cache_discard),
-        ("status / pending", test_status_and_pending),
+        ("demo cached", test_demo_cached),
         ("predict demo wiring", test_predict_demo_wiring),
-        ("queue batch", test_queue_batch),
-        ("queue batch dedupes", test_queue_batch_dedupes),
         ("queue demo", test_queue_demo),
+        ("analyze_one skips a running demo", test_analyze_one_skips_a_running_demo),
         ("auto_ai hook", test_auto_ai_hook),
-        ("routes", test_routes),
     ]:
         print(f"\n[{name}]")
         try:

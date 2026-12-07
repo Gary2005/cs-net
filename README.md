@@ -120,12 +120,17 @@ side-channel binary, browser, unrar); run it if something looks off.
    minimap, visibility.
 4. **Browse players** — the **玩家 / Players** page aggregates every demo in the
    library; each profile has aim/impact stats, and a **AI 数据 / AI stats** tab.
+   The **一键分析 / Analyze all** button in the top bar fills both caches
+   (traditional + AI) for every demo in one background pass and skips whatever
+   is already cached, so profiles open instantly afterwards. The library page
+   has the same button, backed by the same endpoint.
    **加入关注 / Watch** follows the **Steam account**, not the name, so the same
    person stays highlighted whichever platform (or in-game name) they play under.
 5. **Turn on AI** — bottom of the replay page: **AI 预测面板** (round win chance,
    per-player five heads) and **AI 对枪** (who wins the next duel, as an arc).
-   Demos that have never been analyzed can be cached in one go from the library's
-   top bar: **AI analysis / AI 分析** (the badge counts what is still missing).
+   The library page's top bar has the same **一键分析 / Analyze all** button as
+   the players page: one click fills the traditional and AI caches for every
+   demo in the library (the badge counts what is still missing).
    **Run AI analysis after ingest** in Settings is on by default, so a freshly
    extracted demo is queued right away and replays / stats open without waiting.
 6. **Share** — the match stats dialog and the player profile both have a

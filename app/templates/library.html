@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.library">cs-net — Demo 库</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/lib-static/css/library.css?v=20261120b">
+<link rel="stylesheet" href="/lib-static/css/library.css?v=20261207c">
 </head>
 <body>
 
@@ -37,9 +37,10 @@
     <button id="btn-scan" class="btn-glass" data-i18n-title="lib.topbar.scanTitle" title="立即扫描所有已启用的监听目录">
       <span class="ico">⟳</span> <span data-i18n="lib.topbar.scan">扫描</span>
     </button>
-    <button id="btn-ai-all" class="btn-glass" data-i18n-title="lib.topbar.aiTitle" title="把库里还没有 AI 缓存的 Demo 一次分析完，结果写进缓存">
-      <span class="ico">✦</span> <span data-i18n="lib.topbar.ai">AI 分析</span>
-      <span id="ai-badge" class="badge hidden">0</span>
+    <span id="analysis-stat" class="analysis-stat" title=""></span>
+    <button id="btn-analyze-all" class="btn-glass" data-i18n-title="common.analyze.title" title="把库里每一场的传统统计和 AI 统计都算完并缓存，已缓存的自动跳过">
+      <span class="ico">✦</span> <span data-i18n="common.analyze">一键分析</span>
+      <span id="analysis-badge" class="badge hidden">0</span>
     </button>
     <button id="btn-activity" class="btn-glass" data-i18n-title="lib.topbar.tasksTitle" title="后台任务">
       <span class="ico">⚙</span> <span data-i18n="lib.topbar.tasks">任务</span>
@@ -336,6 +337,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/library.js?v=20261121a"></script>
+<script type="module" src="/lib-static/js/library.js?v=20261207c"></script>
 </body>
 </html>

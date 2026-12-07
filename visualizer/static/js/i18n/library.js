@@ -19,9 +19,6 @@ export default {
     'lib.topbar.uploadTitle': '上传 .dem（或 zip），可以多选，也可以直接把文件拖到页面上',
     'lib.topbar.scan': '扫描',
     'lib.topbar.scanTitle': '立即扫描所有已启用的监听目录',
-    'lib.topbar.ai': 'AI 分析',
-    'lib.topbar.aiTitle': '把库里还没有 AI 缓存的 Demo 一次分析完，结果写进缓存',
-    'lib.topbar.aiRunning': 'AI 分析中',
     'lib.topbar.tasks': '任务',
     'lib.topbar.tasksTitle': '后台任务',
     'lib.topbar.settings': '设置',
@@ -158,11 +155,6 @@ export default {
     'lib.toast.scanRecovered': '，补上 {n} 个未完成的',
     'lib.toast.scanDone': '扫描完成：{detail}',
     'lib.toast.autoExtractOff': '。自动提取已关闭，选中后点「提取」',
-    'lib.toast.aiQueued': '已排队 {n} 个 Demo 的 AI 分析',
-    'lib.toast.aiAlready': '已经在分析了，还有 {n} 个没算',
-    'lib.toast.aiNone': '库里的 Demo 都有 AI 缓存了',
-    'lib.toast.aiDone': 'AI 分析完成：{ok} 个成功',
-    'lib.toast.aiFail': 'AI 分析失败：{msg}',
 
     // ── 删除 ────────────────────────────────────────────────────────────
     'lib.delete.title': '移除 Demo',
@@ -335,9 +327,6 @@ export default {
     'lib.topbar.uploadTitle': 'Upload .dem files (or a zip) — pick several, or drag them onto the page',
     'lib.topbar.scan': 'Scan',
     'lib.topbar.scanTitle': 'Scan every enabled watch folder now',
-    'lib.topbar.ai': 'AI analysis',
-    'lib.topbar.aiTitle': 'Analyze every demo in the library that has no cached AI predictions yet',
-    'lib.topbar.aiRunning': 'Analyzing',
     'lib.topbar.tasks': 'Tasks',
     'lib.topbar.tasksTitle': 'Background tasks',
     'lib.topbar.settings': 'Settings',
@@ -472,11 +461,6 @@ export default {
     'lib.toast.scanRecovered': ', recovered {n} unfinished',
     'lib.toast.scanDone': 'Scan finished: {detail}',
     'lib.toast.autoExtractOff': '. Auto extract is off, select the demos and hit Extract',
-    'lib.toast.aiQueued': 'Queued AI analysis for {n} demos',
-    'lib.toast.aiAlready': 'Already analyzing; {n} demos still pending',
-    'lib.toast.aiNone': 'Every demo already has cached AI predictions',
-    'lib.toast.aiDone': 'AI analysis finished: {ok} succeeded',
-    'lib.toast.aiFail': 'AI analysis failed: {msg}',
 
     // ── delete ──────────────────────────────────────────────────────────
     'lib.delete.title': 'Remove demo',

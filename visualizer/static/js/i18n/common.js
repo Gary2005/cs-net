@@ -28,6 +28,22 @@ export default {
     'common.action.add': '添加',
     'common.action.loading': '加载中…',
 
+    // ── 一键分析（库页面和玩家索引页顶栏是同一个按钮）──────────────────────
+    'common.analyze': '一键分析',
+    'common.analyze.title': '把库里每一场的传统统计和 AI 统计都算完并缓存，已缓存的自动跳过',
+    'common.analyze.running': '分析中',
+    'common.analyze.pct': '{n}%',
+    'common.analyze.noModels': 'AI 模型不可用，这次只会补传统统计（{msg}）',
+    'common.analyze.started': '已开始分析 {n} 场',
+    'common.analyze.already': '已有分析任务在跑（还剩 {n} 场）',
+    'common.analyze.none': '所有比赛都分析过了',
+    'common.analyze.done': '分析完成：{ok} 场',
+    'common.analyze.parts': '（传统 {trad} · AI {ai}）',
+    'common.analyze.failed': '，{n} 场失败',
+    'common.analyze.skipped': '，{n} 场已在别处分析，跳过',
+    'common.analyze.aiOff': '。AI 模型不可用，这次只补了传统统计：{msg}',
+    'common.analyze.fail': '分析失败：{msg}',
+
     // ── 分享图（share-card.js 画在 canvas 上，两个页面共用一套文案）──────────
     'common.share.btn': '分享图片',
     'common.share.btn.title': '把当前这份数据导出成一张 PNG（带 logo 和项目地址）',
@@ -73,6 +89,22 @@ export default {
     'common.action.remove': 'Remove',
     'common.action.add': 'Add',
     'common.action.loading': 'Loading…',
+
+    // ── one-click analysis (same button on the library and player index) ──
+    'common.analyze': 'Analyze all',
+    'common.analyze.title': 'Analyze every demo in the library for traditional and AI stats, skipping the ones already cached',
+    'common.analyze.running': 'Analyzing',
+    'common.analyze.pct': '{n}%',
+    'common.analyze.noModels': 'AI models are unavailable, so only traditional stats will be filled in ({msg})',
+    'common.analyze.started': 'Started analyzing {n} demos',
+    'common.analyze.already': 'An analysis job is already running ({n} left)',
+    'common.analyze.none': 'Every demo has been analyzed',
+    'common.analyze.done': 'Analysis finished: {ok} demos',
+    'common.analyze.parts': ' (traditional {trad} · AI {ai})',
+    'common.analyze.failed': ', {n} failed',
+    'common.analyze.skipped': ', {n} already being analyzed elsewhere',
+    'common.analyze.aiOff': '. AI models are unavailable; only traditional stats were filled in: {msg}',
+    'common.analyze.fail': 'Analysis failed: {msg}',
 
     'common.share.btn': 'Share image',
     'common.share.btn.title': 'Export this data as a PNG with the logo and project link',

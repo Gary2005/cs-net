@@ -102,6 +102,7 @@ const S = {
   selected: new Set(),
   sources: [], sourceLabels: {},
   jobPoll: null, lastJobSig: '',
+  analysisJob: null,
 };
 
 // ── 数据加载 ──────────────────────────────────────────────────────────────
@@ -1010,8 +1011,8 @@ function bindDropZone() {
 
 function openDrawer() {
   $('activity-drawer').classList.remove('hidden');
-  // AI 分析跑在**另一个**队列里（回放页/玩家页点出来的），所以抽屉打开时
-  // 必须重新拉一次：只靠库页面自己的动作触发轮询，会看不到那些任务。
+  // 「一键分析」和回放页/玩家页点出来的 AI 任务跑在**别的**队列里，所以抽屉
+  // 打开时必须重新拉一次：只靠库页面自己的动作触发轮询，会看不到那些任务。
   startJobPolling();
 }
 
@@ -1058,7 +1059,7 @@ async function refreshJobs() {
         (j.state === 'done' || j.state === 'error'));
       if (finished) {
         load({ keepSelection: true });
-        loadAiStatus();
+        loadAnalysisStatus();
       }
     }
     S.lastJobSig = sig;
@@ -1255,27 +1256,30 @@ const MAP_BANNER = setupBanner({
   },
 });
 
-// ── AI 预分析：一键补齐库里缺的缓存 ─────────────────────────────────────────
+// ── 一键分析：传统 + AI 两份缓存一次补齐 ─────────────────────────────────────
 //
-// 回放页和统计页都是"点哪算哪"：一个回合冷分析十几秒，一整场几分钟。顶栏这个
-// 按钮把库里还没缓存的 Demo 排进 AI 队列（后台逐个算，中途点开回放最多等当前
-// 这一场），算完就落盘。状态来自 /api/library/ai：它只碰文件系统，所以页面
-// 一打开就能问，不会为了一个数字去加载模型。
+// 回放页和两个统计页都是"点哪算哪"：一个回合冷分析十几秒，一整场几分钟。顶栏这个
+// 按钮把库里还缺缓存的每一场排进后台（一场一场地算，中途点开回放最多等当前这一
+// 场），算完就落盘。玩家索引页顶栏是**同一个按钮、同一批接口**：app/analysis.py
+// 只有一份实现，两个入口不会一个补了传统、另一个没补。
+//
+// 状态来自 /api/library/analysis：它只碰文件系统，所以页面一打开就能问，不会为了
+// 一个数字去加载模型。
 
-async function loadAiStatus() {
+async function loadAnalysisStatus() {
   let st = null;
   try {
-    st = await api('/api/library/ai');
+    st = await api('/api/library/analysis');
   } catch {
     return null;   // 老后端 / 网络抖动：按钮留在默认态，页面照常用
   }
-  renderAiStatus(st);
+  renderAnalysisStatus(st);
   return st;
 }
 
-function renderAiStatus(st) {
-  const btn = $('btn-ai-all');
-  const badge = $('ai-badge');
+function renderAnalysisStatus(st) {
+  const btn = $('btn-analyze-all');
+  const badge = $('analysis-badge');
   if (!btn || !badge) return;
   const pending = Number(st.pending || 0);
   const job = st.job || null;
@@ -1283,53 +1287,87 @@ function renderAiStatus(st) {
 
   badge.textContent = pending;
   badge.classList.toggle('hidden', pending <= 0);
-  // 没有权重时**不**禁掉按钮：点一下就能从 503 里拿到"去下权重"的那句人话，
-  // 比一个灰按钮 + 悬停提示更容易发现。
+  // 没有权重时也不禁掉按钮：点一下能补传统统计，AI 那半会写明跳过。
   btn.disabled = running || pending <= 0;
   if (running) {
     const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
-    btn.title = `${t('lib.topbar.aiRunning')}${pct} · ${job.step || ''}`;
+    btn.title = `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+    setAnalysisStat(job.progress, job.step);
+    // 已经有一个在跑（比如上次打开页面时排的）：接着看它，不用再点一次。
+    if (job.id) pollAnalysis(job.id);
   } else {
-    btn.title = st.ok ? t('lib.topbar.aiTitle') : (st.reason || t('lib.topbar.aiTitle'));
+    btn.title = st.ai_ok === false
+      ? t('common.analyze.noModels', { msg: st.reason || '' })
+      : t('common.analyze.title');
+    setAnalysisStat(null, '');
   }
 }
 
-async function runAiAll() {
-  const btn = $('btn-ai-all');
+function setAnalysisStat(pct, step) {
+  const el = $('analysis-stat');
+  if (!el) return;
+  el.textContent = pct == null ? '' : t('common.analyze.pct', {
+    n: Math.round(Number(pct) * 100),
+  });
+  el.title = step || '';
+}
+
+/** 跟着这个任务看到结束；同一个任务只挂一条轮询（页面加载和点击可能同时来）。 */
+function pollAnalysis(jobId) {
+  if (S.analysisJob === jobId) return;
+  S.analysisJob = jobId;
+  pollJobUntilDone(jobId, (job) => {
+    if (job.state === 'running' || job.state === 'queued') {
+      const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
+      $('btn-analyze-all').title =
+        `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+      setAnalysisStat(job.progress, job.step);
+      return;
+    }
+    S.analysisJob = null;
+    setAnalysisStat(null, '');
+    if (job.state === 'done') {
+      const r = job.result || {};
+      const failed = Number(r.failed || 0);
+      const skipped = Number(r.ai_skipped || 0);
+      let msg = t('common.analyze.done', { ok: r.ok || 0 })
+        + t('common.analyze.parts', {
+          trad: Number(r.trad_built || 0) + Number(r.trad_cached || 0),
+          ai: Number(r.ai_built || 0) + Number(r.ai_cached || 0),
+        })
+        + (failed ? t('common.analyze.failed', { n: failed }) : '')
+        + (skipped ? t('common.analyze.skipped', { n: skipped }) : '');
+      if (r.ai_off) msg += t('common.analyze.aiOff', { msg: r.ai_off });
+      toast(msg, failed ? 'error' : 'ok');
+      load({ keepSelection: true });
+    } else if (job.state === 'error') {
+      toast(t('common.analyze.fail', { msg: job.error || job.step }), 'error');
+    }
+    loadAnalysisStatus();
+  });
+}
+
+async function analyzeAll() {
+  const btn = $('btn-analyze-all');
   btn.disabled = true;
   try {
-    const r = await post('/api/library/ai/prewarm');
+    const r = await post('/api/library/analysis/prewarm');
     if (!r.job_id) {
-      toast(t('lib.toast.aiNone'), 'ok');
-      await loadAiStatus();
+      toast(t('common.analyze.none'), 'ok');
+      await loadAnalysisStatus();
       return;
     }
     toast(r.already
-      ? t('lib.toast.aiAlready', { n: r.pending || 0 })
-      : t('lib.toast.aiQueued', { n: r.queued || 0 }));
+      ? t('common.analyze.already', { n: r.pending || 0 })
+      : t('common.analyze.started', { n: r.queued || 0 }),
+      r.already ? '' : 'ok');
     openDrawer();
     startJobPolling();
-    pollJobUntilDone(r.job_id, (job) => {
-      if (job.state === 'running' || job.state === 'queued') {
-        const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
-        btn.title = `${t('lib.topbar.aiRunning')}${pct} · ${job.step || ''}`;
-        return;
-      }
-      if (job.state === 'done') {
-        const s = job.result || {};
-        const failed = Number(s.failed || 0);
-        toast(t('lib.toast.aiDone', { ok: s.ok || 0 })
-          + (failed ? t('lib.toast.failedTail', { n: failed }) : ''),
-          failed ? 'error' : 'ok');
-        load();
-      } else if (job.state === 'error') {
-        toast(t('lib.toast.aiFail', { msg: job.error || job.step }), 'error');
-      }
-      loadAiStatus();
-    });
+    pollAnalysis(r.job_id);
+    loadAnalysisStatus();
   } catch (err) {
-    toast(t('lib.toast.aiFail', { msg: err.message }), 'error');
-    loadAiStatus();
+    toast(t('common.analyze.fail', { msg: err.message }), 'error');
+    loadAnalysisStatus();
   }
 }
 
@@ -1522,7 +1560,7 @@ function bindEvents() {
   $('btn-delete-selected').onclick = deleteSelected;
 
   $('btn-scan').onclick = scanNow;
-  $('btn-ai-all').onclick = runAiAll;
+  $('btn-analyze-all').onclick = analyzeAll;
   $('btn-upload').onclick = () => $('file-input').click();
   $('btn-upload-more').onclick = () => $('file-input').click();
   $('file-input').onchange = (ev) => {
@@ -1618,9 +1656,9 @@ async function init() {
   $('sort').value = S.sort;
   await load();
   // 仓库里缺的东西（AI 权重 / 地图几何）各问一次本地状态，缺了就出横幅；
-  // 顺手问一次"还有几场 Demo 没有 AI 缓存"，顶栏那个按钮的角标就是它。
+  // 顺手问一次"还有几场 Demo 没分析完"，顶栏那个按钮的角标就是它。
   await Promise.all([
-    MODEL_BANNER.load(), MAP_BANNER.load(), loadAiStatus(),
+    MODEL_BANNER.load(), MAP_BANNER.load(), loadAnalysisStatus(),
     // 顶栏的库名 / 换库入口：拿不到配置也不该拖住页面。
     loadConfig().catch(() => {}),
   ]);

@@ -505,40 +505,41 @@ def api_refresh(demo_id: int):
     return jsonify({"job_id": job.id})
 
 
-# ── AI 预分析：一键补齐库里缺的缓存 ──────────────────────────────────────────
+# ── 一键分析：把库里还没算完的每一场补齐（传统 + AI）────────────────────────
 #
-# 回放页和统计页都是"点哪算哪"，第一次冷分析一个回合要十几秒、一整场要几分钟。
-# 这两个接口把"库里还没有 AI 缓存的 Demo"一次排进 AI 队列，算完就落盘，之后
-# 点开任何一场都是现成的（见 app/ai/prewarm.py 为什么是逐个提交而不是一个大任务）。
+# 回放页和两个统计页都是"点哪算哪"，第一次冷分析一个回合要十几秒、一整场要
+# 几分钟。这两个接口把"库里还缺传统统计或 AI 统计的 Demo"一次排进后台，算完就
+# 落盘，之后点开任何一场 / 任何人的档案都是现成的。
+#
+# 库页面和玩家索引页顶栏是**同一个按钮**，打的也是这两条接口 —— 两个入口只有
+# 一份实现（app/analysis.py），不会一个补了传统、另一个没补。
 
 
-@bp.get("/api/library/ai")
-def api_ai_status():
-    """还有几场没缓存、批量任务在不在跑。
+@bp.get("/api/library/analysis")
+def api_analysis_status():
+    """还差几场、缺传统 / 缺 AI 各几场、批量任务在不在跑。
 
-    只碰文件系统，不加载权重：库页面一打开就会问，这里不能有秒级的 import。
+    只碰文件系统，不加载权重、不解码 `.csz`：两个页面一打开就会问，这里不能有
+    秒级的 import。
     """
-    from .ai import prewarm
+    from . import analysis
 
-    return jsonify(prewarm.status(stride=request.args.get("stride", type=int)))
+    resp = jsonify(analysis.status(stride=request.args.get("stride", type=int)))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
-@bp.post("/api/library/ai/prewarm")
-def api_ai_prewarm():
-    """把库里所有还没有 AI 缓存的 Demo 排进 AI 队列。
+@bp.post("/api/library/analysis/prewarm")
+def api_analysis_prewarm():
+    """把库里还没分析完的每一场排进「一键分析」：先补传统统计，再补 AI 统计。
 
-    连点两下返回同一个 `job_id`（`already: true`）；全都缓存过了就
-    `job_id: null`。没有权重 / 没有 torch → 503 + `kind="models"`，界面拿去
-    引导用户下载权重。
+    连点两下返回同一个 `job_id`（`already: true`）；全都齐了就 `job_id: null`。
+    没有权重 / 没装 torch 时**不报错**，只补传统统计并在结果里写明 AI 跳过
+    （传统统计不依赖模型）。
     """
-    from .ai import prewarm
-    from .ai.models import ModelUnavailable
+    from . import analysis
 
-    try:
-        result = prewarm.queue_batch(stride=request.args.get("stride", type=int))
-    except ModelUnavailable as exc:
-        return jsonify({"error": str(exc), "kind": "models"}), 503
-    return jsonify(result)
+    return jsonify(analysis.queue_batch(stride=request.args.get("stride", type=int)))
 
 
 # ── upload ───────────────────────────────────────────────────────────────────
@@ -865,21 +866,21 @@ def _job_queues():
     """(名字, 管理器) —— 抽屉里要看到的**所有**后台队列。
 
     提取/扫描/头像/下载在 `app.jobs.manager`；AI 分析（单回合、整场统计、玩家
-    数据）在 `app.ai.queue.manager`；库页面「AI 分析」的批量控制器在
-    `app.ai.prewarm.manager`（它只是在等 AI 队列，自己不算东西）。三个队列各有
-    自己的 worker（AI 一算就是几分钟，不能排在 60 秒的提取后面），但用户只该在
-    **一个**地方看到它们，所以列表和计数在这里合并。
+    数据）在 `app.ai.queue.manager`；两个页面的「一键分析」（传统 + AI）在
+    `app.analysis.manager`（它只是在等 AI 队列，自己不算东西，只负责一场一场地
+    把活交给它）。三个队列各有自己的 worker（AI 一算就是几分钟，不能排在 60 秒
+    的提取后面），但用户只该在**一个**地方看到它们，所以列表和计数在这里合并。
 
-    懒 import `app.ai.queue`：它只 import `app.jobs`，不会把 torch 拖进库页面的
-    启动路径。`app.ai.prewarm` 同理（判断"有没有缓存"只碰文件系统）。
+    懒 import：`app.ai.queue` 只 import `app.jobs`，不会把 torch 拖进库页面的
+    启动路径；`app.analysis` 同理（判断"有没有缓存"只碰文件系统）。
     """
-    from .ai import prewarm
+    from . import analysis
     from .ai import queue as ai_queue
 
     return (
         ("extract", jobs.manager),
         ("ai", ai_queue.manager),
-        ("ai-batch", prewarm.manager),
+        ("analysis", analysis.manager),
     )
 
 
