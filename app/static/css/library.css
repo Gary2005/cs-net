@@ -205,7 +205,10 @@ body {
 
 .toolbar {
   display: flex; gap: 9px; flex-wrap: wrap; align-items: center;
-  padding: 13px 24px; position: relative; z-index: 1;
+  /* 2 而不是 1：`.content` 和这里都是 z-index: 1，而卡片在 DOM 里更靠后，
+     同级同 z-index 时后画的在上面。玩家页的搜索候选长在工具栏里，被盖上
+     就不只是看不见：鼠标点候选会命中底下的玩家卡片，打开的却是别人。 */
+  padding: 13px 24px; position: relative; z-index: 2;
 }
 
 .view-toggle {

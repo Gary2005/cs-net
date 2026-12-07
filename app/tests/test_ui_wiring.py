@@ -688,6 +688,39 @@ def test_load_all_follows_the_filter() -> None:
               "'player.profile.loadAll.empty'") == 2)
 
 
+def test_suggest_layering() -> None:
+    """搜索候选要画在玩家卡片上面，鼠标才能命中它。
+
+    ``.toolbar`` 和 ``.content`` 都是 ``position: relative; z-index: 1``，后者
+    在 DOM 里更靠后，同级同 z-index 时后画的在上面。候选框长在工具栏里，
+    自己的 z-index 再大也出不了这一层：浏览器里表现为「点候选却打开了底下
+    卡片对应的玩家」。静态检查钉住两条规则的前后关系。
+    """
+    print("\nsuggestion layering")
+    # 注释里也会写 "z-index: 1"（解释为什么是 2），取值前先剥掉。
+    css = re.sub(r"/\*.*?\*/", "", LIB_CSS.read_text(encoding="utf-8"), flags=re.S)
+    players_css = PLAYERS_CSS.read_text(encoding="utf-8")
+
+    def z_index(selector: str):
+        m = re.search(
+            rf"^{re.escape(selector)}\s*\{{[^}}]*?z-index:\s*(\d+)",
+            css, re.M | re.S)
+        return int(m.group(1)) if m else None
+
+    toolbar = z_index(".toolbar")
+    content = z_index(".content")
+    check("the toolbar declares a z-index", toolbar is not None, f"{toolbar}")
+    check("the card grid declares a z-index", content is not None, f"{content}")
+    check("the toolbar is layered above the card grid",
+          toolbar is not None and content is not None and toolbar > content,
+          f"toolbar={toolbar}, content={content}")
+    check("the suggestion box keeps its own layer inside the toolbar",
+          re.search(r"\.sg-box\s*\{[^}]*z-index:\s*30", players_css, re.S)
+          is not None)
+    check("the players page loads the sheet that sets those layers",
+          "library.css" in PLAYERS_HTML.read_text(encoding="utf-8"))
+
+
 def test_player_pages() -> None:
     """The player index and profile have to be reachable, and have to degrade.
 
@@ -1198,6 +1231,7 @@ def main() -> int:
     test_extract_controls()
     test_player_pages()
     test_load_all_follows_the_filter()
+    test_suggest_layering()
     test_player_names_and_storage()
     test_ui_copy()
     test_double_click_opens_analysis()
