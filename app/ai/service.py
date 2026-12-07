@@ -207,6 +207,9 @@ class Predictor:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # refs / model_key 是一组，单独一把锁：`bundle()` 已经拿着 `_lock` 去调
+        # `refs()`，两把锁不能合成一把（非重入）。
+        self._refs_lock = threading.Lock()
         self._bundle: Optional[model_lib.Bundle] = None
         self._error: Optional[str] = None
         self._aim_ref: Optional[model_lib.RunRef] = None
@@ -224,20 +227,35 @@ class Predictor:
     # ── 发现 / 加载 ────────────────────────────────────────────────────────
 
     def refs(self) -> tuple[model_lib.RunRef, model_lib.RunRef]:
-        """写死的那两份 aim / spatial 权重。找不到就抛 `ModelUnavailable`。"""
-        if self._aim_ref is None or self._spatial_ref is None:
-            self._aim_ref = model_lib.pinned_run("aim")
-            self._spatial_ref = model_lib.pinned_run("spatial_prediction")
-            self._model_key = model_lib.signature_key(self._aim_ref, self._spatial_ref)
-            _migrate_legacy_model_prefix(
-                self._aim_ref, self._spatial_ref, self._model_key
-            )
+        """写死的那两份 aim / spatial 权重。找不到就抛 `ModelUnavailable`。
+
+        三个字段（两份 refs + 指纹）必须一起就绪：并发初始化（页面的 AI 页签
+        和一键分析的后台线程）或者 `signature_key` 读指纹时抛异常，都可能留下
+        「refs 有了、key 还没有」的半成品。那种状态下 `model_key` 以前会
+        `assert` 失败，一个本该是「模型没准备好」的请求就变成 500，而且**之后
+        每次都会**，因为 refs 看起来已经齐了。所以缺哪个补哪个，重复调用无害。
+        """
+        if (self._aim_ref is None or self._spatial_ref is None
+                or self._model_key is None):
+            with self._refs_lock:
+                if self._aim_ref is None:
+                    self._aim_ref = model_lib.pinned_run("aim")
+                if self._spatial_ref is None:
+                    self._spatial_ref = model_lib.pinned_run("spatial_prediction")
+                if self._model_key is None:
+                    self._model_key = model_lib.signature_key(
+                        self._aim_ref, self._spatial_ref
+                    )
+                    _migrate_legacy_model_prefix(
+                        self._aim_ref, self._spatial_ref, self._model_key
+                    )
         return self._aim_ref, self._spatial_ref
 
     @property
     def model_key(self) -> str:
         self.refs()
-        assert self._model_key is not None
+        if self._model_key is None:  # refs() 刚补过，走不到；不留 assert 给 -O
+            raise ModelUnavailable("模型指纹算不出来（读不了权重文件）")
         return self._model_key
 
     def bundle(self, progress: Optional[Callable[[float, str], None]] = None
