@@ -324,11 +324,16 @@ def weapon_ablation(run_dir: str | Path, data_root: str | Path, mode: str,
     """把 `weapon_emb` 动一下再算准确率：`zero` = 全清零，`shuffle` = 打乱行。
 
     返回 `(末帧 acc, 全列 acc)`，两个方向都算（和训练时一样对调 A/B）。
+
+    概率走 `training/calibration.py` 的 `AimInference`（套过 T / bias），和网页、
+    可视化预测器是**同一个**入口；没校准过的 `best.pt` 会抛 `NotCalibratedError`。
     """
     from training.aim.dataset import collate_aim, load_arrays, swap_ab
     from training.aim.model import AimConfig, AimModel
+    from training.calibration import AimInference, read_calibration
 
     ck = torch.load(Path(run_dir) / "best.pt", map_location="cpu", weights_only=False)
+    calibration = read_calibration(ck, "aim")
     model = AimModel(AimConfig(**dict(ck["cfg"]["model"])))
     model.load_state_dict(ck["model"])
     with torch.no_grad():
@@ -341,7 +346,7 @@ def weapon_ablation(run_dir: str | Path, data_root: str | Path, mode: str,
 
     base = [load_arrays(f) for f in sorted(Path(data_root).glob("*.npz"))]
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    model = model.to(dev).eval()
+    inference = AimInference(model.to(dev).eval(), calibration, device=dev)
     hits = []
     with torch.inference_mode():
         for flip in (False, True):
@@ -356,7 +361,7 @@ def weapon_ablation(run_dir: str | Path, data_root: str | Path, mode: str,
                 batch = collate_aim([items[i] for i in ids])
                 batch = {k: (v.to(dev) if torch.is_tensor(v) else v)
                          for k, v in batch.items()}
-                p = model(batch)["probs"].float().cpu().numpy()
+                p = inference.probs(batch).float().cpu().numpy()
                 for r, i in enumerate(ids):
                     t = int(items[i]["seconds"].shape[0])
                     hits.append(((p[r, :t] > 0.5) == (not flip),

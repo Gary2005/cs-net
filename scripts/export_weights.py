@@ -5,8 +5,8 @@
     aim      854 MB = 271.5 MB 权重 + 542 MB AdamW 一阶/二阶动量 + 40 MB 杂项
     spatial 1,180 MB = 393.5 MB 权重 + 787 MB 动量
 
-网页推理只读 `ckpt["model"]`（`app/ai/models.py::Bundle.load`），优化器状态是
-"接着训"才需要的东西，发给人下载纯属浪费 —— 去掉后两个文件合计 665 MB，
+网页推理只读 `ckpt["model"]` + `ckpt["calibration"]`（`app/ai/models.py::Bundle.load`），
+优化器状态是"接着训"才需要的东西，发给人下载纯属浪费 —— 去掉后两个文件合计 665 MB，
 是原来的 1/3。
 
 产物（和训练目录**同级**，不塞进 run 目录里，目录留给 wandb 之类）：
@@ -37,8 +37,10 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 #: 留下来的键。`cfg` 是训练时的完整配置（1 KB），留着让 `.pt` 自己也能说明来历；
+#: `calibration` 是概率校准的 T / bias（见 `training/calibration.py`）—— **必须留**，
+#: 推理入口（`app/ai/models.py`）只认带它的权重，丢了就等于把概率打回未校准。
 #: `optimizer` / `scheduler` 明确丢掉 —— 那才是体积的来源。
-_KEEP = ("model", "epoch", "step", "best", "cfg")
+_KEEP = ("model", "calibration", "epoch", "step", "best", "cfg")
 
 
 def _mb(n: int | float) -> float:

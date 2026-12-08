@@ -9,9 +9,14 @@
     spatial_prediction  models/spatial_prediction/20261203-193249.pt  + 同名 .yaml
 
 这两份 `.pt` 由 `scripts/export_weights.py` 从训练产物里抽出来：只留
-`ckpt["model"]`（外加 `epoch` / `step` / `best` / `cfg` 几个小字段），没有
-AdamW 的一阶/二阶动量 —— 所以两份合计 665 MB 而不是 2 GB，发给别人下载时
-不必连带传优化器。模型结构读权重**旁边**的 `.yaml`（两者必须配套）。
+`ckpt["model"]` + `ckpt["calibration"]`（外加 `epoch` / `step` / `best` / `cfg` 几个
+小字段），没有 AdamW 的一阶/二阶动量 —— 所以两份合计 665 MB 而不是 2 GB，发给别人
+下载时不必连带传优化器。模型结构读权重**旁边**的 `.yaml`（两者必须配套）。
+
+`calibration` 是概率校准的 T / bias（`training/calibration.py`），**必须有**：
+训练直出的旧存档没有它，`Bundle.load` 会抛 `ModelUnavailable` 而不是静默用未校准
+的概率。先把 `PINNED_WEIGHTS` 指到 `training/*/calibrate.py` 产出的
+`<run>-calibrated.pt` 上。
 
 也认训练目录的老布局（`<run>/last.pt` + `<run>/config.yaml`），方便把
 `PINNED_WEIGHTS` 直接指到刚训完的 run 上试效果。
@@ -25,7 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import sys
-from dataclasses import dataclass, fields as dataclass_fields
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -41,6 +46,10 @@ MODELS_DIR = paths.MODELS_DIR
 
 #: 网页固定使用的两个权重 —— **改这里 = 换版本**，不跟"哪个目录最新"走。
 #: 页面拿到的永远是这两个文件，没有模型选择器。配置读同名的 `.yaml`。
+#:
+#: ⚠ 指向的必须是 `training/*/calibrate.py` 产出的**校准后**权重（里面有
+#: `calibration` 块）。指到训练直出的 `last.pt` 会在加载时抛 `ModelUnavailable`
+#: （概率不校准就不给用），不是"少配了文件"。
 PINNED_WEIGHTS: dict[str, Path] = {
     "aim": MODELS_DIR / "aim" / "20261125-165627.pt",
     "spatial_prediction": MODELS_DIR / "spatial_prediction" / "20261203-193249.pt",
@@ -156,16 +165,6 @@ def pinned_run(task: str, weights: Optional[Path] = None) -> RunRef:
     return RunRef(task=task, name=path.parent.name, weights=path, config=config)
 
 
-def _filtered_config(raw: dict, cfg_cls: Any) -> dict[str, Any]:
-    """`config.yaml` 的 `model:` 段 → 只留 dataclass 认识的字段。
-
-    旧 run 的 config 里还留着已经删掉的超参（`view_grid` / `spatial_layers` …），
-    直接 `**` 展开会 TypeError。
-    """
-    known = {f.name for f in dataclass_fields(cfg_cls)}
-    return {k: v for k, v in (raw.get("model") or {}).items() if k in known}
-
-
 def _json_safe(v: Any) -> Any:
     """ckpt 里的 `best` 指标 → JSON 能吃的（numpy 标量 / `inf` 都要处理）。"""
     if isinstance(v, dict):
@@ -227,54 +226,46 @@ class Bundle:
         t0 = time.perf_counter()
         try:
             import torch
-            import yaml
 
-            from training.aim.model import AimConfig, AimModel
-            from training.spatial_prediction.model import SpatialConfig, SpatialModel
+            from training.calibration import NotCalibratedError, load_inference
         except ImportError as exc:  # pragma: no cover - 环境问题
             raise ModelUnavailable(
                 f"AI 预测需要 torch + pyyaml（{exc}）。用 conda env cs-net-v5 启动"
             ) from exc
 
-        params = {
-            "aim": (self.aim_ref, AimConfig, AimModel),
-            "spatial": (self.spatial_ref, SpatialConfig, SpatialModel),
-        }
+        #: 两份权重都走**同一个**推理入口：`load_inference` 会顺手把 T / bias 读出来，
+        #: 没有 calibration 块（训练直出的旧权重）就抛 `NotCalibratedError` —— 这里
+        #: 翻译成 503，绝不退回未校准的概率。
+        #:
+        #: `meta` 的 key 用短名（`aim` / `spatial`，`/api/ai/status` 和日志都在用），
+        #: 而 `load_inference` 要的是 `RunRef.task`（`spatial_prediction`）—— 两者
+        #: 别混用，`TASKS` 只认后者。
+        params = (("aim", self.aim_ref), ("spatial", self.spatial_ref))
         built: dict[str, Any] = {}
         meta: dict[str, Any] = {}
-        for n, (task, (ref, cfg_cls, model_cls)) in enumerate(params.items()):
-            say(n / 2, f"读取 {task} 权重 {ref.weights.name}…")
+        for n, (key, ref) in enumerate(params):
+            say(n / 2, f"读取 {ref.task} 权重 {ref.weights.name}…")
             try:
-                raw = yaml.safe_load(ref.config.read_text(encoding="utf-8")) or {}
-                cfg = cfg_cls(**_filtered_config(raw, cfg_cls))
-            except (OSError, TypeError, ValueError) as exc:
+                inference = load_inference(ref.task, ref.weights, ref.config, device="cpu")
+            except NotCalibratedError as exc:
+                raise ModelUnavailable(str(exc)) from exc
+            except (OSError, ValueError, RuntimeError) as exc:
                 raise ModelUnavailable(
-                    f"{ref.config} 的 model 段读不了：{exc}"
+                    f"{ref.weights.name} 和 {ref.config.name} 对不上：{exc}"
                 ) from exc
-            model = model_cls(cfg)
-            try:
-                ckpt = torch.load(ref.weights, map_location="cpu", weights_only=False)
-            except (OSError, RuntimeError) as exc:
-                raise ModelUnavailable(f"读不了 {ref.weights}：{exc}") from exc
-            state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
-            try:
-                model.load_state_dict(state)
-            except (RuntimeError, KeyError, TypeError) as exc:
-                raise ModelUnavailable(
-                    f"{ref.weights.name} 和 config.yaml 对不上：{str(exc).splitlines()[0]}"
-                ) from exc
-            built[task] = model
-            meta[task] = {
-                "epoch": _json_safe((ckpt or {}).get("epoch") if isinstance(ckpt, dict) else None),
-                "step": _json_safe((ckpt or {}).get("step") if isinstance(ckpt, dict) else None),
-                "best": _json_safe((ckpt or {}).get("best") if isinstance(ckpt, dict) else None) or {},
-                "params": int(sum(p.numel() for p in model.parameters())),
+            built[key] = inference
+            meta[key] = {
+                "epoch": _json_safe(inference.epoch),
+                "step": _json_safe(inference.step),
+                "best": _json_safe(inference.best) or {},
+                "params": inference.n_params,
+                "calibration": _json_safe(inference.calibration.to_dict()),
             }
 
         device = self._device_hint or ("cuda" if torch.cuda.is_available() else "cpu")
         say(0.95, f"搬到 {device}…")
-        for model in built.values():
-            model.to(device).eval()
+        for inference in built.values():
+            inference.to(device).eval()
         self.aim, self.spatial = built["aim"], built["spatial"]
         self.torch, self.device = torch, device
         self.meta = meta

@@ -691,9 +691,13 @@ class AimModel(nn.Module):
     # -------------------------------------------------------------------- 前向
 
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """返回 `{"logits": (B,T), "probs": (B,T), "pred_mask": (B,T) bool}`。
+        """返回 `{"logits": (B,T), "pred_mask": (B,T) bool}`。
 
         第 `t` 列 = 看完第 `0..t` 帧的预测（每帧一个预测点）。
+
+        **只给 logit，不给概率**：概率必须经过 `training/calibration.py`（T / bias，
+        校准后的权重才有），否则就是一份未校准的概率。训练时的 `train/acc` 也是
+        从这个 logit 自己 `sigmoid()` 的（那是训练口径，见 `train.py::batch_stats`）。
         """
         fm = batch["frame_mask"]                            # (B,T) bool
         idx = fm                                            # 同一张表：选帧 + 散回去
@@ -722,7 +726,7 @@ class AimModel(nn.Module):
             for blk in self.temporal:
                 h = blk(h)
             logits = self.head(self.norm_t(h)).squeeze(-1)    # (B,T)
-        return {"logits": logits, "probs": logits.sigmoid(), "pred_mask": fm}
+        return {"logits": logits, "pred_mask": fm}
 
 
 def aim_loss(

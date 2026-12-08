@@ -94,6 +94,28 @@ missing without downloading anything.
 `python scripts/check_env.py` verifies the whole environment (Python, modules,
 side-channel binary, browser, unrar); run it if something looks off.
 
+### Probability calibration (run once after training)
+
+The models emit **logits**; the AI panels need **probabilities**. Temperature
+scaling (`z' = z / T + b`, one T / bias per head) is fitted on `valid` and
+reported on `test`:
+
+```bash
+python -m training.aim.calibrate              models/aim/<run>.pt
+python -m training.spatial_prediction.calibrate models/spatial_prediction/<run>.pt
+```
+
+Each run writes `models/<task>/<run>-calibrated/`: the exported
+`<run>-calibrated.pt` (**with the `calibration` block**), its `.yaml`, and
+`calibration.json` (acc / loss / ECE before and after, plus T / bias). Point
+`app/ai/models.py::PINNED_WEIGHTS` at the new `.pt` to switch.
+
+**Inference only accepts calibrated weights**: pointing it at a training
+checkpoint makes the AI panels say "run the calibration script first" instead of
+silently serving uncalibrated probabilities (`app/ai/service.py` and the
+visualizer predictor both go through the single
+`training/calibration.py` entry point).
+
 ## Using the web app
 
 0. **Pick a library** — a library is a folder (settings, `library.db`, `csz\`,
