@@ -121,8 +121,31 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
 
     @app.get("/healthz")
     def healthz():
+        """存活探针 —— **还没选库的时候不碰数据库**。
+
+        ``ok`` 回答的是"这个进程在正常服务 HTTP 吗"（选择页也是正常服务），
+        库的状态单独放在 ``ready`` 里。
+
+        为什么非得分两种情况：打包版第一次启动时数据目录是空的（``<exe>\\data\\``
+        或 ``%LOCALAPPDATA%\\cs-net\\``），用户还没在网页里选库，``create_app``
+        因此跳过了 :func:`db.init_db`；而无条件查 ``db.stats()`` 就是在那个空文件上
+        ``SELECT ... FROM demo_files``，每一次探测都是一个 500
+        （``sqlite3.OperationalError: no such table: demo_files``）。启动器
+        （``app/desktop.py::_wait_healthy``）等的正是这个 200，等满 40 秒后抛
+        "服务起来了但 /healthz 一直没响应"就退出了 —— 表现就是**打包版双击打不开、
+        源码跑却没事**（源码的 ``app/data/library.db`` 早就被跑出表来了）。
+        """
+        if not config.library_ready():
+            return {
+                "ok": True,
+                "ready": False,
+                "demos": 0,
+                "players": 0,
+                "jobs_pending": jobs.manager.pending_count(),
+            }
         return {
             "ok": True,
+            "ready": True,
             "demos": db.stats()["total"],
             "players": db.list_players(limit=1)["total"],
             "jobs_pending": jobs.manager.pending_count(),

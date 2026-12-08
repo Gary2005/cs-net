@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import shutil
 import sys
 import threading
@@ -32,7 +33,7 @@ try:
 except (AttributeError, OSError):
     pass
 
-from app import config  # noqa: E402
+from app import config, library, paths  # noqa: E402
 
 _passed = 0
 _failed: list[str] = []
@@ -101,6 +102,60 @@ def scratch_app():
         finally:
             for k, v in saved.items():
                 setattr(config, k, v)
+
+
+@contextlib.contextmanager
+def fresh_install():
+    """一个**刚解压出来的打包版**：还没选库，数据目录是空的。
+
+    和 :func:`scratch_app` 的区别只有一条，但正好是这条让 bug 漏过了测试：
+    那边只改 ``config.DATA_DIR``，于是 ``config.library_ready()`` 因为
+    "``DATA_DIR`` 不再指向默认目录"而报 True（见 ``app/config.py``），库会被
+    初始化。这里把 ``config`` 和 ``paths`` 同时指到同一个新目录、并把
+    ``CSNET_DATA_DIR`` 摘掉，才是 exe 双击之后、用户点选库之前的样子。
+    """
+    saved = {k: getattr(config, k) for k in
+             ("DATA_DIR", "CONFIG_PATH", "LIBRARY_DB", "CSZ_DIR", "THUMB_DIR",
+              "AVATAR_DIR", "ACTIVE_LIBRARY")}
+    saved_paths = paths.DATA_DIR
+    saved_env = os.environ.pop("CSNET_DATA_DIR", None)
+    saved_home = os.environ.get(library.APP_HOME_ENV)
+    saved_preload = os.environ.get("CSNET_NO_PRELOAD")
+    with scratch() as tmp:
+        paths.DATA_DIR = tmp
+        config.DATA_DIR = tmp
+        config.CONFIG_PATH = tmp / "config.json"
+        config.LIBRARY_DB = tmp / "library.db"
+        config.CSZ_DIR = tmp / "csz"
+        config.THUMB_DIR = tmp / "thumbs"
+        config.AVATAR_DIR = tmp / "avatars"
+        config.ACTIVE_LIBRARY = None
+        # "最近打开的库" 和 AI 预热都不该写到本机 / 拖进 torch：这是个路由测试。
+        os.environ[library.APP_HOME_ENV] = str(tmp / "app-home")
+        os.environ["CSNET_NO_PRELOAD"] = "1"
+        try:
+            from app import jobs, server, watcher
+            app = server.create_app(start_background=False)
+            app.config["TESTING"] = True
+            try:
+                yield app.test_client(), tmp
+            finally:
+                jobs.manager.stop()
+                watcher.watcher.stop()
+                library.release()
+        finally:
+            paths.DATA_DIR = saved_paths
+            for k, v in saved.items():
+                setattr(config, k, v)
+            os.environ.pop("CSNET_DATA_DIR", None)
+            if saved_env is not None:
+                os.environ["CSNET_DATA_DIR"] = saved_env
+            for key, value in (("CSNET_NO_PRELOAD", saved_preload),
+                               (library.APP_HOME_ENV, saved_home)):
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 def seed(client, tmp: Path, name: str = "a.dem", *, path: str | None = None,
@@ -1263,7 +1318,58 @@ def test_ai_jobs_visible(c, tmp: Path) -> None:
         eq("任务正常结束", job.state, "done")
 
 
+def test_no_library(c, tmp) -> None:
+    """打包版第一次启动：还没有库，``/healthz`` 也必须能答。
+
+    启动器（``app/desktop.py::_wait_healthy``）等的就是这个 200，拿到才认为
+    "服务起来了"；而选择页本身就是这个阶段唯一的东西。以前 ``/healthz``
+    无条件查 ``demo_files``，空数据目录上就是 ``no such table`` 的 500，
+    启动器等满 40 秒后报"服务起来了但 /healthz 一直没响应"退出 —— 打包版双击
+    打不开，源码跑却没事（源码的 ``app/data/library.db`` 早被跑出表来了）。
+    """
+    print("\nno library yet (fresh packaged install)")
+    eq("library_ready() is False", config.library_ready(), False)
+
+    r = c.get("/healthz")
+    eq("/healthz still answers 200", r.status_code, 200)
+    body = r.get_json() or {}
+    eq("/healthz ok", body.get("ok"), True)
+    eq("/healthz ready", body.get("ready"), False)
+    eq("/healthz demos", body.get("demos"), 0)
+    eq("/healthz players", body.get("players"), 0)
+    eq("/healthz jobs_pending", body.get("jobs_pending"), 0)
+    check("probing did not create a library.db",
+          not (tmp / "library.db").exists(),
+          str(sorted(p.name for p in tmp.iterdir())))
+
+    eq("choose page", c.get("/choose").status_code, 200)
+    eq("/library redirects to the choose page", c.get("/library").status_code, 302)
+    eq("/api/library/list says need_library",
+       c.get("/api/library/list").status_code, 409)
+
+    # 选完库之后，同一个探针要开始报真实数字（ready=True），不能一直停在空状态。
+    lib = tmp / "the-library"
+    lib.mkdir()
+    r = c.post("/api/libraries/create", json={"path": str(lib)})
+    eq("create a library from the choose page", r.status_code, 200)
+    r = c.get("/healthz")
+    eq("/healthz after choosing a library", r.status_code, 200)
+    body = r.get_json() or {}
+    eq("/healthz ready after choosing", body.get("ready"), True)
+    eq("/healthz demos after choosing", body.get("demos"), 0)
+    eq("library page after choosing", c.get("/library").status_code, 200)
+
+
 def main() -> int:
+    # 第一组必须跑在"还没选库"的状态上，所以不能套 scratch_app（见 fresh_install）。
+    print("fresh install (no library yet)")
+    try:
+        with fresh_install() as (c, tmp):
+            test_no_library(c, tmp)
+    except Exception as exc:  # noqa: BLE001
+        _failed.append(f"fresh install raised {type(exc).__name__}")
+        print(f"\n  \u2717 fresh install raised {type(exc).__name__}: {exc}")
+
     # Each group gets a fresh app + data dir, so a row seeded by one group
     # cannot quietly change another group's totals.
     groups = [
