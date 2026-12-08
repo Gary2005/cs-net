@@ -70,6 +70,9 @@ Step 'radar transform + sampling'                     'app/tests/test_radar.py'
 Step 'player aggregation + steam avatars'             'app/tests/test_players.py'
 Step 'HTTP API'                                       'app/tests/test_api.py'
 Step 'front-end wiring (ids / api paths)'             'app/tests/test_ui_wiring.py'
+# 版本号只有一处（app/__init__.py 的 __version__）：文档里的包名 / 横幅示例由
+# scripts/bump_version.py 同步，这里跑它的 --check 逻辑，漏改就红。
+Step 'version single source (__version__ / docs)'      'app/tests/test_version_consistency.py'
 # Model inputs / duel pairing / cache keys / the two /api/ai routes.  Does NOT
 # load the real checkpoints (that is test_ai_overlay.mjs, needs a server).
 Step 'AI prediction (pairing / windows / cache / api)' 'app/tests/test_ai.py'

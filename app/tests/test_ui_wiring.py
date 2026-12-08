@@ -368,9 +368,10 @@ def test_replay_integration() -> None:
 def test_version_badge() -> None:
     """顶栏的版本徽标必须显示**精确**版本，不能写死。
 
-    徽标以前是模板里硬编码的 ``v5``，``__version__`` 涨到 5.2.1 之后页面还停在
+    徽标以前是模板里硬编码的 ``v5``，``__version__`` 精确到小版本之后页面还停在
     ``v5``。现在模板写 ``v{{ app_version }}``，值来自 visualizer 的 Jinja 全局
-    变量，而它唯一的出处是 ``app.__version__`` —— 换版本只改一个地方。
+    变量，而它唯一的出处是 ``app.__version__`` —— 换版本只改一个地方（文档里的
+    包名由 ``scripts/bump_version.py`` 一起同步）。
     """
     print("\nthe topbar badge shows the exact version")
     from app import __version__

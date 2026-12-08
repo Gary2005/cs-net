@@ -30,6 +30,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 版本号只有一处：app/__init__.py 的 __version__。tag 核对和 Release 说明
+      # 都从这个 output 取，workflow 里不再写死任何数字。
+      - name: 读出 __version__
+        id: ver
+        shell: pwsh
+        run: |
+          $line = Select-String -Path app/__init__.py -Pattern '__version__\s*=\s*"([^"]+)"' |
+                  Select-Object -First 1
+          if (-not $line) { throw "app/__init__.py 里找不到 __version__" }
+          "version=$($line.Matches[0].Groups[1].Value)" >> $env:GITHUB_OUTPUT
+
+      # tag 和 __version__ 必须是同一个数：包名、横幅、build-info.json 全从
+      # __version__ 派生，tag 写错了就会发出一个名字和内容对不上的包，而且只有
+      # 玩家跑 --version 才发现。
+      - name: 核对 tag 与 __version__
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}" -replace '^v', ''
+          $ver = "${{ steps.ver.outputs.version }}"
+          if ($tag -ne $ver) { throw "tag v$tag 与 app/__init__.py 的 $ver 不一致" }
+          Write-Host "版本号一致：$ver"
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'      # 原生轮子全是 cp312，别往上抬
@@ -182,15 +205,14 @@ jobs:
           files: |
             packaging/out/*.zip
             packaging/out/sha256sums.txt
-          generate_release_notes: true
+          # Release 说明：只有 logo + 版本标题，其余留空方便发布后手改。
+          # 版本号从 app/__init__.py 取（见上面的「读出 __version__」）。
           body: |
-            Windows x64，解压后双击 `cs-net.exe`。两个包内容一样，差别只在权重：
+            <p align="center">
+              <img src="https://raw.githubusercontent.com/Gary2005/cs-net/main/visualizer/static/logo.svg" width="100"/>
+            </p>
 
-            * `cs-net-*-lite.zip`：不带权重，第一次开 AI 面板时点横幅下载（约 665 MB）
-            * `cs-net-*-full.zip`：权重随包，解压即可离线使用
-
-            地图几何已经解压好，不需要再跑任何脚本。用 `sha256sums.txt` 校验完整性。
-            游戏内资产（武器模型、贴图、雷达图）版权归 Valve Corporation，仅限本机个人分析使用。
+            ## v${{ steps.ver.outputs.version }}
 
       - name: 上传构建产物（仅手动触发时）
         if: "!startsWith(github.ref, 'refs/tags/')"

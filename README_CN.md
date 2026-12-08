@@ -65,8 +65,8 @@ python -m app --port 5000                         # 先选一个库，再起工�
 
 每个 Release 带两个 Windows x64 的压缩包，不需要 Python，也不需要 conda：
 
-* `cs-net-5.2.1-win64-lite.zip` —— 不带权重，第一次开 AI 面板时点横幅下载（665 MB）；
-* `cs-net-5.2.1-win64-full.zip` —— 权重随包，离线就能用。
+* `cs-net-5.2.2-win64-lite.zip` —— 不带权重，第一次开 AI 面板时点横幅下载（665 MB）；
+* `cs-net-5.2.2-win64-full.zip` —— 权重随包，离线就能用。
 
 解压后双击 `cs-net.exe` 即可。两个包里的地图几何都已经解压好；库（设置、`library.db`、
 `.csz`）放在**你自己选的文件夹**里，所以换新版时整个程序目录删掉重解压也不会碰到它。
