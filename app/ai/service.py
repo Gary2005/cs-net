@@ -30,6 +30,12 @@ spatial（一帧一个预测）：
 aim（一个对枪窗口一个预测）：`P(A 击杀 B)`。**A = 受害者，B = 击杀者**，也就是
 网页上那条弧线的两端；弧上的游标 = A 的胜率。
 
+每条敌人击杀还单独落一条「击杀前 2 秒」的记录（载荷的 `kills`，见
+:func:`app.ai.stats.round_kills_payload`）：`p` = 那一刻的 `P(受害者赢)`（对枪
+评分读的同一列）、`p_kill = 1 − p`。回放页「统计 → AI 数据」的「单回合击杀
+难度」直接读它，不重新跑模型；比赛级汇总按回合原样带上（`stats.predict_match`
+的 `kills`）。
+
 对枪：一枪一条窗口，锚在击杀那一刻（`DUEL_LEAD` / `AIM_WINDOW`）
 ------------------------------------------------------------------
 训练数据里 aim 的样本是「[受害者最后一个活帧 - 4 s, 受害者最后一个活帧]」，label
@@ -71,7 +77,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import threading
 import time
@@ -83,6 +88,15 @@ import numpy as np
 
 from . import models as model_lib
 from . import stats as stats_mod
+from .cache import (
+    CACHE_VERSION,
+    DEFAULT_STRIDE,
+    cache_path,
+    cache_root,
+    demo_key,
+    read_round_cache as _read_cache,
+    write_round_cache as _write_cache,
+)
 from .features import AIM_WINDOW, AiFeaturesError, RoundTensors, build_round_tensors
 from .models import ModelUnavailable
 
@@ -93,26 +107,9 @@ if str(_PKG_ROOT) not in sys.path:
 from scripts.training_data.features import round_events  # noqa: E402
 from scripts.training_data.tasks._util import last_alive  # noqa: E402
 
-#: 网页上的时间分辨率：每 16 个采样点（逐 tick 的 demo 就是 4 Hz）算一次。
-#: 4 Hz 对"看一眼谁要打起来"足够了，而代价是下面这些数的线性函数：
-#: 6800 采样的回合 ≈ 427 个预测点，spatial 约 2.5 s（aim 与采样点无关，一枪一次）。
-DEFAULT_STRIDE = 16
-
-#: 结果 JSON 的格式版本。改了 payload 结构就 +1，旧缓存自动作废。
-#:   v2：spatial 多了 `can_kill`、对枪改成"死前 3 秒的真实击杀双方"、去掉 `conf`
-#:   v3：回合结束那一枪（`t = ticks[-1] + 1`）也算一场对枪，见 `_round_kills`
-#:   v4：多了 `stats`（AI 数据统计：击杀/回合影响力、站位风险、对枪评分），
-#:       见 `app/ai/stats.py`
-#:   v5：回合影响力改成「逐采样点胜率涨落按在场人数均分」，`stats` 里的
-#:       `death_sum` / `death_n` 没了
-#:   v6：回合影响力改记到「涨落之前」那一帧的存活名单上，某队全灭后沿用最后一个
-#:       还有人活着的帧
-#:   v7：aim 改成一枪一条窗口（锚在击杀帧、193 帧）、弧线画死前 2 秒、对枪评分取
-#:       同一条窗口的第 65 列 —— 预测值全变了，旧缓存必须作废
-#:   v8：烟雾遮挡缓存修好了（烟散了不再按有烟算），`obstruction` 这个模型输入变了，
-#:       同一份 csz 的预测值跟着变 —— 旧缓存必须作废。顺带把 `app/ai/stats.py` 的
-#:       比赛级缓存一起作废（那边用同一个 `round_version`）。
-CACHE_VERSION = 8
+#: `DEFAULT_STRIDE` / `CACHE_VERSION` 在 `app.ai.cache` 里：缓存文件名带着它们，
+#: 而"库里哪些 Demo 已经有缓存"那个查询不该为了拿两个常数把整个推理栈 import
+#: 进来（实测 ~2 s）。这里重新 import 一遍，`service.DEFAULT_STRIDE` 照旧可用。
 
 #: 弧线在屏幕上画多长（秒）：从**死前 2 秒**画到击杀那一帧。
 #:
@@ -216,6 +213,9 @@ class Predictor:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # refs / model_key 是一组，单独一把锁：`bundle()` 已经拿着 `_lock` 去调
+        # `refs()`，两把锁不能合成一把（非重入）。
+        self._refs_lock = threading.Lock()
         self._bundle: Optional[model_lib.Bundle] = None
         self._error: Optional[str] = None
         self._aim_ref: Optional[model_lib.RunRef] = None
@@ -233,20 +233,35 @@ class Predictor:
     # ── 发现 / 加载 ────────────────────────────────────────────────────────
 
     def refs(self) -> tuple[model_lib.RunRef, model_lib.RunRef]:
-        """写死的那两份 aim / spatial 权重。找不到就抛 `ModelUnavailable`。"""
-        if self._aim_ref is None or self._spatial_ref is None:
-            self._aim_ref = model_lib.pinned_run("aim")
-            self._spatial_ref = model_lib.pinned_run("spatial_prediction")
-            self._model_key = model_lib.signature_key(self._aim_ref, self._spatial_ref)
-            _migrate_legacy_model_prefix(
-                self._aim_ref, self._spatial_ref, self._model_key
-            )
+        """写死的那两份 aim / spatial 权重。找不到就抛 `ModelUnavailable`。
+
+        三个字段（两份 refs + 指纹）必须一起就绪：并发初始化（页面的 AI 页签
+        和一键分析的后台线程）或者 `signature_key` 读指纹时抛异常，都可能留下
+        「refs 有了、key 还没有」的半成品。那种状态下 `model_key` 以前会
+        `assert` 失败，一个本该是「模型没准备好」的请求就变成 500，而且**之后
+        每次都会**，因为 refs 看起来已经齐了。所以缺哪个补哪个，重复调用无害。
+        """
+        if (self._aim_ref is None or self._spatial_ref is None
+                or self._model_key is None):
+            with self._refs_lock:
+                if self._aim_ref is None:
+                    self._aim_ref = model_lib.pinned_run("aim")
+                if self._spatial_ref is None:
+                    self._spatial_ref = model_lib.pinned_run("spatial_prediction")
+                if self._model_key is None:
+                    self._model_key = model_lib.signature_key(
+                        self._aim_ref, self._spatial_ref
+                    )
+                    _migrate_legacy_model_prefix(
+                        self._aim_ref, self._spatial_ref, self._model_key
+                    )
         return self._aim_ref, self._spatial_ref
 
     @property
     def model_key(self) -> str:
         self.refs()
-        assert self._model_key is not None
+        if self._model_key is None:  # refs() 刚补过，走不到；不留 assert 给 -O
+            raise ModelUnavailable("模型指纹算不出来（读不了权重文件）")
         return self._model_key
 
     def bundle(self, progress: Optional[Callable[[float, str], None]] = None
@@ -581,15 +596,8 @@ def probe_value(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 缓存
+# 缓存（路径 / 键 / 读写都在 `app.ai.cache`）
 # ═══════════════════════════════════════════════════════════════════════════
-
-
-def cache_root() -> Path:
-    """`app/data/ai/`（跟着 `config.DATA_DIR` 走，测试可以把它指到临时目录）。"""
-    from .. import config
-
-    return Path(config.DATA_DIR) / "ai"
 
 
 def _legacy_model_key(
@@ -645,71 +653,6 @@ def _migrate_legacy_model_prefix(
             moved += 1
     if moved:
         _log(f"AI 缓存前缀迁移 {old_key} -> {new_key}（{moved} 个文件）")
-
-
-def demo_key(csz_path: Optional[str | Path], data: dict) -> str:
-    """".csz 的 size+mtime" 的短哈希；没有文件时退回"内容形状"。
-
-    这一份**故意还带 mtime**（权重那一侧已经换成内容指纹了）：`.csz` 是本机
-    产物，"重新解析"就是真的换了文件，让缓存作废是对的。换成内容指纹要再搬一遍
-    `app/data/ai/<demo>/` 和 `app/data/stats/` 的目录名，收益只是"重提取出一份
-    一模一样的 .csz 也能命中" —— 不值。
-
-    形状回退只用于 `/api/load` 直接吃内存的情况（现在的流程都会落 .csz），
-    所以不追求唯一 —— 但同一个形状的两场比赛会共用缓存，这一点必须写在
-    docstring 里，别当成 bug。
-    """
-    path = Path(csz_path) if csz_path else None
-    try:
-        if path is not None and path.is_file():
-            st = path.stat()
-            raw = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
-            return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-    except OSError:
-        pass
-    rounds = data.get("rounds") or []
-    raw = "|".join(
-        [
-            str((data.get("meta") or {}).get("map")),
-            str(data.get("format")),
-            str(len(rounds)),
-            str(sum(len(r.get("ticks") or []) for r in rounds)),
-        ]
-    )
-    return "shape-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
-
-
-def cache_path(
-    demo: str, model_key: str, stride: int, round_idx: int, root: Optional[Path] = None
-) -> Path:
-    base = Path(root) if root is not None else cache_root()
-    return base / demo / f"{model_key}_s{stride}_r{round_idx}.json"
-
-
-def _read_cache(path: Path) -> Optional[dict[str, Any]]:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict) or payload.get("version") != CACHE_VERSION:
-        return None
-    if not payload.get("ok"):
-        return None
-    payload["cached"] = True
-    return payload
-
-
-def _write_cache(path: Path, payload: dict[str, Any]) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        os.replace(tmp, path)
-    except OSError as exc:  # 缓存写不进去不该让预测失败
-        _log(f"缓存写入失败（不影响本次结果）：{exc}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -854,6 +797,9 @@ def predict_round(
                 value = probe_value(runs, q, probs)
                 if value is not None:
                     q["p"] = value
+        # 逐击杀的「击杀前 2 秒」记录：和对枪评分同一列，直接落进载荷，回放页的
+        # 「单回合击杀难度」不用再跑一次 aim。
+        round_kills = stats_mod.round_kills_payload(probes)
         round_stats = stats_mod.build_round_stats(
             tensors, rounds[round_idx], samples, spatial, probes
         )
@@ -914,6 +860,7 @@ def predict_round(
                 "t1": win1,
             },
             "stats": round_stats,
+            "kills": round_kills,
             "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }
         _write_cache(path, payload)

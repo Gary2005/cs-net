@@ -191,13 +191,20 @@ def _unlink(path: Path) -> None:
 # ── registering ──────────────────────────────────────────────────────────────
 
 
-def _register(path: Path, md5: str, name: str) -> dict[str, Any]:
+def _copy_setting() -> bool:
+    return bool(config.Config().get("copy_demo", False))
+
+
+def _register(path: Path, md5: str, name: str, *, copy: bool = False) -> dict[str, Any]:
     """Register ``path`` unless its content is already in the library.
 
     The digest check comes first and uses the digest we just computed, so a
     second copy of the same match costs one hash and nothing else -- not a row,
     not a ``.csz``, not a parse.  It asks for a *live* twin: a row whose file was
     deleted must not make the upload impossible.
+
+    ``copy`` (the "复制 demo" setting) tells :func:`app.ingest.register_demo` to
+    keep a copy inside the library; the staged upload is removed right after.
     """
     twin = db.live_by_md5(md5)
     if twin is not None:
@@ -205,7 +212,7 @@ def _register(path: Path, md5: str, name: str) -> dict[str, Any]:
 
     try:
         demo_id, is_new = ingest.register_demo(
-            path, watch_root=str(imports_dir()), md5=md5
+            path, watch_root=str(imports_dir()), md5=md5, copy=copy
         )
     except (OSError, ValueError) as exc:
         raise UploadFailed(f"入库失败：{type(exc).__name__}: {exc}") from exc
@@ -237,9 +244,11 @@ def _import_archive(archive: Path, name: str, size: int) -> dict[str, Any]:
     if not members and error:
         return _item(name, size, "failed", reason=error)
     if not members:
-        return _item(name, size, "rejected",
-                     reason="压缩包里没有 .dem 文件")
+        # 同一个压缩包再传一次：里面的 demo 早就入库了，解出来的临时文件也
+        # 已经清掉。报"没有 .dem"会让人以为压缩包坏了。
+        return _item(name, size, "duplicate", reason="这个压缩包之前已经导入过")
 
+    copy = _copy_setting()
     demos: list[dict[str, Any]] = []
     for member in members:
         try:
@@ -248,11 +257,14 @@ def _import_archive(archive: Path, name: str, size: int) -> dict[str, Any]:
             demos.append(_demo(member.name, "failed", reason=str(exc)))
             continue
         try:
-            entry = _register(member, digest, member.name)
+            entry = _register(member, digest, member.name, copy=copy)
         except UploadFailed as exc:
             demos.append(_demo(member.name, "failed", reason=exc.reason))
             continue
-        if entry["status"] == "duplicate":
+        if copy:
+            # 已经在库里的 demos/ 有一份了，解压出来的临时件不用留。
+            _unlink(member)
+        elif entry["status"] == "duplicate":
             # A member that was just unpacked and turned out to be a copy of
             # something already in the library has no reason to stay on disk.
             twin_path = (entry.get("existing") or {}).get("path")
@@ -270,6 +282,10 @@ def _import_archive(archive: Path, name: str, size: int) -> dict[str, Any]:
         status = "duplicate"
     else:
         status = "failed"
+    if status in ("imported", "duplicate"):
+        # 压缩包本身只是上传的壳，里面的 demo 已经各自落地（复制用户自己
+        # 那份 / 库里的副本），留着就是几百 MB 的暂存。
+        _unlink(archive)
     return _item(name, size, status, demos=demos)
 
 
@@ -327,11 +343,15 @@ def import_one(stream: BinaryIO, filename: str) -> dict[str, Any]:
         _unlink(partial)
         raise UploadFailed(f"写入失败：{exc}") from exc
 
+    copy = _copy_setting()
     try:
-        entry = _register(final, md5, name)
+        entry = _register(final, md5, name, copy=copy)
     except UploadFailed:
         _unlink(final)  # no row points at it; leaving it would be a leak
         raise
+    if copy:
+        # 库里已经有一份（demos/），暂存件用完就删。
+        _unlink(final)
     return _item(name, size, "imported" if entry["status"] == "imported" else "duplicate",
                  demos=[entry])
 

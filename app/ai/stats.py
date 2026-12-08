@@ -8,24 +8,25 @@ aim 概率。这个模块只做两件事：
 
 1. `kill_probes()` —— 从回合事件里挑出「对枪评分」要问模型的那几个时刻（击杀前
    2 秒），交给 `predict_round` 顺手多跑一次 aim；
-2. `build_round_stats()` —— 把预测和事件对起来，算出这一回合每个人的五个数。
+2. `build_round_stats()` —— 把预测和事件对起来，算出这一回合每个人的五个数；
+3. `round_kills_payload()` —— 同一条探针的另一份表示：把**每一个击杀**的概率
+   （`p` / `p_kill`）原样装进回合载荷，回放页的「单回合击杀难度」直接用。
 
 「一场对枪」的定义和传统统计共用一份（`visualizer.stats.duel_kills()`）：只算敌人
 之间的击杀，自杀 / 队友误杀 / 落在采样范围外的事件都不进分母。
 
 五个指标怎么算
 --------------
-**回合影响力**：把这一回合的 CT 胜率曲线按采样点做差分。`win[0..S-1]` 是逐采样点
-的 CT 胜率，末尾补一格真实结果（CT 赢 1、输 0）得到 `win[0..S]`，第 k 步的涨落
-`d[k] = win[k+1] - win[k]` 记在**第 k 个采样点**的存活名单上：那时还有 x 个 CT、
-y 个 T，每个 CT `+d[k]/x`、每个 T `-d[k]/y`（涨落之后才死的人也要承担这一步）。
-已经死掉的人不再累计；**某一队已经全灭**（炸弹已下、等拆包）时沿用最后一个还有人
-活着的采样点的名单。这一步加起来正好是 0，所以每回合十个人加起来严格是 0。
-平均值 = Σ(每回合) / 回合数。
-
 **击杀影响力**：设 `win_p[t]` = 选手 p 那一队在第 t 个采样点的胜率（`win_ct` 按
 他是 CT / T 折一下，队伍未知时恒 0.5）。对 p 造成的每次击杀，取击杀事件**前一个
-采样点**和**后一个采样点**的 `win_p`，差就是这一次的收益。平均值 = Σ / 次数。
+采样点**和**后一个采样点**的 `win_p`，差 `Δ` 就是这一次的收益。平均值 = Σ / 次数。
+
+**死亡影响力**：同一次对枪的 `Δ` 原样反号记给死者（击杀者 `+Δ`、死者 `−Δ`）——
+不另算一遍，所以一次击杀永远只产生一个 `Δ`。
+
+**回合影响力**：这一回合的 `Σ击杀Δ + Σ死亡Δ`，再按回合数平均。每次对枪的 `Δ`
+一正一负，所以每回合十个人加起来严格是 0。分母是**回合数**不是事件数：一个回合
+没交火就是 0，但照样进分母。
 
 ⚠ 击杀**正好落在最后一个采样点上**（实测 63% 的回合是"最后一个敌人一死回合就
 结束"）时没有"后一个采样点"：这时**按回合胜负补** —— 赢了补 1.0、输了补 0.0。
@@ -62,14 +63,19 @@ y 个 T，每个 CT `+d[k]/x`、每个 T `-d[k]/y`（涨落之后才死的人也
 
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
 from visualizer.stats import duel_kills
+
+from .cache import (
+    CACHE_VERSION,
+    MATCH_VERSION,
+    match_cache_path,
+    read_match_cache,
+    write_match_cache,
+)
 
 #: 对枪评分取"击杀发生前几秒"的模型预测。
 KILL_PROBE_SEC = 2.0
@@ -78,9 +84,12 @@ KILL_PROBE_SEC = 2.0
 WIN_PRIOR = 0.5
 
 #: `build_round_stats()` 返回的累计字段：求和 + 计数，聚合就是逐项相加。
-#: 回合影响力不进这里 —— 它一个回合就一个值，聚合时单独加 `round_sum`。
+#: `death_sum` 存的是死者被扣掉的那部分（负数），所以
+#: `round_impact = kill_sum + death_sum`；回合影响力一个回合就一个值，聚合时
+#: 再单独加 `round_sum`（见 `TOTAL_KEYS`）。
 SUM_KEYS: tuple[str, ...] = (
     "kill_sum", "kill_n",
+    "death_sum", "death_n",
     "risk_sum", "risk_n",
     "kr_sum", "kr_n",
     "duel_sum", "duel_n",
@@ -90,10 +99,11 @@ SUM_KEYS: tuple[str, ...] = (
 def kill_probes(tensors, rnd: dict) -> list[dict]:
     """本回合每一场对枪的「击杀前 `KILL_PROBE_SEC` 秒」那一帧。
 
-    返回 `[{a, v, t, i}, ...]`：`a` 击杀 `v`，`t` 是击杀 tick，`i` 是**帧号**
-    （`seconds <= 击杀时刻 - 2 s` 的最后一帧，夹在 `[0, frames-1]`）。
+    返回 `[{a, v, t, sec, i}, ...]`：`a` 击杀 `v`，`t` 是击杀 tick，`sec` 是
+    击杀在回合内的秒数（回合结束那一枪用"最后一帧 + 1 tick"推算），`i` 是
+    **帧号**（`seconds <= 击杀时刻 - 2 s` 的最后一帧，夹在 `[0, frames-1]`）。
     概率不在这里算：`service.predict_round` 拿 `i` 去对枪窗口里读那一列，塞进
-    `p`（见 `build_round_stats`）。
+    `p`（见 `build_round_stats`、`round_kills_payload`）。
 
     回合结束那一枪（`t == ticks[-1] + 1`，采样轴之外）用"最后一帧 + 1 tick"当成
     击杀时刻，所以它的 `i` 落在最后几帧上 —— 和 `service._round_kills()` 把那一枪
@@ -120,7 +130,38 @@ def kill_probes(tensors, rnd: dict) -> list[dict]:
         target = t_sec - KILL_PROBE_SEC
         i = int(np.searchsorted(secs, target, side="right")) - 1
         out.append({"a": int(k["a"]), "v": int(k["v"]), "t": t,
+                    "sec": round(float(t_sec), 3),
                     "i": int(min(max(i, 0), frames - 1))})
+    return out
+
+
+def round_kills_payload(probes: list[dict]) -> list[dict]:
+    """`kill_probes()` 的结果 → 回合载荷里的逐击杀记录（回放页用）。
+
+    每条一个敌人击杀（过滤口径 = `visualizer.stats.duel_kills()`：a ≠ v、不是
+    队友、落在采样范围内；自杀 / C4 / 热身已经在那边剔掉），字段：
+
+        a / v   击杀者 / 受害者的槽位 0..9
+        t       击杀 tick
+        sec     击杀在回合内的秒数（回合结束那一枪按"最后一帧 + 1 tick"推）
+        p       击杀前 2 秒的 **P(受害者赢)** —— 和对枪评分读的是同一列（满窗口
+                第 65 列，模型此刻只看了死前 3 s → 2 s 这 1 秒）
+        p_kill  1 − p，也就是"击杀概率"
+
+    没有窗口的击杀（`plan_duels` 跳过：窗口里死过人）`p` / `p_kill` 是 `None`，
+    不是 0 —— 0 的意思是"模型认为必进"，那是另一回事。
+    """
+    out: list[dict] = []
+    for q in probes:
+        p = q.get("p")
+        out.append({
+            "a": int(q["a"]),
+            "v": int(q["v"]),
+            "t": int(q["t"]),
+            "sec": round(float(q["sec"]), 3),
+            "p": None if p is None else round(float(p), 4),
+            "p_kill": None if p is None else round(1.0 - float(p), 4),
+        })
     return out
 
 
@@ -155,19 +196,6 @@ def _won(rnd: dict, team: np.ndarray, p: int) -> float:
     if side == 1:
         return 1.0 - ct
     return WIN_PRIOR
-
-
-def _carry_alive(mask: np.ndarray) -> np.ndarray:
-    """逐帧的存活名单；某一帧已经全灭时沿用最后一个还有人活着的帧。
-
-    炸弹已下、等拆包的阶段一方可能已经全灭，但胜率曲线还在动 —— 那几步必须有人
-    来分，否则涨落会白丢（回合影响力也就不再是 0 和的）。
-    """
-    alive_here = mask.any(axis=1)
-    src = np.where(alive_here, np.arange(alive_here.size), -1)
-    np.maximum.accumulate(src, out=src)
-    keep = src >= 0
-    return np.where(keep[:, None], mask[np.maximum(src, 0)], False)
 
 
 def build_round_stats(
@@ -214,7 +242,7 @@ def build_round_stats(
         acc[p]["risk_n"] += cnt
         acc[p]["kr_n"] += cnt
 
-    # ── 击杀影响力：跨过击杀那一 tick 的胜率差 ────────────────────────────
+    # ── 击杀 / 死亡影响力：同一个 Δ，击杀者 +、死者 − ─────────────────────
     def win_at(p: int, t: int) -> tuple[float, float]:
         """击杀 tick `t` 前后两个采样点的 `p` 队胜率。
 
@@ -232,26 +260,13 @@ def build_round_stats(
         return w_before, w_after
 
     for k in duel_kills(rnd, n):
-        a, t = int(k["a"]), int(k["t"])
+        a, v, t = int(k["a"]), int(k["v"]), int(k["t"])
         b, af = win_at(a, t)
-        acc[a]["kill_sum"] += af - b
+        swing = af - b
+        acc[a]["kill_sum"] += swing
         acc[a]["kill_n"] += 1
-
-    # ── 回合影响力：逐采样点的胜率涨落，由这一步开始时活着的人均分 ────────
-    side = np.asarray(team, dtype=np.int64)
-    winner = _won_ct(rnd)
-    end = float(win_ct[-1]) if winner is None else winner   # 看不出谁赢就不补
-    delta = np.diff(np.append(win_ct, end))    # delta[k] = win[k+1] - win[k]
-
-    ct_mask = _carry_alive(alive & (side == 0))
-    t_mask = _carry_alive(alive & (side == 1))
-    ct_n = ct_mask.sum(axis=1)
-    t_n = t_mask.sum(axis=1)
-    live_step = (ct_n > 0) & (t_n > 0)   # 整场都没出现过的一方：没法分
-    ct_share = np.where(live_step, delta / np.maximum(ct_n, 1), 0.0)
-    t_share = np.where(live_step, -delta / np.maximum(t_n, 1), 0.0)
-    impact = (ct_mask.astype(np.float64).T @ ct_share
-              + t_mask.astype(np.float64).T @ t_share)
+        acc[v]["death_sum"] -= swing      # 死者拿到同一个 Δ 的反号
+        acc[v]["death_n"] += 1
 
     # ── 对枪评分：击杀前 2 秒那一列的模型预测 ─────────────────────────────
     for pr in probes:
@@ -270,7 +285,7 @@ def build_round_stats(
         row = {"idx": p}
         row.update({k: (int(v) if k.endswith("_n") else round(float(v), 6))
                     for k, v in acc[p].items()})
-        row["round_impact"] = round(float(impact[p]), 6)
+        row["round_impact"] = round(acc[p]["kill_sum"] + acc[p]["death_sum"], 6)
         players.append(row)
     return {
         "players": players,
@@ -401,56 +416,10 @@ def combine(entries: list[dict]) -> dict:
 # ═══════════════════════════════════════════════════════════════════════════
 # 一场比赛：把每个回合的预测接起来 + 落盘缓存
 # ═══════════════════════════════════════════════════════════════════════════
-
-#: 比赛级缓存的格式版本。`service.CACHE_VERSION` 变了（回合载荷换口径）时这个
-#: 汇总也会过期，所以文件里连那个版本号一起存，读的时候比一下。
-#:   v3：回合影响力记到「涨落之前」那一帧的存活名单上，某队全灭后沿用最后一个
-#:       还有人活着的帧
-MATCH_VERSION = 3
-
-
-def match_cache_path(demo: str, model_key: str, stride: int,
-                     root=None):
-    """`app/data/ai/<demo>/<models>_s<stride>_match.json`。
-
-    和回合缓存放在同一个目录：一场比赛的全部分析产物（回合载荷 + 汇总）在一起，
-    删 `app/data/ai` 就一起没了。
-    """
-    from .service import cache_root
-
-    base = Path(root) if root is not None else cache_root()
-    return base / demo / f"{model_key}_s{stride}_match.json"
-
-
-def read_match_cache(path: Path, *, round_version: int):
-    """读比赛级缓存；版本不对 / 文件坏了 / 回合缓存已经换代 → None。"""
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    if payload.get("version") != MATCH_VERSION:
-        return None
-    if int(payload.get("round_version") or 0) != int(round_version):
-        return None
-    if not payload.get("ok"):
-        return None
-    payload["cached"] = True
-    return payload
-
-
-def write_match_cache(path: Path, payload: dict) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        os.replace(tmp, path)
-    except OSError as exc:  # 缓存写不进去不该让统计失败
-        print(f"[ai] 比赛级缓存写入失败（不影响本次结果）：{exc}", flush=True)
+#
+# 比赛级缓存的路径 / 版本 / 读写都在 `app.ai.cache`（`MATCH_VERSION` 也在那儿）：
+# 库里"还有哪几场没有 AI 缓存"的查询要读同一份文件，不该为此 import numpy 和
+# 这里的统计代码。上面的 import 把三个名字原样留在这个模块里。
 
 
 def predict_match(
@@ -466,6 +435,10 @@ def predict_match(
     返回的 `players` 每行都带 `steamid` / `name`（从 `data["players"]` 取），
     玩家页拿它按 SteamID 找自己那行。
 
+    `kills` 和回合下标对齐：每项是该回合的击杀记录（本模块
+    :func:`round_kills_payload` 的产物），算不出来的回合是 `None`。回放页
+    「单回合击杀难度」直接读它，不用为了看一枪再跑一次模型。
+
     `progress(分数, 说明)` 报整体进度；每个回合内部的进度映射到 `[r/N, (r+1)/N]`。
     单个回合算不出来（数据坏了 / 不是逐 tick 的）只会记进 `errors` 并跳过，
     不让整场统计变成 500。
@@ -477,6 +450,9 @@ def predict_match(
     n_round = len(data.get("rounds") or [])
 
     payloads: list[dict] = []
+    #: 逐回合的击杀记录（`round_kills_payload` 的产物）。按下标对齐回合，
+    #: 算不出来的回合留 `None` —— 前端靠它区分"这回合没有 AI 数据"和"没有击杀"。
+    kills: list[Optional[list[dict]]] = [None] * n_round
     errors: list[dict] = []
     for ri in range(n_round):
         # 每个回合开始先报一次：`predict_round` 命中磁盘缓存时一步都不报，
@@ -488,10 +464,12 @@ def predict_match(
                 f"回合 {_ri + 1}/{n_round} · {msg}")
 
         try:
-            payloads.append(service.predict_round(
+            payload = service.predict_round(
                 data, ri, csz_path=csz_path, stride=stride, refresh=refresh,
                 progress=sub,
-            ))
+            )
+            payloads.append(payload)
+            kills[ri] = list(payload.get("kills") or [])
         except Exception as exc:                      # noqa: BLE001
             errors.append({"round": ri,
                            "error": f"{type(exc).__name__}: {exc}"})
@@ -510,11 +488,12 @@ def predict_match(
         "ok": True,
         "cached": False,
         "version": MATCH_VERSION,
-        "round_version": service.CACHE_VERSION,
+        "round_version": CACHE_VERSION,
         "stride": stride,
         "model_key": service.Predictor.instance().model_key,
         "map": (data.get("meta") or {}).get("map"),
         "rounds_total": n_round,
+        "kills": kills,
         "errors": errors,
     })
     return agg

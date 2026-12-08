@@ -7,13 +7,16 @@ and a handoff into the existing 3D replay visualizer.
 
 Module map::
 
+    library.py   the user-picked library folder: marker, lock, recent list
+    library_ui.py the startup picker (new library / open folder)
+    boot.py      parse --library, pick, then start the server
     config.py    settings + platform path candidates + source inference
     db.py        SQLite schema and queries
     probe.py     cheap demo reads (header, real team names)
     metadata.py  scoreboard / roster / watched players from an extracted demo
     radar.py     map OBJ -> radar thumbnail
     ingest.py    discovery, dedup, extraction pipeline
-    uploads.py   browser uploads: stream to data/imports, content dedup
+    uploads.py   browser uploads: stage in imports, content dedup
     watcher.py   polling directory watcher
     jobs.py      background job queue
     api.py       /api/library/* HTTP surface
@@ -23,4 +26,4 @@ Module map::
 from .config import Config
 
 __all__ = ["Config"]
-__version__ = "5.1.3"
+__version__ = "5.2.1"

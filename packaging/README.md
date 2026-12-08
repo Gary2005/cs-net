@@ -4,8 +4,8 @@
 
 | 包 | 体积 | 权重 | 适合谁 |
 |---|---|---|---|
-| `cs-net-5.1.3-win64-lite.zip` | ~690 MB | 不随包，首次开 AI 时点横幅下载（665 MB） | 默认选择 |
-| `cs-net-5.1.3-win64-full.zip` | ~1.31 GB | 随包，解压即离线可用 | 网络差 / 离线机器 |
+| `cs-net-5.2.1-win64-lite.zip` | ~690 MB | 不随包，首次开 AI 时点横幅下载（665 MB） | 默认选择 |
+| `cs-net-5.2.1-win64-full.zip` | ~1.31 GB | 随包，解压即离线可用 | 网络差 / 离线机器 |
 
 地图几何**两个包里都是解压好的**：943 MB 的文本 OBJ 压进 zip 只占约 300 MB，
 不值得换玩家一次"点横幅 + 等解压 + 额外占 943 MB"。
@@ -13,28 +13,29 @@
 ## 解压后的形状
 
 ```
-cs-net-5.1.3-win64\
+cs-net-5.2.1-win64\
 ├─ cs-net.exe                 双击这个（图标是 logo）
 ├─ _internal\                 Python 运行时 + 依赖 + 模板/静态资源（不能删）
 ├─ maps\optimized_obj_files\*.obj
 ├─ models\...                 仅 full 版
 ├─ build-info.json            版本、commit、torch 版本、权重 sha256
-└─ data\                      首次运行自动生成：config.json、library.db、csz、thumbs、logs
+└─ （没有 data\）              库在你自己选的文件夹里，不在程序目录
 ```
 
 双击之后是一块**控制台**：打出和 `python -m app.server` 同一份横幅（库 / 玩家 /
-回放三个地址 + 数据目录 + 地图路径），然后滚请求日志，`Ctrl+C` 或关窗口就停。
+回放三个地址 + 当前库 + 地图路径），然后滚请求日志，`Ctrl+C` 或关窗口就停。
 默认**不自动开浏览器**、也不弹窗口 —— 冻结后的 exe 里让别的程序开浏览器并不可靠
 （`webbrowser` / `os.startfile` 会返回成功但什么也不发生），与其猜不如把地址摆在
-能复制的地方。
+能复制的地方。第一次用浏览器打开那个地址会进选择页（新建库 / 打开已有文件夹）。
 
 想换形态：`--open` 顺便开浏览器，`--tray` 用托盘图标代替控制台，`--window` 弹那个
 带「打开界面 / 复制地址 / 退出」按钮的小窗口。端口默认 5000，被占用会自动换一个
 并说一声（不像 `app.server` 那样抛 OSError）。
 
-`data\` 在 exe 旁边（绿色版）：换电脑整目录拷走，不写注册表。如果 exe 所在目录
-不可写（比如被塞进 `Program Files`），会自动退到 `%LOCALAPPDATA%\cs-net` —— 规则
-在 [`app/paths.py`](../app/paths.py)，`CSNET_DATA_DIR` 环境变量可以强制指定。
+库不在程序目录里（绿色版）：程序目录只放程序和 `models\` / `maps\`，换版本时整个
+删掉重解压即可，库文件夹不受影响；只记路径、不写注册表。最近打开的库列表和运行日志
+落在 `%LOCALAPPDATA%\cs-net`（exe 所在目录不可写时也用它），规则在
+[`app/library.py`](../app/library.py)，`CSNET_APP_HOME` 可以强制指定。
 
 ## 本地怎么打
 
@@ -140,8 +141,9 @@ HF 上独立更新，不用为了换模型重发整个包。full 版是兜底。
 
 **`_internal` 不能删也不能改名** —— 那是程序本体。`README.txt` 里第一行就该写这个。
 
-**AI 面板一直转/报错** —— 先看 `data\logs\desktop.log`，再跑一次
-`cs-net.exe --packaging-selftest`，把 `SELFTEST_JSON` 那行发出来。
+**AI 面板一直转/报错** —— 先看 `%LOCALAPPDATA%\cs-net\logs\desktop.log`（或库文件夹
+里的 `logs\desktop.log`），再跑一次 `cs-net.exe --packaging-selftest`，把
+`SELFTEST_JSON` 那行发出来。
 
 **想知道玩家装的是哪个版本** —— `cs-net.exe --version`，或者看包里的
 `build-info.json`（版本、commit、torch 版本、两份权重的 sha256）。

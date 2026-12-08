@@ -82,11 +82,16 @@ const SOURCE_LABELS = {
 };
 const sourceText = (s) => (SOURCE_LABELS[s] ? t(SOURCE_LABELS[s]) : (s || ''));
 
+// 每一个 storage.py 会返回的 key 都要在这里有一条：漏一个就只是英文界面里
+// 露出后端的中文标签，不会报错，所以测试盯着这张表。
 const STORAGE_LABELS = {
   csz: ['lib.storage.label.csz', 'lib.storage.note.csz'],
   thumbs: ['lib.storage.label.thumbs', 'lib.storage.note.thumbs'],
   avatars: ['lib.storage.label.avatars', 'lib.storage.note.avatars'],
-  recycle: ['lib.storage.label.recycle', 'lib.storage.note.recycle'],
+  ai: ['lib.storage.label.ai', 'lib.storage.note.ai'],
+  stats: ['lib.storage.label.stats', 'lib.storage.note.stats'],
+  imports: ['lib.storage.label.imports', 'lib.storage.note.imports'],
+  demos: ['lib.storage.label.demos', 'lib.storage.note.demos'],
   db: ['lib.storage.label.db', 'lib.storage.note.db'],
 };
 const storageLabel = (e) => (STORAGE_LABELS[e.key] ? t(STORAGE_LABELS[e.key][0]) : e.label);
@@ -102,6 +107,7 @@ const S = {
   selected: new Set(),
   sources: [], sourceLabels: {},
   jobPoll: null, lastJobSig: '',
+  analysisJob: null,
 };
 
 // ── 数据加载 ──────────────────────────────────────────────────────────────
@@ -146,6 +152,11 @@ async function loadConfig() {
   const cfg = await api('/api/library/config');
   S.sources = cfg.sources || [];
   S.sourceLabels = cfg.source_labels || {};
+  // 顶栏的库名：点一下就能换库（/choose 在选择状态下也能打开）。
+  if (cfg.library) {
+    $('lib-chip-name').textContent = cfg.library.name;
+    $('lib-chip').title = t('lib.topbar.switchTitle') + '：' + cfg.library.root;
+  }
   return cfg;
 }
 
@@ -595,9 +606,9 @@ async function openInReplay(ids) {
 // 勾上「同时移走原始 .dem」才连文件一起处理。默认值必须是不动文件，
 // 库记录扫描一次就回来了，删掉的 400 MB 录像不一定还能再下到。
 //
-// 之前页脚并排两个按钮（保留 / 移到回收站），把「删不删记录」和「动不动
-// 文件」压成了一次二选一，看起来像两个都得点的并列选项，而不是一个默认
-// 加一个例外。
+// 删除是一条记录的事：库里自己的文件（.csz / 缩略图 / AI 缓存 / demos 副本）
+// 跟着走，库文件夹之外的文件一律不碰。以前页脚还有个「同时移走原始 .dem」的
+// 勾选，现在连这个选项一起没了：库不管理用户自己的 demo。
 
 /** 删除对话框当前等待的 resolve；关闭对话框时一定要调用它，否则 Promise 悬空。 */
 let _deleteResolve = null;
@@ -605,13 +616,12 @@ let _deleteResolve = null;
 function closeDeleteModal(value) {
   $('delete-modal').classList.add('hidden');
   $('btn-del-confirm').onclick = null;
-  $('del-with-file').onchange = null;
   const resolve = _deleteResolve;
   _deleteResolve = null;
   if (resolve) resolve(value);
 }
 
-/** 弹出删除确认。resolve 勾选框状态（true 连 .dem 一起移走 / false 只删记录），取消或直接关掉是 null。 */
+/** 弹出删除确认。用户确认时 resolve(true)，取消或直接关掉是 null / false。 */
 function askDelete(ids) {
   // 选择可以跨页（切换分页/筛选都不清空 S.selected），而 S.items 只有当前页，
   // 所以找得到的和找不到的必须分开算，否则体积和「已提取」数量会静默偏小；
@@ -619,10 +629,7 @@ function askDelete(ids) {
   const known = ids.map((id) => S.items.find((d) => d.id === id)).filter(Boolean);
   const offPage = ids.filter((id) => !S.items.some((d) => d.id === id));
   const bytes = known.reduce((n, d) => n + (d.file_size || 0), 0);
-  const gone = known.filter((d) => d.status === 'missing').length;
   const ready = known.filter((d) => d.status === 'ready').length;
-  // 源文件全都已经不在磁盘上时勾选框没有意义，留着会让人以为「移走」还能做点什么。
-  const fileGone = offPage.length === 0 && gone === ids.length;
 
   $('delete-title').textContent =
     ids.length === 1 ? t('lib.delete.titleOne') : t('lib.delete.titleMany', { n: ids.length });
@@ -634,43 +641,29 @@ function askDelete(ids) {
         <span class="v">${offPage.length ? '≥ ' : ''}${fmtSize(bytes)}</span></div>
     </div>
     ${ready ? `<div class="del-note warn">${t('lib.delete.noteReady', { n: ready })}</div>` : ''}
-    ${gone ? `<div class="del-note">${t('lib.delete.noteGone', { n: gone })}</div>` : ''}
     ${offPage.length ? `<div class="del-note">${t('lib.delete.noteOffPage', { n: offPage.length })}</div>` : ''}
     <div class="del-names">${[
       ...known.map((d) => esc(d.display_name || d.filename)),
       ...offPage.map((id) => t('lib.delete.offPageItem', { id })),
     ].map((n) => `<div>${n}</div>`).join('')}</div>`;
 
-  const box = $('del-with-file');
   const confirm = $('btn-del-confirm');
-  // 每次打开都回到默认：不动文件。记住上次的勾选等于把危险选项变成默认值。
-  box.checked = false;
-  box.disabled = fileGone;
-  $('del-with-file-label').classList.toggle('off', fileGone);
-  const relabel = () => {
-    confirm.textContent = box.checked
-      ? t('lib.delete.confirmWithFile')
-      : t('lib.delete.confirm');
-  };
-  relabel();
+  confirm.textContent = t('lib.delete.confirm');
 
   $('delete-modal').classList.remove('hidden');
   confirm.focus();
 
   return new Promise((resolve) => {
     _deleteResolve = resolve;
-    box.onchange = relabel;
-    confirm.onclick = () => closeDeleteModal(box.checked);
+    confirm.onclick = () => closeDeleteModal(true);
   });
 }
 
-async function doDelete(ids, withFile) {
-  let ok = 0, fail = 0, moved = 0, busy = 0;
+async function doDelete(ids) {
+  let ok = 0, fail = 0, busy = 0;
   for (const id of ids) {
     try {
-      const res = await api(`/api/library/demo/${id}?delete_file=${withFile ? 1 : 0}`,
-                            { method: 'DELETE' });
-      if (res && res.recycled) moved++;
+      await api(`/api/library/demo/${id}`, { method: 'DELETE' });
       S.selected.delete(id);
       ok++;
     } catch (err) {
@@ -679,35 +672,33 @@ async function doDelete(ids, withFile) {
     }
   }
   const bits = [t('lib.delete.done', { n: ok })];
-  if (moved) bits.push(t('lib.delete.moved', { n: moved }));
   if (fail) bits.push(t(busy ? 'lib.toast.failedBusy' : 'lib.toast.failed', { n: fail }));
   toast(bits.join(t('lib.toast.sep')), fail ? 'error' : 'ok');
   load();
 }
 
 async function deleteOne(id) {
-  const withFile = await askDelete([id]);
-  // 必须是 === null：false 是「只删记录」这个正常结果，不能被当成取消。
-  if (withFile === null) return;
-  await doDelete([id], withFile);
+  const ok = await askDelete([id]);
+  if (!ok) return;
+  await doDelete([id]);
 }
 
 async function deleteSelected() {
   const ids = [...S.selected];
   if (!ids.length) return;
-  const withFile = await askDelete(ids);
-  if (withFile === null) return;
-  await doDelete(ids, withFile);
+  const ok = await askDelete(ids);
+  if (!ok) return;
+  await doDelete(ids);
 }
 
 // ── 存储管理 ─────────────────────────────────────────────────────────────
 //
-// 设置里的「存储管理」列出 app/data 下每个缓存目录占了多少，并允许整类清掉。
+// 设置里的「存储管理」列出当前库里每个缓存目录占了多少，并允许整类清掉。
 // 清 .csz / 缩略图 / 头像都要连库里的路径一起清，那半边在 app/storage.py，
 // 这里只管显示和确认。
 //
-// 原始 .dem 不在 app/data 里，只是被库记录指向，所以那一行是只读的：删一场
-// 录像是一次针对单个 demo 的决定，在库里做，不是清缓存。
+// 原始 .dem 不在这些缓存里：库只记录它指向哪儿，删一场录像是一次针对单个
+// demo 的决定，在库里做，不是清缓存。
 
 let STORAGE = null;
 
@@ -1025,8 +1016,8 @@ function bindDropZone() {
 
 function openDrawer() {
   $('activity-drawer').classList.remove('hidden');
-  // AI 分析跑在**另一个**队列里（回放页/玩家页点出来的），所以抽屉打开时
-  // 必须重新拉一次：只靠库页面自己的动作触发轮询，会看不到那些任务。
+  // 「一键分析」和回放页/玩家页点出来的 AI 任务跑在**别的**队列里，所以抽屉
+  // 打开时必须重新拉一次：只靠库页面自己的动作触发轮询，会看不到那些任务。
   startJobPolling();
 }
 
@@ -1065,12 +1056,16 @@ async function refreshJobs() {
     badge.textContent = pending;
     badge.classList.toggle('hidden', pending === 0);
 
-    // 有任务完成时刷新列表（签名变化 = 状态变了）。
+    // 有任务完成时刷新列表（签名变化 = 状态变了）。AI 批量分析也是任务，
+    // 所以「还有几场没缓存」的数字跟着一起刷新。
     const sig = (r.jobs || []).map((j) => `${j.id}:${j.state}`).join('|');
     if (S.lastJobSig && sig !== S.lastJobSig) {
       const finished = (r.jobs || []).some((j) =>
         (j.state === 'done' || j.state === 'error'));
-      if (finished) load({ keepSelection: true });
+      if (finished) {
+        load({ keepSelection: true });
+        loadAnalysisStatus();
+      }
     }
     S.lastJobSig = sig;
 
@@ -1266,6 +1261,121 @@ const MAP_BANNER = setupBanner({
   },
 });
 
+// ── 一键分析：传统 + AI 两份缓存一次补齐 ─────────────────────────────────────
+//
+// 回放页和两个统计页都是"点哪算哪"：一个回合冷分析十几秒，一整场几分钟。顶栏这个
+// 按钮把库里还缺缓存的每一场排进后台（一场一场地算，中途点开回放最多等当前这一
+// 场），算完就落盘。玩家索引页顶栏是**同一个按钮、同一批接口**：app/analysis.py
+// 只有一份实现，两个入口不会一个补了传统、另一个没补。
+//
+// 状态来自 /api/library/analysis：它只碰文件系统，所以页面一打开就能问，不会为了
+// 一个数字去加载模型。
+
+async function loadAnalysisStatus() {
+  let st = null;
+  try {
+    st = await api('/api/library/analysis');
+  } catch {
+    return null;   // 老后端 / 网络抖动：按钮留在默认态，页面照常用
+  }
+  renderAnalysisStatus(st);
+  return st;
+}
+
+function renderAnalysisStatus(st) {
+  const btn = $('btn-analyze-all');
+  const badge = $('analysis-badge');
+  if (!btn || !badge) return;
+  const pending = Number(st.pending || 0);
+  const job = st.job || null;
+  const running = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+
+  badge.textContent = pending;
+  badge.classList.toggle('hidden', pending <= 0);
+  // 没有权重时也不禁掉按钮：点一下能补传统统计，AI 那半会写明跳过。
+  btn.disabled = running || pending <= 0;
+  if (running) {
+    const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
+    btn.title = `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+    setAnalysisStat(job.progress, job.step);
+    // 已经有一个在跑（比如上次打开页面时排的）：接着看它，不用再点一次。
+    if (job.id) pollAnalysis(job.id);
+  } else {
+    btn.title = st.ai_ok === false
+      ? t('common.analyze.noModels', { msg: st.reason || '' })
+      : t('common.analyze.title');
+    setAnalysisStat(null, '');
+  }
+}
+
+function setAnalysisStat(pct, step) {
+  const el = $('analysis-stat');
+  if (!el) return;
+  el.textContent = pct == null ? '' : t('common.analyze.pct', {
+    n: Math.round(Number(pct) * 100),
+  });
+  el.title = step || '';
+}
+
+/** 跟着这个任务看到结束；同一个任务只挂一条轮询（页面加载和点击可能同时来）。 */
+function pollAnalysis(jobId) {
+  if (S.analysisJob === jobId) return;
+  S.analysisJob = jobId;
+  pollJobUntilDone(jobId, (job) => {
+    if (job.state === 'running' || job.state === 'queued') {
+      const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
+      $('btn-analyze-all').title =
+        `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+      setAnalysisStat(job.progress, job.step);
+      return;
+    }
+    S.analysisJob = null;
+    setAnalysisStat(null, '');
+    if (job.state === 'done') {
+      const r = job.result || {};
+      const failed = Number(r.failed || 0);
+      const skipped = Number(r.ai_skipped || 0);
+      let msg = t('common.analyze.done', { ok: r.ok || 0 })
+        + t('common.analyze.parts', {
+          trad: Number(r.trad_built || 0) + Number(r.trad_cached || 0),
+          ai: Number(r.ai_built || 0) + Number(r.ai_cached || 0),
+        })
+        + (failed ? t('common.analyze.failed', { n: failed }) : '')
+        + (skipped ? t('common.analyze.skipped', { n: skipped }) : '');
+      if (r.ai_off) msg += t('common.analyze.aiOff', { msg: r.ai_off });
+      toast(msg, failed ? 'error' : 'ok');
+      load({ keepSelection: true });
+    } else if (job.state === 'error') {
+      toast(t('common.analyze.fail', { msg: job.error || job.step }), 'error');
+    }
+    loadAnalysisStatus();
+  });
+}
+
+async function analyzeAll() {
+  const btn = $('btn-analyze-all');
+  btn.disabled = true;
+  try {
+    const r = await post('/api/library/analysis/prewarm');
+    if (!r.job_id) {
+      toast(t('common.analyze.none'), 'ok');
+      await loadAnalysisStatus();
+      return;
+    }
+    toast(r.already
+      ? t('common.analyze.already', { n: r.pending || 0 })
+      : t('common.analyze.started', { n: r.queued || 0 }),
+      r.already ? '' : 'ok');
+    openDrawer();
+    startJobPolling();
+    pollAnalysis(r.job_id);
+    loadAnalysisStatus();
+  } catch (err) {
+    toast(t('common.analyze.fail', { msg: err.message }), 'error');
+    loadAnalysisStatus();
+  }
+}
+
 // ── 设置弹窗 ──────────────────────────────────────────────────────────────
 
 let CFG = null;
@@ -1285,11 +1395,16 @@ async function openSettings() {
   $('sampling-interval').value = s.interval ?? 0.25;
   $('sampling-stride').value = s.stride ?? 8;
   $('auto-extract').checked = CFG.auto_extract !== false;
+  $('auto-ai').checked = CFG.auto_ai !== false;
+  $('copy-demo').checked = CFG.copy_demo === true;
   $('make-thumbnails').checked = CFG.make_thumbnails !== false;
   $('fetch-avatars').checked = CFG.fetch_avatars !== false;
   $('avatar-ttl').value = CFG.avatar_ttl_days ?? 7;
   renderAvatarStat(CFG.avatars || {});
-  syncSamplingRows();
+  if (CFG.library) {
+    $('library-hint').textContent = CFG.library.name;
+    $('library-hint').title = CFG.library.root;
+  }  syncSamplingRows();
   $('settings-msg').textContent = '';
   $('settings-modal').classList.remove('hidden');
   loadSuggestions();
@@ -1389,6 +1504,8 @@ async function saveSettings() {
         stride: Number($('sampling-stride').value) || 8,
       },
       auto_extract: $('auto-extract').checked,
+      auto_ai: $('auto-ai').checked,
+      copy_demo: $('copy-demo').checked,
       make_thumbnails: $('make-thumbnails').checked,
       fetch_avatars: $('fetch-avatars').checked,
       avatar_ttl_days: Number($('avatar-ttl').value) || 7,
@@ -1448,6 +1565,7 @@ function bindEvents() {
   $('btn-delete-selected').onclick = deleteSelected;
 
   $('btn-scan').onclick = scanNow;
+  $('btn-analyze-all').onclick = analyzeAll;
   $('btn-upload').onclick = () => $('file-input').click();
   $('btn-upload-more').onclick = () => $('file-input').click();
   $('file-input').onchange = (ev) => {
@@ -1542,8 +1660,13 @@ async function init() {
   bindEvents();
   $('sort').value = S.sort;
   await load();
-  // 仓库里缺的东西（AI 权重 / 地图几何）各问一次本地状态，缺了就出横幅
-  await Promise.all([MODEL_BANNER.load(), MAP_BANNER.load()]);
+  // 仓库里缺的东西（AI 权重 / 地图几何）各问一次本地状态，缺了就出横幅；
+  // 顺手问一次"还有几场 Demo 没分析完"，顶栏那个按钮的角标就是它。
+  await Promise.all([
+    MODEL_BANNER.load(), MAP_BANNER.load(), loadAnalysisStatus(),
+    // 顶栏的库名 / 换库入口：拿不到配置也不该拖住页面。
+    loadConfig().catch(() => {}),
+  ]);
   // 打开页面时后台可能还有任务在跑（比如上次的提取），把轮询接上
   const jobs = await refreshJobs();
   if (jobs.pending > 0) startJobPolling();

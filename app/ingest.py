@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -82,8 +83,79 @@ def csz_path_for(dem_path: Path, md5: str) -> Path:
     return config.CSZ_DIR / f"{safe_stem(dem_path.name)}__{md5[:8]}.csz"
 
 
+def _drop_other_encoding(path: Path) -> None:
+    """写完 WebP 缩略图之后，删掉同一场留下的旧 PNG。
+
+    换编码之后重新提取/重建一场，会在 ``demo_<id>.webp`` 旁边留下上次的
+    ``demo_<id>.png``（170 KB 的垃圾，存储页还会把它算进占用）。文件名只由
+    demo id 决定，所以同 stem 的 ``.png`` 一定是这一场的旧图。
+    """
+    if path.suffix.lower() != ".webp":
+        return
+    try:
+        path.with_suffix(".png").unlink(missing_ok=True)
+    except OSError:  # 只读 / 被占用：留到下次，不影响缩略图本身
+        pass
+
+
+def thumb_suffix() -> str:
+    """``.webp`` when this Pillow can write it, else ``.png``.
+
+    Checked rather than assumed: a Pillow built without libwebp makes ``save``
+    raise, ingest swallows that (a thumbnail must never fail an extraction), and
+    the library would silently end up with no thumbnails at all.
+    """
+    try:
+        from PIL import features
+    except Exception:  # pragma: no cover - Pillow missing entirely
+        return ".png"
+    try:
+        return ".webp" if features.check("webp") else ".png"
+    except Exception:  # pragma: no cover - older Pillow without features.check
+        return ".png"
+
+
 def thumb_path_for(demo_id: int) -> Path:
-    return config.THUMB_DIR / f"demo_{demo_id}.png"
+    return config.THUMB_DIR / f"demo_{demo_id}{thumb_suffix()}"
+
+
+def legacy_thumb_path(path: Path) -> Optional[Path]:
+    """Re-encode a pre-WebP PNG thumbnail in place; return the file to serve.
+
+    Thumbnails used to be 640x640 lossless PNGs (~170 KB each, 10 MB for one
+    page of cards).  New ones are written as WebP directly; the ones already on
+    disk are converted here on their first request -- same pixels, ~1/5 of the
+    bytes -- and the row's ``thumb_path`` is updated by the caller, so it happens
+    exactly once per demo.
+
+    Returns ``None`` when there is nothing to do, and on *any* failure: a broken
+    file, a read-only folder or a Pillow without libwebp must still get the old
+    picture served, because a thumbnail disappearing is worse than a big one.
+    """
+    if path.suffix.lower() != ".png":
+        return None
+    target = path.with_suffix(".webp")
+    if target.is_file():
+        # 已经转过了（并发请求里的后来者、或者上次删 PNG 失败）——直接发新的。
+        return target
+    if not path.is_file():
+        return None
+    try:
+        from PIL import Image
+    except Exception:  # pragma: no cover
+        return None
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        with Image.open(path) as im:
+            im.convert("RGB").save(
+                tmp, format="WEBP", quality=radar.THUMB_WEBP_QUALITY, method=4
+            )
+        tmp.replace(target)
+    except Exception:  # noqa: BLE001 - 见 docstring
+        tmp.unlink(missing_ok=True)
+        return None
+    path.unlink(missing_ok=True)
+    return target
 
 
 def _rel_or_abs(p: Path) -> str:
@@ -96,6 +168,71 @@ def _rel_or_abs(p: Path) -> str:
 # ── registration ─────────────────────────────────────────────────────────────
 
 
+def copy_into_library(src: Path, md5: Optional[str]) -> Path:
+    """把 demo 复制进库里的 ``demos/``（设置里"复制 demo"打开时）。
+
+    文件名带内容摘要，所以同一场比赛不会被复制第二遍；目标已存在且大小一致
+    时直接复用。磁盘满、没有权限这类失败**不降级**：整次入库失败，错误
+    原样报给用户（他说过要我报错，不要偷偷只存一半）。
+    """
+    dest_dir = config.demos_dir()
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(f"建不了库里的 demos 目录：{exc}") from exc
+
+    digest = md5 or file_md5(src)
+    dest = dest_dir / f"{safe_stem(src.name, 80)}__{digest[:8]}.dem"
+    try:
+        if dest.resolve() == src.resolve():
+            return dest
+        if dest.is_file() and dest.stat().st_size == src.stat().st_size:
+            return dest
+        shutil.copy2(src, dest)
+    except OSError as exc:
+        raise OSError(f"复制 demo 到库里失败（{dest}）：{exc}") from exc
+    return dest
+
+
+def move_into_library(src: Path, md5: str) -> Path:
+    """上传件的落地版本：从暂存区挪进 ``demos/``，不复制第二遍。
+
+    两边都在库里，同一个卷，``os.replace`` 是原子的重命名。
+    """
+    dest_dir = config.demos_dir()
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{safe_stem(src.name, 80)}__{md5[:8]}.dem"
+        if dest.resolve() != src.resolve():
+            os.replace(src, dest)
+    except OSError as exc:
+        raise OSError(f"把上传的 demo 移进库里失败：{exc}") from exc
+    return dest
+
+
+def discard_staging(row: dict[str, Any], cfg: Optional[config.Config] = None) -> bool:
+    """提取成功后删掉上传暂存的 ``.dem``（"复制 demo"关着时库里只留 csz）。
+
+    只碰 ``imports/`` 里的文件：扫描目录里的 demo 是用户自己的，不归库管。
+    删除失败不抛：csz 已经写好了，留一份暂存最多占点空间，存储管理能清。
+    """
+    cfg = cfg or config.Config()
+    if cfg.get("copy_demo", False):
+        return False
+    path = row.get("path")
+    if not path:
+        return False
+    src = Path(path)
+    try:
+        if src.resolve().parent != config.imports_dir().resolve():
+            return False
+        src.unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        print(f"[ingest] 暂存 demo 删除失败（{src}）：{exc}", flush=True)
+        return False
+
+
 def register_demo(
     path: str | Path,
     *,
@@ -103,6 +240,7 @@ def register_demo(
     probe_file: bool = True,
     force_hash: bool = False,
     md5: Optional[str] = None,
+    copy: bool = False,
     db_path: Optional[Path] = None,
 ) -> tuple[int, bool]:
     """Register (or refresh) a ``.dem`` in the library.
@@ -118,14 +256,28 @@ def register_demo(
     ``md5`` is a digest the caller already computed while the bytes were being
     written -- that is how an upload lands on disk, one pass, hash as it goes.
     Supplying it saves reading the same 300 MB a second time just to hash it.
+
+    ``copy=True`` (the "复制 demo" setting) copies the file into the library and
+    points the row at the copy, remembering where it came from in
+    ``source_path``.  A re-scan of the same source finds that column and returns
+    the existing row instead of adding the match a second time.
     """
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"no such demo: {p}")
 
     abs_path = _rel_or_abs(p)
+    if copy:
+        known = db.get_by_source(abs_path, db_path)
+        if known is not None:
+            return int(known["id"]), False
+
     existing = db.get_by_path(abs_path, db_path)
     is_new = existing is None
+    if copy and existing is not None:
+        # 这场之前已经按"不复制"入过库。设置只作用于新入库的 demo，这里不再
+        # 复制一份、也不另开一行（否则重扫一次库里就多一条）。
+        return int(existing["id"]), False
     size = p.stat().st_size
 
     fields: dict[str, Any] = {
@@ -151,6 +303,9 @@ def register_demo(
         twin = db.get_by_md5(md5, db_path)
         if twin and twin["id"] != (existing or {}).get("id") and twin.get("csz_path"):
             if Path(twin["csz_path"]).is_file():
+                if copy:
+                    # 库里已经有同一份内容：复制模式下不再存第二份。
+                    return int(twin["id"]), False
                 # Same bytes, already extracted: reuse everything derived from
                 # the .csz rather than parsing the same demo twice.
                 fields.setdefault("csz_path", twin["csz_path"])
@@ -163,6 +318,14 @@ def register_demo(
                         fields.setdefault(key, twin[key])
                 fields.setdefault("status", db.STATUS_READY)
                 fields.setdefault("parsed_at", twin.get("parsed_at"))
+
+    if copy:
+        stored = copy_into_library(p, md5)
+        if stored.resolve() != p.resolve():
+            fields["source_path"] = abs_path
+        abs_path = _rel_or_abs(stored)
+        existing = db.get_by_path(abs_path, db_path)
+        is_new = existing is None
 
     # -- cheap probe ---------------------------------------------------------
     if probe_file and "status" not in fields:
@@ -177,12 +340,6 @@ def register_demo(
 
     if is_new:
         fields["status"] = fields.get("status", db.STATUS_DISCOVERED)
-    elif existing and existing["status"] == db.STATUS_MISSING:
-        # The file came back.
-        fields["status"] = (
-            db.STATUS_READY if existing.get("csz_path") else db.STATUS_DISCOVERED
-        )
-        fields["error_msg"] = None
 
     # A user-edited source must survive a re-scan.
     if existing and existing.get("source") and existing.get("status") == db.STATUS_READY:
@@ -352,6 +509,30 @@ def scan_roots(
 # ── the extraction pipeline ──────────────────────────────────────────────────
 
 
+def _queue_auto_ai(demo_id: int, job: Optional[jobs.Job] = None,
+                   cfg: Optional[config.Config] = None) -> Optional[str]:
+    """入库之后自动排一次 AI 分析（设置项 ``auto_ai``，默认开）。
+
+    单独一个函数只为了能直接测：``run_extraction`` 本身要真的解析一份 demo。
+    没下权重 / 没装 torch 时 :func:`app.ai.prewarm.queue_demo` 安静返回 ``None``
+    —— AI 的可用性不该拖垮提取，装好权重后在库页面点一次「一键分析」就能把历史
+    的补上。任何意外也只打印，提取已经成功了。
+    """
+    cfg = config.Config() if cfg is None else cfg
+    if not cfg.get("auto_ai", True):
+        return None
+    try:
+        from .ai import prewarm
+
+        job_id = prewarm.queue_demo(demo_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ai] demo {demo_id} 排队失败：{type(exc).__name__}: {exc}")
+        return None
+    if job_id and job is not None:
+        job.set_step("已排队 AI 分析", 0.98)
+    return job_id
+
+
 def _ticker(job: jobs.Job, base: str):
     """Context manager that keeps a job's step text counting up while it blocks.
 
@@ -388,7 +569,7 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
 
     src = Path(row["path"])
     if not src.is_file():
-        db.update_demo(demo_id, status=db.STATUS_MISSING, error_msg="源文件不存在")
+        db.update_demo(demo_id, status=db.STATUS_ERROR, error_msg="源文件不存在")
         raise FileNotFoundError(f"源文件不存在：{src}")
 
     db.update_demo(demo_id, status=db.STATUS_EXTRACTING, error_msg=None)
@@ -402,11 +583,12 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
 
     job.set_step(f"解析 demo（{cfg.sampling_label()}）…", 0.1)
     t0 = time.time()
-    # side-channel 的暂存文件（`.csz` 那步之前的一个 blob）默认落在
-    # `tempfile.gettempdir()`，也就是 `%TEMP%`。这在两种机器上会直接失败：
-    # 杀软 / 组策略禁止未知 exe 往 `%TEMP%` 写、以及沙箱只放行工作区。
-    # 报到用户眼前就是 `side-channel failed (exit 1): ... Access is denied`。
-    # 放到数据目录里（和 `.csz` 同一个盘、同样的权限），一条命令都不用加。
+    # side-channel 的 blob 不再经过文件（走辅助程序的 stdout），这里只剩它的
+    # tick 列表 —— 一个几十字节的文本，由本进程自己写。以前 blob 落在
+    # `%TEMP%` 时，杀软 / 组策略 / 只放行工作区的沙箱不让未知 exe 往那儿写，
+    # 报错是 `side-channel failed (exit 1): ... Access is denied`；换成库里的
+    # `tmp\` 也只是把问题从一个目录挪到另一个。现在 tick 文件放库里 `tmp\`
+    # （和 `.csz` 同盘同权限），库不可写就自动退到系统临时目录。
     scratch = Path(config.DATA_DIR) / "tmp"
     try:
         scratch.mkdir(parents=True, exist_ok=True)
@@ -477,6 +659,7 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
                 score=(md.get("team_a_score"), md.get("team_b_score")),
                 out_path=out,
             ):
+                _drop_other_encoding(out)
                 thumb = str(out)
         except Exception as exc:  # noqa: BLE001 - a thumbnail must never fail ingest
             print(f"[thumb] demo {demo_id} 缩略图失败：{type(exc).__name__}: {exc}")
@@ -509,6 +692,13 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
         avatars.queue_sync()
     except Exception as exc:  # noqa: BLE001 - a face must never fail an extract
         print(f"[avatars] 排队失败：{type(exc).__name__}: {exc}")
+
+    # AI 预测：设置里的「入库后自动运行 AI」（`auto_ai`，默认开）就是这一行。
+    # 排队而不是在这里算：一整场要几分钟，而提取队列还要收下一个 demo；推理在
+    # 另一个队列里跑（见 app/ai/queue.py）。
+    _queue_auto_ai(demo_id, job, cfg)
+    # 上传暂存的 .dem 用完就删：默认只把派生物留在库里，用户的 demo 不归库管。
+    discard_staging(row, cfg)
 
     job.set_step("完成", 1.0)
     return {
@@ -617,6 +807,7 @@ def refresh_metadata(demo_id: int, job: Optional[jobs.Job] = None) -> dict[str, 
                 score=(md.get("team_a_score"), md.get("team_b_score")),
                 out_path=out,
             ):
+                _drop_other_encoding(out)
                 updates["thumb_path"] = str(out)
                 updates["thumb_key"] = row.get("content_md5")
         except Exception as exc:  # noqa: BLE001
@@ -693,22 +884,59 @@ def queue_extraction(demo_ids: Iterable[int], *, label: Optional[str] = None,
     return job_ids
 
 
+def delete_demo_file_if_unreferenced(row: dict[str, Any],
+                                     db_path: Optional[Path] = None) -> bool:
+    """删掉库里的 demo 副本；库外的文件永远不动。
+
+    只在 ``<库>/demos`` 这种库内路径上动作。扫描目录里的 demo 是用户自己的，
+    删一条库记录不等于要删文件。
+    """
+    path = row.get("path")
+    if not path:
+        return False
+    src = Path(path)
+    try:
+        src.resolve().relative_to(Path(config.DATA_DIR).resolve())
+    except (ValueError, OSError):
+        return False
+    stored = db.store_path(path)
+    with db.connect(db_path) as conn:
+        others = conn.execute(
+            "SELECT COUNT(*) AS n FROM demo_files WHERE path = ?", (stored,)
+        ).fetchone()["n"]
+    if others:
+        return False
+    try:
+        src.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def delete_csz_if_unreferenced(csz_path: Optional[str],
                                db_path: Optional[Path] = None) -> bool:
     """Unlink a ``.csz`` only when no other library row still points at it."""
     if not csz_path:
         return False
+    stored = db.store_path(csz_path)
     with db.connect(db_path) as conn:
         others = conn.execute(
-            "SELECT COUNT(*) AS n FROM demo_files WHERE csz_path = ?", (csz_path,)
+            "SELECT COUNT(*) AS n FROM demo_files WHERE csz_path = ?", (stored,)
         ).fetchone()["n"]
     if others:
         return False
+    from . import obstruction as _obstruction
+    from .ai import cache as _ai_cache
+
+    # AI 缓存目录名带 `.csz` 的 size+mtime，所以要在 unlink **之前**算出来。
+    # 不清的话每删一场就在 app/data/ai/ 里留一个再也访问不到的目录。
+    try:
+        _ai_cache.discard(csz_path)
+    except Exception as exc:  # noqa: BLE001 - 清缓存失败不该挡住删除
+        print(f"[ai] 缓存目录清理失败（不影响删除）：{type(exc).__name__}: {exc}")
     try:
         Path(csz_path).unlink(missing_ok=True)
     except OSError:
         return False
-    from . import obstruction as _obstruction
-
     _obstruction.discard(csz_path)
     return True

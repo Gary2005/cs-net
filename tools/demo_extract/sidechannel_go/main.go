@@ -234,16 +234,21 @@ func boolByte(b bool) byte {
 func main() {
 	demoPath := flag.String("demo", "", "path to .dem")
 	tickFile := flag.String("ticks", "", "file with one sampled tick per line")
-	outPath := flag.String("out", "", "output binary path")
+	outPath := flag.String("out", "-", `output binary path, or "-" for stdout
+	(stdout is the default: it needs no write permission where the caller lives)`)
+
 	ignoreEntityPanic := flag.Bool("ignore-entity-panic", true,
 		"skip PacketEntities parsing panics instead of aborting the whole demo "+
 			"(demoinfocs workaround: some broadcast/POV demos delta-reference entity "+
 			"indices that were never created; the affected packet is dropped)")
 	flag.Parse()
 
-	if *demoPath == "" || *tickFile == "" || *outPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: cs2sidechannel -demo X.dem -ticks ticks.txt -out out.bin")
+	if *demoPath == "" || *tickFile == "" {
+		fmt.Fprintln(os.Stderr, "usage: cs2sidechannel -demo X.dem -ticks ticks.txt [-out out.bin | -out -]")
 		os.Exit(2)
+	}
+	if *outPath == "" {
+		*outPath = "-"
 	}
 
 	ticks, err := readTicks(*tickFile)
@@ -458,7 +463,14 @@ func main() {
 		}
 	}
 
-	if err := os.WriteFile(*outPath, buf.Bytes(), 0o644); err != nil {
+	// "-" means stdout.  The caller may be unable to let us create a file in the
+	// directory it can itself write (antivirus, restricted token, a leftover
+	// handle on the same path), and that failure is unrecoverable from in here.
+	if *outPath == "-" {
+		if _, err := os.Stdout.Write(buf.Bytes()); err != nil {
+			fatal(err)
+		}
+	} else if err := os.WriteFile(*outPath, buf.Bytes(), 0o644); err != nil {
 		fatal(err)
 	}
 

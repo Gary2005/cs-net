@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.players">cs-net — 玩家</title>
-<link rel="stylesheet" href="/static/css/topbar.css?v=20261119a">
-<link rel="stylesheet" href="/lib-static/css/library.css?v=20261119a">
+<link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
+<link rel="stylesheet" href="/lib-static/css/library.css?v=20261207e">
 <link rel="stylesheet" href="/lib-static/css/players.css?v=20261117i">
 </head>
 <body>
@@ -18,7 +18,7 @@
   <div class="brand">
     <img src="/static/logo.svg" alt="cs-net" width="34" height="26">
     <span class="brand-name">cs-<b>net</b></span>
-    <span class="brand-ver" data-i18n-title="common.brand.version" title="第 5 版">v5</span>
+    <span class="brand-ver" title="cs-net v{{ app_version }}">v{{ app_version }}</span>
     <span class="brand-sub" data-i18n="common.nav.players">玩家</span>
   </div>
 
@@ -29,6 +29,13 @@
   </nav>
 
   <div class="tb-actions">
+    <span id="analysis-stat" class="analysis-stat" title=""></span>
+    <button id="btn-analyze-all" class="btn-glass"
+            data-i18n-title="common.analyze.title"
+            title="把库里每一场的传统统计和 AI 统计都算完并缓存，已缓存的自动跳过">
+      <span class="ico">✦</span> <span data-i18n="common.analyze">一键分析</span>
+      <span id="analysis-badge" class="badge hidden">0</span>
+    </button>
     <span id="avatar-stat" class="avatar-stat"></span>
     <button id="btn-sync-avatars" class="btn-glass"
             data-i18n-title="player.index.sync.title"
@@ -72,6 +79,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/players.js?v=20261121a"></script>
+<script type="module" src="/lib-static/js/players.js?v=20261207c"></script>
 </body>
 </html>

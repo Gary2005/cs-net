@@ -83,10 +83,21 @@ RADAR_SIZE = 1024
 #: * library grid / list / player rows -- CSS ``object-fit: cover``;
 #: * share image (``visualizer/static/js/share-card.js``) -- draws it whole.
 #:
-#: Already-written thumbnails keep the old shape (the file name is not part of
-#: the size); nothing rebuilds them automatically, same as the "empty thumbnail
-#: from before the maps were unpacked" case -- re-extract the demo to redraw.
+#: Already-written thumbnails keep this square shape.  Their *encoding* does get
+#: upgraded: a PNG from before the WebP switch is re-encoded on its first
+#: request (``ingest.legacy_thumb_path``), which is a re-encode of the same 640 px
+#: picture, not a redraw.  A thumbnail written when the maps were still packed
+#: stays missing until the demo is re-extracted.
 THUMB_SIZE = (640, 640)
+#: Thumbnails are encoded as WebP, not the lossless PNG this used to write.
+#:
+#: The card shows the picture in a 138 px tall box, and a library page asks for
+#: 60 of them at once: at 172 KB each that was a 10 MB page, all of it decoded on
+#: the main thread.  WebP at this quality is ~35 KB per card for the same
+#: picture -- the traces and the score badge still read cleanly, and the 640 px
+#: square stays crisp on a 2x display.  PNG remains the fallback for a Pillow
+#: build without libwebp (see ``ingest.thumb_suffix``).
+THUMB_WEBP_QUALITY = 82
 #: Barycentric samples per pixel of projected triangle area.  Higher = smoother
 #: coverage at a linear cost in time.
 SAMPLE_DENSITY = 3.0
@@ -701,8 +712,11 @@ def render_demo_thumbnail(
         _text_with_backdrop(draw, (10, bottom - 18), map_name, size=14)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".png.tmp")
-    base.save(tmp, format="PNG", optimize=True)
+    tmp = out_path.with_name(out_path.name + ".tmp")
+    if out_path.suffix.lower() == ".webp":
+        base.save(tmp, format="WEBP", quality=THUMB_WEBP_QUALITY, method=4)
+    else:
+        base.save(tmp, format="PNG", optimize=True)
     tmp.replace(out_path)
     return True
 

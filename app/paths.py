@@ -91,9 +91,14 @@ def _local_app_data() -> Path:
 def data_dir() -> Path:
     """用户的库、配置、``.csz``、缩略图、AI 缓存放哪。
 
-    顺序：``CSNET_DATA_DIR`` > 便携目录（exe 旁边的 ``data\\``，能写才用）>
-    ``%LOCALAPPDATA%\\cs-net``。开发态固定是 ``app/data``，不做任何探测 ——
-    ``app/data`` 是 gitignore 的，建了也无所谓，但没必要让单测在仓库里留文件。
+    正常启动时这个值由启动器给出：``python -m app`` / ``cs-net.exe`` 先让用户
+    选一个库文件夹，再写进 ``CSNET_DATA_DIR`` 并调 :func:`app.config.use_library`
+    重绑路径（见 :mod:`app.library`）。
+
+    这里只是 import 那一刻的兜底：``CSNET_DATA_DIR`` > exe 旁边的 ``data\\``
+    （冻结态，能写才用）> ``%LOCALAPPDATA%\\cs-net``；开发态是 ``app/data``。
+    兜底值不会被产品路径用到 —— ``python -m app`` 不带库会弹选择框，
+    ``python -m app.server`` 则在没有 ``CSNET_DATA_DIR`` 时直接拒绝启动。
     """
     cached = _CACHE.get("data")
     if cached is not None:

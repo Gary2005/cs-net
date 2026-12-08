@@ -483,8 +483,6 @@ def test_restart_recovery() -> None:
         # Neither is a row the user deliberately left alone.
         db.update_demo(did, db_path=dbf, status=db.STATUS_ERROR)
         eq("error rows are not auto-retried", db.unfinished_ids(dbf), [])
-        db.update_demo(did, db_path=dbf, status=db.STATUS_MISSING)
-        eq("missing rows are not auto-retried", db.unfinished_ids(dbf), [])
 
 
 def test_watcher_does_not_requeue() -> None:
@@ -858,118 +856,6 @@ def test_watched_resync() -> None:
         eq("the unextracted row still has no highlight", cards()["c.dem"], [])
 
 
-def test_migrate_legacy_data_dir() -> None:
-    """An install from before the move to ``app/data`` has to follow it.
-
-    Paths in the database are absolute, so moving the directory on its own
-    would leave every row pointing at files that are no longer there: the
-    library would read as empty even though all the demos were still on disk.
-
-    The negative cases matter more than the positive one.  The migration walks
-    a real directory, so it has to be impossible for it to fire on a test
-    scratch directory or on the repo root's training data.
-    """
-    print("\nmoving the data directory")
-    keys = ("DATA_DIR", "DEFAULT_DATA_DIR", "LEGACY_DATA_DIR", "LIBRARY_DB",
-            "CSZ_DIR", "THUMB_DIR", "AVATAR_DIR", "CONFIG_PATH")
-    saved = {k: getattr(config, k) for k in keys}
-
-    def build_library(root: Path) -> dict:
-        """A tiny but structurally real library rooted at ``root``."""
-        root.mkdir(parents=True, exist_ok=True)
-        for sub in ("csz", "thumbs", "avatars"):
-            (root / sub).mkdir(exist_ok=True)
-        paths = {
-            "csz": root / "csz" / "d__abc.csz",
-            "thumb": root / "thumbs" / "demo_1.png",
-            "avatar": root / "avatars" / "76561198113666193.jpg",
-        }
-        for p in paths.values():
-            p.write_bytes(b"x")
-        # Built and closed by hand rather than through db.connect(): an open
-        # connection holds a handle on the directory and shutil.move would fail
-        # on Windows with "being used by another process".
-        conn = sqlite3.connect(str(root / "library.db"))
-        conn.executescript(db.SCHEMA)
-        conn.execute(
-            "INSERT INTO demo_files (path, filename, csz_path, thumb_path, "
-            "watch_root, added_at) VALUES (?,?,?,?,?,?)",
-            (str(root.parent / "demos" / "d.dem"), "d.dem",
-             str(paths["csz"]), str(paths["thumb"]),
-             str(root.parent / "demos"), "2026-01-01 00:00:00"),
-        )
-        conn.execute(
-            "INSERT INTO player_avatars (steamid, file_path, status) VALUES (?,?,?)",
-            ("76561198113666193", str(paths["avatar"]), "ok"),
-        )
-        conn.commit()
-        conn.close()
-        return paths
-
-    try:
-        with scratch() as base:
-            legacy = base / "data"
-            target = base / "app" / "data"
-            old_paths = build_library(legacy)
-
-            config.DATA_DIR = target
-            config.DEFAULT_DATA_DIR = target
-            config.LEGACY_DATA_DIR = legacy
-            config.LIBRARY_DB = target / "library.db"
-
-            eq("it reports where the library went",
-               db.migrate_legacy_data_dir(), target)
-            check("the old directory is gone", not legacy.exists())
-            check("the .csz came along",
-                  (target / "csz" / "d__abc.csz").is_file())
-
-            row = db.get_demo(1)
-            eq("csz_path was rewritten", row["csz_path"],
-               str(target / "csz" / "d__abc.csz"))
-            eq("thumb_path was rewritten", row["thumb_path"],
-               str(target / "thumbs" / "demo_1.png"))
-            eq("a path outside the data dir is left alone", row["path"],
-               str(base / "demos" / "d.dem"))
-            eq("watch_root too", row["watch_root"], str(base / "demos"))
-            eq("avatar files were rewritten",
-               db.get_avatar("76561198113666193")["file_path"],
-               str(target / "avatars" / "76561198113666193.jpg"))
-
-            eq("running it a second time is a no-op",
-               db.migrate_legacy_data_dir(), None)
-
-            # ── the two ways this must refuse ────────────────────────────────
-            #
-            # 1) The repo root's data/ holds training data.  It has no
-            #    demo_files table, so it is not ours and must not be moved.
-            training = base / "training"
-            (training / "data").mkdir(parents=True)
-            (training / "data" / "metadata-0.parquet").write_bytes(b"PAR1")
-            config.LEGACY_DATA_DIR = training / "data"
-            config.DATA_DIR = training / "app-data"
-            config.DEFAULT_DATA_DIR = training / "app-data"
-            eq("training data is not mistaken for a library",
-               db.migrate_legacy_data_dir(), None)
-            check("and it is still where it was",
-                  (training / "data" / "metadata-0.parquet").is_file())
-
-            # 2) Every other test points DATA_DIR at a scratch directory.  If
-            #    the guard did not compare against the default, this call would
-            #    move the developer's real library into the scratch dir.
-            guarded = base / "guarded"
-            build_library(guarded)
-            config.LEGACY_DATA_DIR = guarded
-            config.DATA_DIR = base / "scratch"
-            config.DEFAULT_DATA_DIR = base / "expected-default"
-            eq("an overridden DATA_DIR is never migrated into",
-               db.migrate_legacy_data_dir(), None)
-            check("the library it pointed at is untouched",
-                  (guarded / "library.db").is_file())
-    finally:
-        for k, v in saved.items():
-            setattr(config, k, v)
-
-
 def test_duplicate_extraction_guard() -> None:
     """One demo, one extraction job -- even if two callers ask at once.
 
@@ -1047,7 +933,6 @@ def main() -> int:
     test_watcher_does_not_requeue()
     test_watcher_stability_gate()
     test_config_defaults()
-    test_migrate_legacy_data_dir()
     test_match_watched()
     test_warmup_ignored()
     test_self_and_post_kills()

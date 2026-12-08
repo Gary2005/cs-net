@@ -249,32 +249,26 @@ def api_update(demo_id: int):
 
 @bp.delete("/api/library/demo/<int:demo_id>")
 def api_delete(demo_id: int):
-    """Remove a library row.
+    """Remove a library row and the files the library owns for it.
 
-    ``?delete_file=1`` also moves the original ``.dem`` to the recycle bin
-    rather than deleting it outright -- a mis-click should not destroy a 400 MB
-    demo the user may not be able to download again.
+    Nothing outside the library is ever touched: the user's own ``.dem`` stays
+    exactly where it is.  That is the whole point of "the library only keeps
+    what it derives" -- deleting a row must never delete a match the user
+    downloaded once and cannot get back.
 
-    The row's ``.csz`` and thumbnail always go with it: nothing else can reach
-    them once the row is gone (scanning only consults the database), so leaving
-    them behind would just strand files on disk.  ``csz_removed`` is False when
-    another row still points at the same ``.csz``.
+    The row's ``.csz``, thumbnail, AI cache and (when "复制 demo" was on) the
+    copy inside ``demos/`` go with it.  ``csz_removed`` / ``demo_removed`` are
+    False when another row still points at the same file.
     """
     row = db.get_demo(demo_id)
     if row is None:
         return _bad("demo 不存在", 404)
-    delete_file = request.args.get("delete_file") == "1"
-
-    moved = None
-    if delete_file:
-        moved = _recycle(row["path"])
-        if moved is None:
-            return _bad("源文件被占用，无法移动。记录未删除", 409)
 
     removed = db.delete_demo(demo_id)
     if removed is None:
         return _bad("删除失败", 500)
     csz_removed = ingest.delete_csz_if_unreferenced(removed.get("csz_path"))
+    demo_removed = ingest.delete_demo_file_if_unreferenced(removed)
 
     thumb_removed = False
     thumb = removed.get("thumb_path")
@@ -288,30 +282,10 @@ def api_delete(demo_id: int):
 
     return jsonify({
         "deleted": demo_id,
-        "file_moved_to": moved,
-        # _recycle() returns the original path when the file was already gone,
-        # so only a different path means something actually moved.
-        "recycled": moved is not None and moved != row["path"],
         "csz_removed": csz_removed,
+        "demo_removed": demo_removed,
         "thumb_removed": thumb_removed,
     })
-
-
-def _recycle(path: str) -> Optional[str]:
-    """Move a file into ``app/data/recycle/``. Returns the new path, or None."""
-    src = Path(path)
-    if not src.is_file():
-        return str(src)  # already gone; treat as success
-    dest_dir = config.DATA_DIR / "recycle"
-    try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / src.name
-        if dest.exists():
-            dest = dest_dir / f"{src.stem}_{int(time.time())}{src.suffix}"
-        src.replace(dest)
-        return str(dest)
-    except OSError:
-        return None
 
 
 @bp.get("/api/library/thumb/<int:demo_id>")
@@ -320,6 +294,14 @@ def api_thumb(demo_id: int):
     if row is None:
         return _bad("demo 不存在", 404)
     path = row.get("thumb_path")
+    # 老库里的 PNG 缩略图（一场 ~170 KB）在第一次请求时换成 WebP（~35 KB）：
+    # 同样的像素，只是重新编码。行里的 thumb_path 跟着改，所以只做一次；并发
+    # 的另一个请求会直接看到 .webp，转换失败则原样发 PNG。
+    upgraded = ingest.legacy_thumb_path(Path(path)) if path else None
+    if upgraded is not None:
+        if str(upgraded) != path:
+            db.update_demo(demo_id, thumb_path=str(upgraded))
+        path = str(upgraded)
     if request.args.get("rebuild") == "1" or not path or not Path(path).is_file():
         job = jobs.manager.submit(
             "thumb",
@@ -327,7 +309,8 @@ def api_thumb(demo_id: int):
             lambda j, i=demo_id: ingest.refresh_metadata(i, j),
         )
         return _bad(f"缩略图不存在，已提交重建任务 {job.id}", 404)
-    resp = send_file(path, mimetype="image/png", conditional=True)
+    mime = "image/webp" if Path(path).suffix.lower() == ".webp" else "image/png"
+    resp = send_file(path, mimetype=mime, conditional=True)
     resp.headers["Cache-Control"] = "public, max-age=300"
     return resp
 
@@ -529,6 +512,43 @@ def api_refresh(demo_id: int):
         "refresh", f"刷新 #{demo_id}", lambda j: ingest.refresh_metadata(demo_id, j)
     )
     return jsonify({"job_id": job.id})
+
+
+# ── 一键分析：把库里还没算完的每一场补齐（传统 + AI）────────────────────────
+#
+# 回放页和两个统计页都是"点哪算哪"，第一次冷分析一个回合要十几秒、一整场要
+# 几分钟。这两个接口把"库里还缺传统统计或 AI 统计的 Demo"一次排进后台，算完就
+# 落盘，之后点开任何一场 / 任何人的档案都是现成的。
+#
+# 库页面和玩家索引页顶栏是**同一个按钮**，打的也是这两条接口 —— 两个入口只有
+# 一份实现（app/analysis.py），不会一个补了传统、另一个没补。
+
+
+@bp.get("/api/library/analysis")
+def api_analysis_status():
+    """还差几场、缺传统 / 缺 AI 各几场、批量任务在不在跑。
+
+    只碰文件系统，不加载权重、不解码 `.csz`：两个页面一打开就会问，这里不能有
+    秒级的 import。
+    """
+    from . import analysis
+
+    resp = jsonify(analysis.status(stride=request.args.get("stride", type=int)))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.post("/api/library/analysis/prewarm")
+def api_analysis_prewarm():
+    """把库里还没分析完的每一场排进「一键分析」：先补传统统计，再补 AI 统计。
+
+    连点两下返回同一个 `job_id`（`already: true`）；全都齐了就 `job_id: null`。
+    没有权重 / 没装 torch 时**不报错**，只补传统统计并在结果里写明 AI 跳过
+    （传统统计不依赖模型）。
+    """
+    from . import analysis
+
+    return jsonify(analysis.queue_batch(stride=request.args.get("stride", type=int)))
 
 
 # ── upload ───────────────────────────────────────────────────────────────────
@@ -782,14 +802,29 @@ def api_config_get():
     data["sampling_label"] = cfg.sampling_label()
     data["maps_available"] = radar.available_maps()
     data["avatars"] = db.avatar_stats()
+    data["library"] = _library_info()
     return jsonify(data)
+
+
+def _library_info() -> dict[str, Any]:
+    """当前打开的库：名字 + 文件夹。界面上标一下，免得两个窗口开着分不清。"""
+    from . import library as _library
+
+    try:
+        marker = _library.read_marker(config.DATA_DIR) or {}
+    except _library.LibraryError:
+        marker = {}
+    return {
+        "name": str(marker.get("name") or config.DATA_DIR.name),
+        "root": str(config.DATA_DIR),
+    }
 
 
 @bp.put("/api/library/config")
 def api_config_put():
     body = _body()
     allowed = {
-        "watched_players", "sampling", "auto_extract",
+        "watched_players", "sampling", "auto_extract", "auto_ai", "copy_demo",
         "make_thumbnails", "watch_enabled", "watch_interval_sec",
         "fetch_avatars", "avatar_ttl_days",
     }
@@ -840,16 +875,22 @@ def _job_queues():
     """(名字, 管理器) —— 抽屉里要看到的**所有**后台队列。
 
     提取/扫描/头像/下载在 `app.jobs.manager`；AI 分析（单回合、整场统计、玩家
-    数据）在 `app.ai.queue.manager`。两个队列各有自己的 worker（AI 一算就是几
-    分钟，不能排在 60 秒的提取后面），但用户只该在**一个**地方看到它们，所以
-    列表和计数在这里合并。
+    数据）在 `app.ai.queue.manager`；两个页面的「一键分析」（传统 + AI）在
+    `app.analysis.manager`（它只是在等 AI 队列，自己不算东西，只负责一场一场地
+    把活交给它）。三个队列各有自己的 worker（AI 一算就是几分钟，不能排在 60 秒
+    的提取后面），但用户只该在**一个**地方看到它们，所以列表和计数在这里合并。
 
-    懒 import `app.ai.queue`：它只 import `app.jobs`，不会把 torch 拖进库页面的
-    启动路径。
+    懒 import：`app.ai.queue` 只 import `app.jobs`，不会把 torch 拖进库页面的
+    启动路径；`app.analysis` 同理（判断"有没有缓存"只碰文件系统）。
     """
+    from . import analysis
     from .ai import queue as ai_queue
 
-    return (("extract", jobs.manager), ("ai", ai_queue.manager))
+    return (
+        ("extract", jobs.manager),
+        ("ai", ai_queue.manager),
+        ("analysis", analysis.manager),
+    )
 
 
 @bp.get("/api/library/jobs")

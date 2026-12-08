@@ -1030,6 +1030,11 @@ function aiBody(s, teams) {
         ${roundChips(s.per_round || [])}
       </div>
       <div id="stats-ai-round-detail"></div>
+    </div>
+    <div class="stats-block">
+      <div class="section-title">${t('replay.stats.ai.killDifficulty')}<span class="hint">${t('replay.stats.ai.killDifficultySub')}</span></div>
+      <div id="stats-ai-round-kills"></div>
+      <div class="stats-note">${t('replay.stats.ai.killDifficultyNote')}</div>
     </div>`;
 }
 
@@ -1087,6 +1092,77 @@ function paintAiRoundDetail() {
         <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
         <tbody>${body}</tbody>
       </table>`;
+  paintAiRoundKills(idx);
+}
+
+/** 回合内秒数 → `m:ss.d`（不足 1 分钟只写秒，和转播的时间轴一致）。 */
+function killClock(sec) {
+  if (!Number.isFinite(sec)) return '—';
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return m ? `${m}:${s.toFixed(1).padStart(4, '0')}` : `${s.toFixed(1)}s`;
+}
+
+/**
+ * 单回合击杀难度：把这一回合**所有敌人击杀**的「击杀前 2 秒」判断列出来。
+ *
+ * 数据就是 AI 回合载荷里的 `kills`（`stats.round_kills_payload` 落盘的那份），
+ * 不需要再跑模型：
+ *   * `p`      = P(受害者赢) —— 对枪评分读的同一列，也就是「难度」；
+ *   * `p_kill` = 1 − p = P(击杀者赢) —— 界面上叫「击杀概率」。
+ *
+ * `p.kills[idx] === null` 是"这个回合没算出来"（不是"没有击杀"）；`[]` 才是
+ * 真的没有符合条件的击杀（自杀 / C4 / 队友击杀 / 热身都不算）。
+ */
+function paintAiRoundKills(idx) {
+  const host = $('stats-ai-round-kills');
+  if (!host) return;
+  const p = aiStatsPayload;
+  const s = statsPayload;
+  if (!p || !s) { host.innerHTML = ''; return; }
+  const kills = Array.isArray(p.kills) ? p.kills[idx] : null;
+  if (kills == null) {
+    host.innerHTML = `<div class="stats-empty">${t('replay.stats.ai.killDifficultyNoData')}</div>`;
+    return;
+  }
+  if (!kills.length) {
+    host.innerHTML = `<div class="stats-empty">${t('replay.stats.ai.killDifficultyEmpty')}</div>`;
+    return;
+  }
+  // 名字 / 队伍颜色和上面几张表同源（`statsTeamOrder` 已经排好序，这里只要查表）。
+  const meta = new Map();
+  for (const team of statsTeamOrder(s)) {
+    const cls = statsTeamClass(team);
+    for (const pl of team.rows) meta.set(Number(pl.idx), { name: pl.name, cls });
+  }
+  const nameOf = (slot) => {
+    const m = meta.get(Number(slot)) || {};
+    return { text: m.name || `P${Number(slot) + 1}`, cls: m.cls || '' };
+  };
+  const ratio = (x) => (x == null ? NaN : Number(x));
+  const rows = kills.map((k) => {
+    const a = nameOf(k.a);
+    const v = nameOf(k.v);
+    const pKill = ratio(k.p_kill);
+    const pWin = ratio(k.p);
+    return `<tr>
+      <td class="num">${killClock(ratio(k.sec))}</td>
+      <td class="pname ${a.cls}" title="${escHtml(a.text)}">${escHtml(a.text)}</td>
+      <td class="pname ${v.cls}" title="${escHtml(v.text)}">${escHtml(v.text)}</td>
+      <td class="num">${Number.isFinite(pKill) ? aiPct(pKill) : '—'}</td>
+      <td class="num">${Number.isFinite(pWin) ? aiPct(pWin) : '—'}</td>
+    </tr>`;
+  }).join('');
+  host.innerHTML = `<table class="stats-table stats-ai stats-kills">
+      <thead><tr>
+        <th>${t('replay.stats.ai.killTime')}</th>
+        <th>${t('replay.stats.ai.killer')}</th>
+        <th>${t('replay.stats.ai.victim')}</th>
+        <th>${t('replay.stats.ai.killChance')}</th>
+        <th>${t('replay.stats.ai.killDifficultyCol')}</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
 }
 
 /** 把"当前回合"在弹窗里标出来。弹窗开着时换回合也会跟着动。 */

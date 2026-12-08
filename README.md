@@ -55,7 +55,7 @@ bash tools/demo_extract/build_sidechannel.sh      # PowerShell: bash is Git Bash
 python scripts/extract_maps.py
 
 # 3) run the app
-python -m app.server --port 5000                  # → http://127.0.0.1:5000/library
+python -m app --port 5000                         # pick a library, then serve
 ```
 
 Step 2 can also be done in the browser: while `maps/` is still packed, the library
@@ -66,14 +66,14 @@ script. Like the weights, it is a one-time thing per checkout.
 
 Every release ships two Windows x64 zips that need neither Python nor conda:
 
-* `cs-net-5.1.3-win64-lite.zip` — no weights; the AI panel downloads them (665 MB)
+* `cs-net-5.2.1-win64-lite.zip` — no weights; the AI panel downloads them (665 MB)
   the first time you click the banner;
-* `cs-net-5.1.3-win64-full.zip` — weights included, works offline.
+* `cs-net-5.2.1-win64-full.zip` — weights included, works offline.
 
 Unpack, double-click `cs-net.exe`, done. The map geometry is already unpacked in
-both, and the library/`config.json`/`.csz` live in the `data\` folder next to the
-exe, so moving the folder moves everything. Details:
-[packaging/README.md](packaging/README.md).
+both; the library (settings, `library.db`, `csz\`) lives in a folder **you pick**,
+so the program folder can be deleted and replaced on every update without
+touching it. Details: [packaging/README.md](packaging/README.md).
 
 ### Download the AI models
 
@@ -96,14 +96,23 @@ side-channel binary, browser, unrar); run it if something looks off.
 
 ## Using the web app
 
+0. **Pick a library** — a library is a folder (settings, `library.db`, `csz\`,
+   `ai\`, logs). `python -m app` starts the server and opens straight onto the
+   chooser page: create a new folder or open an existing one, and recent ones are
+   remembered. Switch later with the library chip in the top bar. The program
+   folder can be deleted and replaced when updating; the library is untouched and
+   can be moved or shared. Know the path already?
+   `python -m app --library D:\cs-net-libs\main`.
 1. **Add a watch folder** — top bar → **设置 / Settings** → paste the directory
    that holds your demos (candidates found on this machine are listed) → **Save**
    → **扫描 / Scan**. The library starts empty on purpose: the folder has to be
    yours.
    No folder to watch? **上传 / Upload** in the top bar takes one or more `.dem`
-   files (or a 5E `.zip`), or drag them onto the page: they are copied into
-   `data\imports\`, and a demo whose content is already in the library is
-   recognised and skipped instead of being parsed again.
+   files (or a 5E `.zip`), or drag them onto the page: they land in the
+   library's upload staging area and are removed once the `.csz` is written; a
+   demo whose content is already in the library is recognised and skipped
+   instead of being parsed again. Settings →
+   **入库时把 .dem 复制到库文件夹** keeps a copy inside the library too.
 2. **Wait for extraction** — each `.dem` becomes a `.csz` in the background
    (110 MB → ~7 MB). Progress shows in the list and in the **任务 / Tasks** drawer.
 3. **Watch it back** — tick one or more demos → **载入分析 / Load analysis** →
@@ -111,10 +120,19 @@ side-channel binary, browser, unrar); run it if something looks off.
    minimap, visibility.
 4. **Browse players** — the **玩家 / Players** page aggregates every demo in the
    library; each profile has aim/impact stats, and a **AI 数据 / AI stats** tab.
+   The **一键分析 / Analyze all** button in the top bar fills both caches
+   (traditional + AI) for every demo in one background pass and skips whatever
+   is already cached, so profiles open instantly afterwards. The library page
+   has the same button, backed by the same endpoint.
    **加入关注 / Watch** follows the **Steam account**, not the name, so the same
    person stays highlighted whichever platform (or in-game name) they play under.
 5. **Turn on AI** — bottom of the replay page: **AI 预测面板** (round win chance,
    per-player five heads) and **AI 对枪** (who wins the next duel, as an arc).
+   The library page's top bar has the same **一键分析 / Analyze all** button as
+   the players page: one click fills the traditional and AI caches for every
+   demo in the library (the badge counts what is still missing).
+   **Run AI analysis after ingest** in Settings is on by default, so a freshly
+   extracted demo is queued right away and replays / stats open without waiting.
 6. **Share** — the match stats dialog and the player profile both have a
    **分享图片 / Share image** button that exports a PNG with the logo and the
    project link. Warmup kills are excluded from every number: some platforms

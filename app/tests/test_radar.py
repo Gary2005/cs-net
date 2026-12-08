@@ -269,6 +269,18 @@ def test_synthetic_map() -> None:
             check("the renderer no longer takes a watched list",
                   "watched_names" not in params, f"{sorted(params)}")
             check("and the watch colour is gone", not hasattr(radar, "_WATCH_COLOR"))
+
+            # 缩略图按扩展名决定编码：.webp 写 WebP（同画质约 1/5 的字节），
+            # .png 仍然写 PNG（老缓存 / 没 libwebp 的 Pillow）。
+            web = Path(tmp) / "thumb.webp"
+            radar.render_demo_thumbnail(
+                demo, map_name="de_test", team_names=("A", "B"), score=(13, 7),
+                out_path=web)
+            with Image.open(web) as im:
+                eq("a .webp target is written as WebP", im.format, "WEBP")
+                eq("… at the same size", im.size, radar.THUMB_SIZE)
+            check("… and smaller than the PNG", web.stat().st_size < shot.stat().st_size,
+                  f"{web.stat().st_size} vs {shot.stat().st_size}")
         finally:
             config.MAPS_DIR, config.THUMB_DIR = old_maps, old_thumbs
 

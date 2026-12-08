@@ -69,6 +69,10 @@ body {
   font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
 }
 
+/* 「一键分析」的进度（库页面和玩家索引页顶栏共用这个按钮）：只写百分比，
+   当前在哪一场放在 title 里 —— 顶栏没有地方放一整句任务说明。 */
+.analysis-stat { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
+
 /* ── 按钮 ───────────────────────────────────────────────────────────── */
 
 .btn-glass, .btn-primary, .btn-danger, .btn-ghost {
@@ -83,6 +87,8 @@ body {
 }
 .btn-glass:hover { background: rgba(56,189,248,0.14); border-color: rgba(56,189,248,0.4); }
 .btn-glass.accent { border-color: rgba(56,189,248,0.3); }
+.btn-glass:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-glass:disabled:hover { background: rgba(255,255,255,0.05); border-color: var(--panel-border); }
 
 .btn-primary {
   color: #04121c; font-weight: 600;
@@ -199,7 +205,10 @@ body {
 
 .toolbar {
   display: flex; gap: 9px; flex-wrap: wrap; align-items: center;
-  padding: 13px 24px; position: relative; z-index: 1;
+  /* 2 而不是 1：`.content` 和这里都是 z-index: 1，而卡片在 DOM 里更靠后，
+     同级同 z-index 时后画的在上面。玩家页的搜索候选长在工具栏里，被盖上
+     就不只是看不见：鼠标点候选会命中底下的玩家卡片，打开的却是别人。 */
+  padding: 13px 24px; position: relative; z-index: 2;
 }
 
 .view-toggle {
@@ -676,3 +685,16 @@ body {
   .search { width: 170px; }
   .content.grid-view { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 }
+
+/* 顶栏的库名：点一下打开选择页（换库） */
+.lib-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+  border-radius: 999px; font-size: 12px; color: var(--text-dim); text-decoration: none;
+  border: 1px solid var(--panel-border); background: rgba(56, 189, 248, .06);
+  max-width: 220px; overflow: hidden;
+}
+.lib-chip:hover {
+  color: var(--cyan-bright); border-color: rgba(56, 189, 248, .4);
+  background: rgba(56, 189, 248, .12);
+}
+.lib-chip #lib-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

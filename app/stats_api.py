@@ -63,13 +63,20 @@ def _log(msg: str) -> None:
 
 
 def trad_cache_root() -> Path:
-    return Path(config.DATA_DIR) / "stats"
+    # 路径只在 `config` 里定义一份：设置页的存储管理要数这个目录，两处各拼一次
+    # 迟早会漂（改了目录名就会有一边数的是空文件夹）。
+    return config.trad_stats_dir()
 
 
 def _demo_key(csz_path: str | Path | None) -> str:
-    """和 AI 缓存同一套键（`.csz` 的 size+mtime，重新提取即失效）；懒 import 是
-    为了不在启动时把 torch / numba 那一串拖进来。"""
-    from .ai.service import demo_key
+    """和 AI 缓存同一套键（`.csz` 的 size+mtime，重新提取即失效）。
+
+    键的实现在 `app.ai.cache`（`service` 只是把它 re-export 出来）。这里必须走
+    `cache` 而不是 `service`：玩家页一打开会问"还有几场没算传统统计"，那个查询
+    只 stat 文件 + 读 JSON，不该为了一个 `demo_key` 把 torch 拖进来（`analysis`
+    的批量状态接口也走这条路）。
+    """
+    from .ai.cache import demo_key
 
     return demo_key(csz_path, {})
 
@@ -97,32 +104,55 @@ def _write(path: Path, payload: dict) -> None:
         _log(f"缓存写入失败（不影响本次结果）：{exc}")
 
 
+def trad_cache_path(csz_path: str | Path) -> Path:
+    """一场比赛的传统统计缓存（`app/data/stats/<key>.json`）。"""
+    return trad_cache_root() / f"{_demo_key(csz_path)}.json"
+
+
+def trad_cached(csz_path: str | Path | None) -> bool:
+    """这一场的传统统计缓存已经在磁盘上了吗（版本 / `ok` 都要对得上）。
+
+    只读文件、不解码 `.csz`：玩家页的「一键分析」靠它决定还有哪几场要算，
+    那个查询不能把 `visualizer.stats`（numpy / 地图几何）拖进页面启动路径。
+    """
+    if not csz_path:
+        return False
+    try:
+        return _read(trad_cache_path(csz_path)) is not None
+    except OSError:
+        return False
+
+
 def demo_trad_stats(
     csz_path: str | Path, *, refresh: bool = False, progress=None
 ) -> dict:
     """一场比赛的传统统计（`visualizer.stats.build_stats` 的结果 + 磁盘缓存）。
 
+    解码器（`demo_extract`）和统计栈（`numpy` / `visualizer.stats`）只在**真的要
+    算**的时候才导进来：缓存命中的玩家页一次也不该碰它们（那是 90 ms 级的
+    import，而命中只需要读一个 15 KB 的 JSON）。
+
     Raises:
         OSError: `.csz` 不见了 / 读不了
         Exception: `build_stats` 自己抛的（数据坏了）
     """
-    from demo_extract import codec
-    from visualizer.stats import build_stats
-
-    key = _demo_key(csz_path)
-    path = trad_cache_root() / f"{key}.json"
+    path = trad_cache_path(csz_path)
     if not refresh:
         hit = _read(path)
         if hit is not None:
             hit["cached"] = True
             return hit
+    from demo_extract import codec
+    from visualizer.stats import build_stats
+
     if progress:
         progress(0.05, "解码 .csz…")
     data = codec.load(str(csz_path))
     if progress:
         progress(0.6, "统计击杀 / 伤害 / 站位…")
     payload = dict(build_stats(data))
-    payload.update({"ok": True, "version": TRAD_VERSION, "demo": key, "cached": False})
+    payload.update({"ok": True, "version": TRAD_VERSION,
+                    "demo": _demo_key(csz_path), "cached": False})
     _write(path, payload)
     return payload
 
@@ -297,23 +327,26 @@ def api_player_ai(steamid: str):
     ⚠ 第一次调用会**真的跑模型**：库里他打过的每一场、每一回合各一次
     （20 回合 ≈ 5~8 分钟）。之后走 `app/data/ai/` 的磁盘缓存，几十毫秒。
     所以界面上这一栏是**点了「AI 数据」页签才请求**的。
+
+    缓存命中时这条路径**只读 JSON**：`app.ai.service`（会连带 torch + numba +
+    整套 CUDA 运行库，第一次十几秒）只在真的要推理时才 import。模型指纹用
+    :func:`app.ai.prewarm.model_status`，它只查文件、不加载权重 —— 以前这里
+    在函数第一行就 import 了 service，于是"读 12 个缓存"变成了"先等 CUDA 装完"。
     """
-    from .ai import service, stats as ai_stats
-    from .ai.models import ModelUnavailable
+    from .ai import cache as ai_cache
+    from .ai import prewarm, stats as ai_stats
 
     demos = _player_demos(steamid)
-    stride = request.args.get("stride", type=int) or service.DEFAULT_STRIDE
+    stride = request.args.get("stride", type=int) or ai_cache.DEFAULT_STRIDE
     refresh = request.args.get("refresh") in ("1", "true", "yes")
     total_n = len(demos)
 
-    try:
-        model_key = service.Predictor.instance().model_key
-    except ModelUnavailable as exc:
-        return jsonify({"error": str(exc), "kind": "models", "state": "unavailable"}), 503
+    ok, reason, model_key = prewarm.model_status()
+    if not ok or not model_key:
+        return jsonify({"error": reason or "AI 预测需要 torch（用 conda env cs-net-v5 启动）",
+                        "kind": "models", "state": "unavailable"}), 503
 
     def run(say) -> dict:
-        from demo_extract import codec
-
         t0 = time.perf_counter()
         say_ = say or (lambda _p, _m: None)
         matches: list[dict] = []
@@ -334,11 +367,13 @@ def api_player_ai(steamid: str):
                 matches.append({**base, "stats": None})
                 continue
             key = _demo_key(csz)
-            path = ai_stats.match_cache_path(key, model_key, stride)
-            hit = None if refresh else ai_stats.read_match_cache(
-                path, round_version=service.CACHE_VERSION
+            path = ai_cache.match_cache_path(key, model_key, stride)
+            hit = None if refresh else ai_cache.read_match_cache(
+                path, round_version=ai_cache.CACHE_VERSION
             )
             if hit is None:
+                from demo_extract import codec
+
                 sub(0.0, "解码…")
                 data = codec.load(str(csz))
                 hit = ai_stats.predict_match(data, csz, stride=stride,

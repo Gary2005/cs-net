@@ -183,16 +183,10 @@ class DemoWatcher:
                     next_pending[p] = sig
             self._pending = next_pending
 
-            # -- disappeared ------------------------------------------------
-            gone = [p for p in known if p not in current]
-            marked_missing = 0
-            for p in gone:
-                row = db.get_by_path(p)
-                if row and row["status"] != db.STATUS_MISSING:
-                    db.update_demo(row["id"], status=db.STATUS_MISSING)
-                    marked_missing += 1
-
             # -- register + queue -------------------------------------------
+            # 文件从监听目录里消失时不改任何状态：库只留自己派生的东西
+            # （.csz 等），源 .dem 是用户自己的文件，删掉不影响用库。
+            copy = bool(cfg.get("copy_demo", False))
             new_ids: list[int] = []
             errors: list[str] = []
             for p in stable:
@@ -209,7 +203,7 @@ class DemoWatcher:
                     for dem in targets:
                         try:
                             demo_id, is_new = ingest.register_demo(
-                                dem, watch_root=str(dem.parent)
+                                dem, watch_root=str(dem.parent), copy=copy
                             )
                         except (OSError, ValueError) as exc:
                             errors.append(f"{dem.name}：{exc}")
@@ -261,11 +255,10 @@ class DemoWatcher:
                 "found": len(current),
                 "new": len(new_ids),
                 "queued": len(queued),
-                "missing": marked_missing,
                 "errors": errors[:20],
             }
             self._last_error = None
-            if (new_ids or marked_missing) and self._on_change:
+            if new_ids and self._on_change:
                 try:
                     self._on_change("changed")
                 except Exception:  # noqa: BLE001

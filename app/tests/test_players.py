@@ -711,11 +711,39 @@ def test_queue_coalescing() -> None:
               avatars._again is False)
 
 
+def test_player_query_plan() -> None:
+    """玩家列表的 SQL 必须把记分板展开一次，而不是每个选手展开一遍。
+
+    性能回归守卫。``sb`` 没被物化（去掉 ``MATERIALIZED``，或者又在外面套回相关
+    子查询）时，SQLite 会把 ``json_each`` 内联进每个分组：85 场 / 80 个选手就是
+    27 万次 ``json_extract``，玩家列表 557 ms；一次物化 + 哈希连接之后 20 ms。
+    计划里的 ``MATERIALIZE sb`` 和「没有 CORRELATED」就是那条分界线。
+    """
+    print("\nplayer list query plan")
+    from app import db
+    with scratch_env() as tmp:
+        seed_demo(tmp, "m1.dem", map_name="de_mirage", rounds=20,
+                  roster=[{"steamid": ZYWOO, "name": "ZywOo", "team": 0}])
+        seed_demo(tmp, "m2.dem", map_name="de_inferno", rounds=20,
+                  roster=[{"steamid": ZYWOO, "name": "ZywOo", "team": 1}])
+        sql = (f"SELECT * FROM ({db._PLAYER_VIEW}) "
+               "ORDER BY matches DESC, kills DESC, steamid ASC LIMIT 60")
+        with db.connect() as conn:
+            plan = [r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+
+    joined = " | ".join(plan)
+    check("the scoreboard CTE is materialized once",
+          any("MATERIALIZE sb" in step for step in plan), joined)
+    check("no correlated subquery re-explodes it per player",
+          not any("CORRELATED" in step for step in plan), joined)
+
+
 def main() -> int:
     test_player_totals()
     test_player_queries()
     test_name_history_and_persona()
     test_player_search_ranking()
+    test_player_query_plan()
     test_unextracted_and_broken_rows()
     test_steam_id_helpers()
     test_fetch_and_store()

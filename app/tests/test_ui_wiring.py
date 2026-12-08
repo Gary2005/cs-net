@@ -129,6 +129,7 @@ def html_ids(text: str) -> set[str]:
 RUNTIME_IDS = {
     "stats-round-detail",     # replay stats: single-round table body
     "stats-ai-round-detail",  # replay stats (AI tab): single-round table body
+    "stats-ai-round-kills",   # replay stats (AI tab): per-round kill difficulty list
     "stats-progress-fill",    # replay stats (AI tab): progress bar
     "stats-progress-stage",   # replay stats (AI tab): progress text
     "stats-progress-pct",     # replay stats (AI tab): percentage / elapsed
@@ -364,6 +365,35 @@ def test_replay_integration() -> None:
     check("and neither does the replay stylesheet", ".nav-link" not in css)
 
 
+def test_version_badge() -> None:
+    """顶栏的版本徽标必须显示**精确**版本，不能写死。
+
+    徽标以前是模板里硬编码的 ``v5``，``__version__`` 涨到 5.2.1 之后页面还停在
+    ``v5``。现在模板写 ``v{{ app_version }}``，值来自 visualizer 的 Jinja 全局
+    变量，而它唯一的出处是 ``app.__version__`` —— 换版本只改一个地方。
+    """
+    print("\nthe topbar badge shows the exact version")
+    from app import __version__
+
+    check("__version__ looks like x.y.z",
+          re.fullmatch(r"\d+\.\d+\.\d+", __version__) is not None, __version__)
+    for page, label in ((LIB_HTML, "library"), (PLAYERS_HTML, "players"),
+                        (PLAYER_HTML, "player"), (REPLAY_HTML, "replay")):
+        src = page.read_text(encoding="utf-8")
+        check(f"{label}: the badge renders app_version",
+              "brand-ver" in src and "v{{ app_version }}" in src)
+        check(f"{label}: no hardcoded v5 badge", ">v5<" not in src)
+
+    from visualizer.server import _app_version, create_app as make_visualizer
+
+    check("the version comes from app.__version__", _app_version() == __version__,
+          _app_version())
+    vis = make_visualizer(maps_dir=None)
+    check("create_app exposes it to templates",
+          vis.jinja_env.globals.get("app_version") == __version__,
+          repr(vis.jinja_env.globals.get("app_version")))
+
+
 def test_replay_topbar_survives_the_empty_state() -> None:
     """The replay page's topbar must not be a child of ``#app``.
 
@@ -495,18 +525,16 @@ def visible_text(path: Path) -> str:
 
 
 def test_delete_is_consistent() -> None:
-    """Single and batch delete must be the same operation.
+    """Single and batch delete go through one dialog, and it has one answer.
 
     They used to diverge: the per-card button deleted immediately while the
-    batch button asked, and the batch dialog abused ``confirm()`` so that
+    batch button asked, and the batch dialog abused `confirm()` so that
     "Cancel" meant "delete the record but keep the .dem".  Both now go through
     one dialog, and that dialog must be closable from every exit.
 
-    The dialog then offered two side-by-side buttons ("keep" / "move to
-    recycle"), which read as two options to pick between rather than a default
-    with an exception.  It is now one confirm button plus a checkbox that is
-    unchecked every time the dialog opens: the .dem survives unless the user
-    opts in.
+    The dialog no longer offers a checkbox at all: the library deletes only the
+    files it owns (inside the library folder) and never touches the user's own
+    demo, so there is nothing to ask.
     """
     print("\ndelete flow")
     js = LIB_JS.read_text(encoding="utf-8")
@@ -524,12 +552,12 @@ def test_delete_is_consistent() -> None:
     check("both share one delete implementation",
           code.count("await doDelete(") == 2, f"{code.count('await doDelete(')}")
 
-    # A cancelled dialog must not delete anything.  The guard has to compare
-    # against null: the dialog resolves `false` for "keep the .dem", and a
-    # truthiness check would silently turn that into a cancel.
+    # A cancelled dialog must not delete anything.  The dialog resolves 	rue
+    # on confirm and null when dismissed; a truthiness check on null is what
+    # keeps "closed the window" from meaning "deleted it".
     check("cancel returns early",
-          code.count("if (withFile === null) return;") == 2,
-          f"{code.count('if (withFile === null) return;')}")
+          code.count("if (!ok) return;") == 2,
+          f"{code.count('if (!ok) return;')}")
 
     # Selection survives pagination, so the dialog must not pretend S.items is
     # the whole selection.
@@ -539,28 +567,17 @@ def test_delete_is_consistent() -> None:
     print("\ndelete dialog exits")
     check("the dialog exists and starts hidden",
           re.search(r'id="delete-modal"[^>]*class="[^"]*hidden', html) is not None)
-    for el in ("btn-del-confirm", "btn-del-cancel", "del-with-file", "del-with-file-label"):
+    for el in ("btn-del-confirm", "btn-del-cancel"):
         check(f"the dialog has {el}", f'id="{el}"' in html)
     check("the dialog can be dismissed with data-close",
           'data-close="delete-modal"' in html)
-    check("the .dem checkbox is a checkbox, not a button",
-          (lambda m: m is not None and 'type="checkbox"' in m.group(0))(
-              re.search(r'<input[^>]*id="del-with-file"[^>]*>', html))
-          and 'id="btn-del-with-file"' not in html,
-          "attribute order must not decide whether this passes")
+    check("no file-removal option is offered any more",
+          "del-with-file" not in html and "del-with-file" not in code)
     check("removing the record is the only confirm action",
           html.count('id="btn-del-confirm"') == 1
           and re.search(r'id="btn-del-confirm"[^>]*class="[^"]*btn-danger', html) is not None)
-    check("the checkbox is never checked in the markup",
-          re.search(r'id="del-with-file"[^>]*\bchecked\b', html) is None,
-          "a pre-checked box makes deleting the .dem the default")
-    check("the checkbox is reset on every open",
-          re.search(r"box\.checked = false", code) is not None)
-    check("the confirm label follows the checkbox",
-          "移除记录并移走 .dem" in I18N_LIB.read_text(encoding="utf-8")
-          and "box.onchange = relabel" in code)
-    check("a useless checkbox is disabled when every source is gone",
-          "box.disabled = fileGone" in code and "fileGone" in code)
+    check("confirm resolves true",
+          "closeDeleteModal(true)" in code)
     check("closing resolves the pending promise",
           "closeDeleteModal(null)" in code and "_deleteResolve = null" in code)
     check("every close path goes through closeDeleteModal",
@@ -643,6 +660,97 @@ def test_extract_controls() -> None:
     check("the request carries force", "{ ids, force }" in js)
     check("the two buttons are not labelled the same",
           ">刷新信息<" in html and ">重新解析<" in html)
+
+
+def test_load_all_follows_the_filter() -> None:
+    """批量载入用的是列表当前的筛选，而不是另拼一份查询。
+
+    这条 bug 的形态是「搜索筛成 0 场，点按钮照样把全部比赛送进回放」：两条
+    取列表的路径里，只有列表那条带了 q。所以这里查两件事：批量请求来自
+    ``demoQuery()``，并且代码里不再有第二份手写的列表查询。
+    """
+    print("\nbatch load follows the match search")
+    code = strip_js_comments(PLAYER_JS.read_text(encoding="utf-8"))
+    html = PLAYER_HTML.read_text(encoding="utf-8")
+
+    check("the profile has the batch button", 'id="btn-load-all"' in html)
+    check("the batch request reuses the list query builder",
+          "demoQuery({ limit: 100, offset: 0 })" in code)
+    check("the query builder carries the search term",
+          "if (S.q) p.set('q', S.q)" in code)
+    check("there is no second hand-built list query",
+          "sort=date&limit=100" not in code
+          and "`/api/library/list?steamid=" not in code)
+    check("the button is disabled when the filter has no matches",
+          "S.total === 0" in code and "btn.disabled = none" in code)
+    check("the disabled button says why", "player.profile.loadAll.empty" in code)
+    check("both languages name the empty state",
+          (I18N_DIR / "players.js").read_text(encoding="utf-8").count(
+              "'player.profile.loadAll.empty'") == 2)
+
+
+def test_suggest_layering() -> None:
+    """搜索候选要画在玩家卡片上面，鼠标才能命中它。
+
+    ``.toolbar`` 和 ``.content`` 都是 ``position: relative; z-index: 1``，后者
+    在 DOM 里更靠后，同级同 z-index 时后画的在上面。候选框长在工具栏里，
+    自己的 z-index 再大也出不了这一层：浏览器里表现为「点候选却打开了底下
+    卡片对应的玩家」。静态检查钉住两条规则的前后关系。
+    """
+    print("\nsuggestion layering")
+    # 注释里也会写 "z-index: 1"（解释为什么是 2），取值前先剥掉。
+    css = re.sub(r"/\*.*?\*/", "", LIB_CSS.read_text(encoding="utf-8"), flags=re.S)
+    players_css = PLAYERS_CSS.read_text(encoding="utf-8")
+
+    def z_index(selector: str):
+        m = re.search(
+            rf"^{re.escape(selector)}\s*\{{[^}}]*?z-index:\s*(\d+)",
+            css, re.M | re.S)
+        return int(m.group(1)) if m else None
+
+    toolbar = z_index(".toolbar")
+    content = z_index(".content")
+    check("the toolbar declares a z-index", toolbar is not None, f"{toolbar}")
+    check("the card grid declares a z-index", content is not None, f"{content}")
+    check("the toolbar is layered above the card grid",
+          toolbar is not None and content is not None and toolbar > content,
+          f"toolbar={toolbar}, content={content}")
+    check("the suggestion box keeps its own layer inside the toolbar",
+          re.search(r"\.sg-box\s*\{[^}]*z-index:\s*30", players_css, re.S)
+          is not None)
+    check("the players page loads the sheet that sets those layers",
+          "library.css" in PLAYERS_HTML.read_text(encoding="utf-8"))
+
+
+def test_stats_tabs_run_independently() -> None:
+    """两条统计流各自独立，切页签不会把另一条判成过期。
+
+    bug 的形态是「切到 AI 再切回来，传统统计一直停在加载中」：传统统计还在
+    跑时切页签会再开一条流，两条共用一个序号，后发起的那条把先发起的响应
+    整条判成过期——请求成功返回了，状态里却没有结果，loading 也永远不清。
+    这里钉住四件事：序号按类型分开、后台那条不往当前页签的进度条上写、返回
+    后各清各的 loading、切回来复用已经拿到的结果而不是重跑。
+    """
+    print("\nstats tabs run independently")
+    code = strip_js_comments(PLAYER_JS.read_text(encoding="utf-8"))
+    body = code[code.index("async function runStats"):code.index("function loadTradStats")]
+
+    check("each stats stream keeps its own sequence",
+          "tradSeq: 0" in code and "aiSeq: 0" in code)
+    check("neither stream borrows the other's sequence", "PS.seq" not in code)
+    check("runStats books the request against its own stream",
+          "const seq = ++PS[seqKey];" in body)
+    check("a stale response is dropped per stream, not globally",
+          "const stale = () => seq !== PS[seqKey];" in body
+          and body.count("stale()") >= 3)
+    guard = body.find("if (PS.tab !== kind) return;")
+    paint = body.find("pstats-progress-fill")
+    check("a background stream does not repaint the visible progress bar",
+          guard != -1 and paint != -1 and guard < paint, f"guard={guard}, paint={paint}")
+    check("each stream clears its own loading state",
+          "PS[loadingKey] = false;" in body and "PS[errKey] = err;" in body)
+    check("revisiting a tab reuses the finished result",
+          "tab === 'ai' && !PS.ai && !PS.aiLoading && !PS.aiErr" in code)
 
 
 def test_player_pages() -> None:
@@ -747,6 +855,20 @@ def test_player_names_and_storage() -> None:
     check("the original .dem files are shown without a button",
           "原始 Demo" in I18N_LIB.read_text(encoding="utf-8"))
     check("every size is formatted, including zero", "sizeText" in lib_js)
+
+    # 后端每多一行，前端就得有一条翻译，否则英文界面直接露出中文标签 —— 不报错，
+    # 所以只能在这里盯着（issue #26 把 stats / demos 补上之前就是漏的）。
+    storage_py = (APP / "storage.py").read_text(encoding="utf-8")
+    rows = set(re.findall(r'_entry\(\s*"([a-z]+)"', storage_py)) | {"db"}
+    labels = set(re.findall(r"^\s+([a-z]+): \['lib\.storage\.label\.", lib_js, re.M))
+    check("every storage row has a label", rows <= labels,
+          f"missing {sorted(rows - labels)}")
+    i18n_lib = I18N_LIB.read_text(encoding="utf-8")
+    for key in ("ai", "stats", "demos"):
+        check(f"the {key} row is translated in both languages",
+              i18n_lib.count(f"'lib.storage.label.{key}'") == 2)
+        check("and so is its note",
+              i18n_lib.count(f"'lib.storage.note.{key}'") == 2)
 
     check("the clean dialog exists and starts hidden",
           re.search(r'id="clean-modal"[^>]*class="[^"]*hidden', lib) is not None)
@@ -853,6 +975,17 @@ def test_replay_stats_panel() -> None:
     check("and clicking one seeks that round",
           re.search(r"closest\('\[data-round-col\]'\)", code) is not None
           and "setRound(idx)" in code)
+
+    # AI 页签的「单回合击杀难度」：一张跟着当前回合走的逐击杀列表。
+    # 数据只能来自已经在页面里的 `/api/ai/stats` 载荷（`kills`），不能再打一次请求。
+    check("the AI tab has the per-round kill-difficulty block",
+          "replay.stats.ai.killDifficulty" in code
+          and "stats-ai-round-kills" in code)
+    check("… and it is painted from the payload's kills (no extra request)",
+          "paintAiRoundKills(idx)" in code and "p.kills[idx]" in code)
+    check("… with kill chance and difficulty columns",
+          "replay.stats.ai.killChance" in code
+          and "replay.stats.ai.killDifficultyCol" in code)
 
     # 路由：静态查一次 url_map，比等到浏览器 404 早
     from visualizer.server import create_app
@@ -992,6 +1125,115 @@ def test_replay_ai_overlay() -> None:
           "/api/ai/round/<int:idx>" in served)
 
 
+def test_ai_prewarm_wiring() -> None:
+    """设置里的「入库后自动运行 AI 分析」开关。
+
+    按钮本身（库页面和玩家索引页共用的「一键分析」）在
+    :func:`test_one_click_analysis_wiring` 里查；这里只查这个设置项接线：
+    复选框在、``library.js`` 读得出来、改完真的存回配置。数据层在
+    ``app/tests/test_ai_prewarm.py``。
+    """
+    print("\nauto-AI setting wiring")
+    html = LIB_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    css = LIB_CSS.read_text(encoding="utf-8")
+
+    check("the settings modal has the auto-AI checkbox", 'id="auto-ai"' in html)
+    check("library.js reads the saved value", "CFG.auto_ai !== false" in js)
+    check("and sends it back", "auto_ai: $('auto-ai').checked" in js)
+    check("the option is explained", 'data-i18n="lib.settings.autoAiNote"' in html)
+    check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
+
+
+def test_one_click_analysis_wiring() -> None:
+    """库页面和玩家索引页顶栏的「一键分析」：同一个按钮、同一批接口。
+
+    用户要的是"两个按钮效果一样" —— 那就只能有**一份**实现。这里把两页钉在一起：
+    同样的 id、同样的 `common.analyze` 文案、同样的两条接口；任何一页单独改回
+    "只补 AI"或者换一个路径，这里立刻红。数据层在 ``app/tests/test_analysis.py``。
+    """
+    print("\none-click analysis wiring")
+    lib_html = LIB_HTML.read_text(encoding="utf-8")
+    lib_js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    idx_html = PLAYERS_HTML.read_text(encoding="utf-8")
+    idx_js = strip_js_comments(PLAYERS_JS.read_text(encoding="utf-8"))
+    i18n = (I18N_DIR / "common.js").read_text(encoding="utf-8")
+
+    for label, html, js in (("library", lib_html, lib_js),
+                            ("players", idx_html, idx_js)):
+        check(f"{label}: the topbar has the button",
+              'id="btn-analyze-all"' in html)
+        check(f"{label}: with a pending-count badge", 'id="analysis-badge"' in html)
+        check(f"{label}: and a place for the running percentage",
+              'id="analysis-stat"' in html)
+        check(f"{label}: the label is translated",
+              'data-i18n="common.analyze"' in html)
+        check(f"{label}: and carries a translated tooltip",
+              'data-i18n-title="common.analyze.title"' in html)
+        check(f"{label}: the status comes from the shared endpoint",
+              "api('/api/library/analysis')" in js)
+        check(f"{label}: the batch uses the shared endpoint",
+              "post('/api/library/analysis/prewarm')" in js)
+        check(f"{label}: the button is bound",
+              "$('btn-analyze-all').onclick = analyzeAll;" in js)
+        check(f"{label}: the status is asked for on page load",
+              "loadAnalysisStatus();" in js)
+        check(f"{label}: progress comes from the shared task endpoint",
+              "/api/library/jobs/${jobId}" in js)
+        check(f"{label}: a percentage is shown while it runs",
+              "common.analyze.pct" in js)
+        check(f"{label}: the result is reported with the shared copy",
+              "common.analyze.done" in js and "common.analyze.failed" in js)
+
+    check("players.js picks up a job already running on page load",
+          "pollAnalysis(job.id)" in idx_js)
+    check("the library page opens the task drawer for the batch",
+          re.search(r"async function analyzeAll\(\)[\s\S]{0,900}?openDrawer\(\);",
+                    lib_js) is not None)
+    check("the library list refreshes when the batch finishes",
+          re.search(r"job\.state === 'done'[\s\S]{0,700}?load\(\{ keepSelection: true \}\)",
+                    lib_js) is not None)
+
+    for key in ("common.analyze", "common.analyze.title", "common.analyze.running",
+                "common.analyze.pct", "common.analyze.noModels",
+                "common.analyze.started", "common.analyze.already",
+                "common.analyze.none", "common.analyze.done",
+                "common.analyze.parts", "common.analyze.failed",
+                "common.analyze.skipped", "common.analyze.aiOff",
+                "common.analyze.fail"):
+        check(f"i18n has {key} in both languages", i18n.count(f"'{key}'") == 2,
+              f"found {i18n.count(chr(39) + key + chr(39))}")
+
+    print("\nthe API behind the button")
+    saved = {k: getattr(config, k) for k in
+             ("DATA_DIR", "CONFIG_PATH", "LIBRARY_DB", "CSZ_DIR", "THUMB_DIR",
+              "AVATAR_DIR")}
+    with scratch() as tmp:
+        config.DATA_DIR = tmp
+        config.CONFIG_PATH = tmp / "config.json"
+        config.LIBRARY_DB = tmp / "library.db"
+        config.CSZ_DIR = tmp / "csz"
+        config.THUMB_DIR = tmp / "thumbs"
+        config.AVATAR_DIR = tmp / "avatars"
+        for d in (config.CSZ_DIR, config.THUMB_DIR, config.AVATAR_DIR):
+            d.mkdir(parents=True, exist_ok=True)
+        try:
+            from app.server import create_app
+            app = create_app(start_background=False)
+            served = flask_paths(app)
+        finally:
+            for k, v in saved.items():
+                setattr(config, k, v)
+
+    check("the server serves the status endpoint",
+          "/api/library/analysis" in served, "not in the url_map")
+    check("the server serves the prewarm endpoint",
+          "/api/library/analysis/prewarm" in served, "not in the url_map")
+    check("the old AI-only prewarm endpoint is gone",
+          "/api/library/ai" not in served and "/api/library/ai/prewarm" not in served,
+          "still in the url_map")
+
+
 def test_i18n_wiring() -> None:
     """中英切换：四页都接上同一个运行时，且默认仍然是中文。
 
@@ -1045,14 +1287,20 @@ def main() -> int:
     test_delete_is_consistent()
     test_extract_controls()
     test_player_pages()
+    test_load_all_follows_the_filter()
+    test_suggest_layering()
+    test_stats_tabs_run_independently()
     test_player_names_and_storage()
     test_ui_copy()
     test_double_click_opens_analysis()
     test_replay_integration()
     test_replay_topbar_survives_the_empty_state()
+    test_version_badge()
     test_replay_has_no_upload_page()
     test_replay_stats_panel()
     test_replay_ai_overlay()
+    test_ai_prewarm_wiring()
+    test_one_click_analysis_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")
     if _failed:

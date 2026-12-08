@@ -1,23 +1,26 @@
 """
 Application configuration for the cs-net demo library.
 
-Everything lives under ``app/data/`` (gitignored):
+Everything below lives in the **demo library folder** the user picked at
+startup (see :mod:`app.library`):
 
-    app/data/config.json     user settings (watch roots, watched players, sampling)
-    app/data/library.db      SQLite demo library
-    app/data/csz/            extracted ``.csz`` files
-    app/data/thumbs/         generated radar thumbnails
-    app/data/avatars/        Steam avatars downloaded for the player pages
-    app/data/recycle/        ``.dem`` files the user chose to remove
+    <库>/config.json    user settings (watch roots, watched players, sampling)
+    <库>/library.db     SQLite demo library
+    <库>/csz/           extracted ``.csz`` files
+    <库>/thumbs/        generated radar thumbnails
+    <库>/avatars/       Steam avatars downloaded for the player pages
+    <库>/ai/            cached AI predictions
+    <库>/stats/         cached traditional statistics, one file per match
+    <库>/demos/         copies of the demos, only when "复制 demo" is on
+    <库>/imports/       upload staging (cleared once a demo is extracted)
 
-It sits under ``app/`` and not at the repo root because ``<repo>/data/`` is
-where training data lives; the two have nothing to do with each other.  An
-install from before that split is carried over by
-:func:`app.db.migrate_legacy_data_dir`.
+The program directory holds only the program: ``models\\``, ``maps\\`` and the
+templates.  Deleting it and unpacking a new version must never touch a library,
+which is why every path here hangs off :data:`DATA_DIR` and not off the repo.
 
-打包成 exe 之后它们不在仓库里了：数据目录是 exe 旁边的 ``data\\``（绿色版）
-或 ``%LOCALAPPDATA%\\cs-net``，资源则在 ``_internal\\`` 里。规则全在
-:mod:`app.paths`，这里只是把算好的结果贴成模块常量 —— 下游照旧写 ``config.DATA_DIR``。
+``DATA_DIR`` is a module constant computed at import, and the library is chosen
+after import, so the launcher calls :func:`use_library` once before the server
+starts; everything downstream keeps reading ``config.DATA_DIR``.
 
 The config is a plain JSON file read/written through :class:`Config`.  A
 ``threading.Lock`` guards read-modify-write so the watcher thread and an HTTP
@@ -32,7 +35,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from . import paths
 
@@ -44,16 +47,9 @@ APP_DIR = Path(__file__).resolve().parent
 ROOT = paths.RESOURCES_DIR
 
 DATA_DIR = paths.DATA_DIR
-#: What :data:`DATA_DIR` is when nothing has overridden it.  The migration in
-#: :func:`app.db.migrate_legacy_data_dir` compares against this, so a test that
-#: points ``DATA_DIR`` at a scratch directory can never be mistaken for a real
-#: install and have the developer's library moved into it.
-DEFAULT_DATA_DIR = DATA_DIR
-#: Where the library lived before it moved under ``app/``.  Only read by that
-#: same migration, which leaves the directory alone unless it really is a
-#: library -- a training-data ``data/`` has no ``demo_files`` table.  冻结态下
-#: 这个路径不存在（它是 ``_internal\data``），迁移自然什么都不做。
-LEGACY_DATA_DIR = ROOT / "data"
+
+#: 当前进程打开的库；None 表示"还没选库"，服务只提供选择页。
+ACTIVE_LIBRARY: Optional[Path] = None
 
 CONFIG_PATH = DATA_DIR / "config.json"
 LIBRARY_DB = DATA_DIR / "library.db"
@@ -64,14 +60,63 @@ MAPS_DIR = paths.MAPS_DIR
 EXAMPLES_DIR = paths.EXAMPLES_DIR
 
 
+def use_library(root: Path) -> Path:
+    """把上面这些常量整体指到刚选的库。
+
+    路径常量是 import 时算好的，而选库发生在 import 之后（启动器 / 桌面端
+    先把库问清楚再起服务），所以这里统一重绑一次。调用方负责先
+    ``app.library.open_library()``（校验 + 建目录）。
+    """
+    global DATA_DIR, CONFIG_PATH, LIBRARY_DB, CSZ_DIR, THUMB_DIR, AVATAR_DIR
+    global ACTIVE_LIBRARY
+
+    root = Path(root).expanduser().resolve()
+    os.environ["CSNET_DATA_DIR"] = str(root)
+    paths.DATA_DIR = root
+    ACTIVE_LIBRARY = root
+    DATA_DIR = root
+    CONFIG_PATH = root / "config.json"
+    LIBRARY_DB = root / "library.db"
+    CSZ_DIR = root / "csz"
+    THUMB_DIR = root / "thumbs"
+    AVATAR_DIR = root / "avatars"
+    return root
+
+
+def library_ready() -> bool:
+    """这个进程有没有一个可以服务的库。
+
+    "有"的三种来源：启动参数 / 环境变量指定（两条路都走 :func:`use_library`）、
+    用户在网页里选过了（同样走 :func:`use_library`），或者测试把 ``DATA_DIR``
+    单独指到了别处（那种情况下路径已经不再指向默认占位目录）。
+    """
+    if ACTIVE_LIBRARY is not None:
+        return True
+    if os.environ.get("CSNET_DATA_DIR"):
+        return True
+    return Path(DATA_DIR) != Path(paths.DATA_DIR)
+
+
 def imports_dir() -> Path:
-    """浏览器上传的 ``.dem`` 落在这里（``data\\imports``）。
+    """上传暂存区（``<库>/imports``）。
 
     是个函数而不是常量：测试把 ``DATA_DIR`` 指到临时目录时，模块常量早就
-    在 import 那一刻定死了，上传会写进真正的资料库。``storage.recycle_dir``
-    也是同样的理由。
+    在 import 那一刻定死了，上传会写进真正的资料库。
     """
     return DATA_DIR / "imports"
+
+
+def demos_dir() -> Path:
+    """库内保存的 demo 副本（``<库>/demos``）。只有开了"复制 demo"才有文件。"""
+    return DATA_DIR / "demos"
+
+
+def trad_stats_dir() -> Path:
+    """传统统计的磁盘缓存（``<库>/stats``，一场一份，见 :mod:`app.stats_api`）。
+
+    和 :func:`imports_dir` 一样是函数：设置页要在库切换之后才数得准。
+    """
+    return DATA_DIR / "stats"
 
 
 # ── demo sources ─────────────────────────────────────────────────────────────
@@ -281,6 +326,15 @@ DEFAULTS: dict[str, Any] = {
     "watched_players": [],      # names highlighted in the UI
     "sampling": {"mode": "tick", "interval": 0.25, "stride": 8},
     "auto_extract": True,       # extract to .csz as soon as a demo is ingested
+    # Also run the AI prediction for a freshly extracted demo and keep the result
+    # on disk (see app/ai/prewarm.py).  On by default: the point of the cache is
+    # that opening a replay or the stats page is instant.
+    "auto_ai": True,
+    # Copy the .dem into the library when a demo is ingested (upload or scan).
+    # Off by default: the library only keeps what it derives (.csz, thumbnail,
+    # stats, AI cache), and the user's own demos stay where they are.  On makes
+    # the library self-contained, so the whole folder can be moved or shared.
+    "copy_demo": False,
     "make_thumbnails": True,
     "extract_workers": 1,
     # Steam avatars.  A demo carries SteamID64s, not pictures, so these are

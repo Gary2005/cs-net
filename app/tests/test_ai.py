@@ -492,6 +492,53 @@ def test_pinned_models() -> None:
             check(f"… 且配置在权重旁边", ref.config.is_file(), str(ref.config))
 
 
+def test_predictor_refs() -> None:
+    """`Predictor` 的 refs + 指纹要么一起就绪，要么补上缺的那一个。
+
+    `model_key` 以前是 `assert self._model_key is not None`。只要留下过
+    「refs 有了、key 还没算」的中间态（两个线程同时初始化，或者上一次算指纹
+    时读不了权重文件抛了异常），`refs()` 之后就会觉得已经齐了直接返回，于是
+    这一个选手的 AI 统计**每次**都是 500 AssertionError，而不是一句能重试的
+    「模型没准备好」。这里直接摆出那个中间态，要求它能自愈、且只补一次。
+    """
+    from app.ai import models, service
+
+    tmp = scratch()
+    try:
+        stem = tmp / "20260101-000000"
+        stem.with_suffix(".pt").write_bytes(b"w")
+        stem.with_suffix(".yaml").write_text("model: {}\n", encoding="utf-8")
+        ref = models.pinned_run("aim", weights=stem.with_suffix(".pt"))
+
+        saved_pinned, saved_key = models.pinned_run, models.signature_key
+        models.pinned_run = lambda task, weights=None: ref
+        models.signature_key = lambda a, b: "recovered"
+        try:
+            p = service.Predictor()
+            p._aim_ref, p._spatial_ref, p._model_key = ref, ref, None
+            eq("半初始化的 Predictor 能自愈", p.model_key, "recovered")
+            eq("… 并且把指纹补进状态", p._model_key, "recovered")
+
+            calls = []
+
+            def counted(a, b):
+                calls.append(1)
+                return "again"
+
+            models.signature_key = counted
+            eq("补上之后再问还是同一个 key", p.model_key, "recovered")
+            eq("不会重复算指纹", calls, [])
+
+            # 什么都没有的全新实例照常走一遍（两份权重都从 pinned 表里取）
+            fresh = service.Predictor()
+            eq("全新实例照常初始化", fresh.model_key, "again")
+            eq("… 只算一次指纹", calls, [1])
+        finally:
+            models.pinned_run, models.signature_key = saved_pinned, saved_key
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 路由
 # ═══════════════════════════════════════════════════════════════════════════
@@ -982,6 +1029,7 @@ def main() -> int:
         ("cache", test_cache),
         ("cache migration", test_cache_migration),
         ("models pinned", test_pinned_models),
+        ("predictor refs", test_predictor_refs),
         ("routes", test_routes),
         ("stream_work jobs", test_stream_work_shares_one_job),
         ("build_round sparse", test_build_round_sparse),

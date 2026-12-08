@@ -27,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MAGIC = b"CS2SC2"
@@ -98,45 +99,86 @@ def ensure_binary(build_dir: str | Path | None = None, auto_build: bool = True) 
     return build(build_dir)
 
 
+def _write_ticks(ticks: list[int], workdir: str | Path | None) -> Path:
+    """Write the sampled ticks to a fresh temp file the helper can read.
+
+    The name is unique per call (`mkstemp`) on purpose: two extractions of demos
+    that share a file name used to write the same `.ticks` / `.bin` path, and a
+    file still marked delete-pending by another handle makes the next open fail
+    with "Access is denied".  A unique name has no such history.
+    """
+    text = "\n".join(str(int(t)) for t in ticks)
+    dirs: list[str | None] = [str(workdir)] if workdir else []
+    dirs.append(None)  # system temp as the last resort
+    last: OSError | None = None
+    for d in dirs:
+        try:
+            fd, name = tempfile.mkstemp(prefix=".cs2sc-", suffix=".ticks", dir=d)
+        except OSError as exc:
+            last = exc
+            continue
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except OSError as exc:
+            Path(name).unlink(missing_ok=True)
+            last = exc
+            continue
+        return Path(name)
+    raise SideChannelError(f"写不了 side-channel 的 tick 临时文件：{last}")
+
+
 def run(
     demo_path: str | Path,
     ticks: list[int],
-    out_path: str | Path,
+    workdir: str | Path | None = None,
     build_dir: str | Path | None = None,
     auto_build: bool = True,
     verbose: bool = False,
-) -> Path:
-    """Run the helper over `demo_path`, sampling exactly `ticks`."""
+) -> bytes:
+    """Run the helper over `demo_path`, sampling exactly `ticks`.
+
+    The blob comes back on the helper's stdout rather than through a file in the
+    library.  Writing it next to the `.csz` is not always allowed even when the
+    server itself can write that exact directory: antivirus filters, restricted
+    tokens and a previous run's undeleted handle all surface as `open ...:
+    Access is denied` from a process that has no way to retry around it.  A pipe
+    has no ACL, no stale name, and no disk copy of a 100 MB blob.
+    """
     exe = ensure_binary(build_dir, auto_build=auto_build)
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tick_file = out_path.with_suffix(out_path.suffix + ".ticks")
-    tick_file.write_text("\n".join(str(int(t)) for t in ticks))
+    tick_file = _write_ticks(ticks, workdir)
     try:
         proc = subprocess.run(
-            [str(exe), "-demo", str(demo_path), "-ticks", str(tick_file), "-out", str(out_path)],
-            capture_output=True,
-            text=True,
+            [str(exe), "-demo", str(demo_path), "-ticks", str(tick_file), "-out", "-"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
-        if proc.returncode != 0:
-            raise SideChannelError(
-                f"side-channel failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
-            )
-        # demoinfocs 会为每个损坏的 PacketEntities 包 panic；辅助程序打开了
-        # IgnorePacketEntitiesPanic，这些包被丢弃、解析继续，末尾汇总成 entity_panics=N。
-        # 丢包意味着那些位置的火/烟状态可能有缺口，所以即使成功也要说出来。
-        m = _ENTITY_PANICS_RE.search(proc.stderr)
-        if m and int(m.group(1)):
-            print(
-                f"[sidechannel] 警告：丢弃了 {m.group(1)} 个损坏的 PacketEntities 包，"
-                f"这些 tick 附近的火/烟状态可能有缺口",
-                file=sys.stderr,
-            )
-        if verbose and proc.stderr.strip():
-            print(f"[sidechannel] {proc.stderr.strip()}", file=sys.stderr)
     finally:
         tick_file.unlink(missing_ok=True)
-    return out_path
+    err = (proc.stderr or b"").decode("utf-8", "replace")
+    if proc.returncode != 0:
+        raise SideChannelError(
+            f"side-channel failed (exit {proc.returncode}):\n{err.strip()}"
+        )
+    blob = proc.stdout or b""
+    if not blob.startswith(MAGIC):
+        raise SideChannelError(
+            f"side-channel 没有把 blob 写到 stdout（收到 {len(blob)} 字节）——"
+            "辅助程序是旧的，用 tools/demo_extract/build_sidechannel.sh 重编译一次"
+        )
+    # demoinfocs 会为每个损坏的 PacketEntities 包 panic；辅助程序打开了
+    # IgnorePacketEntitiesPanic，这些包被丢弃、解析继续，末尾汇总成 entity_panics=N。
+    # 丢包意味着那些位置的火/烟状态可能有缺口，所以即使成功也要说出来。
+    m = _ENTITY_PANICS_RE.search(err)
+    if m and int(m.group(1)):
+        print(
+            f"[sidechannel] 警告：丢弃了 {m.group(1)} 个损坏的 PacketEntities 包，"
+            f"这些 tick 附近的火/烟状态可能有缺口",
+            file=sys.stderr,
+        )
+    if verbose and err.strip():
+        print(f"[sidechannel] {err.strip()}", file=sys.stderr)
+    return blob
 
 
 class _R:
@@ -180,8 +222,12 @@ class _R:
 
 
 def parse(path: str | Path) -> dict:
+    """Parse the helper's blob from a file."""
+    return parse_bytes(Path(path).read_bytes())
+
+
+def parse_bytes(blob: bytes) -> dict:
     """Parse the helper's blob into plain Python structures."""
-    blob = Path(path).read_bytes()
     if not blob.startswith(MAGIC):
         raise SideChannelError("bad side-channel magic")
     r = _R(blob)

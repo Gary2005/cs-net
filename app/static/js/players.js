@@ -44,7 +44,7 @@ function toast(msg, kind = '') {
 const S = {
   q: '', sort: 'matches', watchedOnly: false,
   limit: 60, offset: 0, total: 0,
-  items: [], avatars: {}, jobPoll: null,
+  items: [], avatars: {}, jobPoll: null, analysisPoll: null,
   suggest: [], suggestOpen: false, suggestIndex: -1,
 };
 
@@ -282,6 +282,123 @@ async function syncAvatars() {
   }
 }
 
+// ── 一键分析 ──────────────────────────────────────────────────────────────
+//
+// 档案页的两个页签都是"点开才算"：传统统计一场 5~10 秒，AI 一场几分钟。可两份
+// 缓存都是按**场**存的，和"哪个玩家"无关：库里每一场都算过，所有人的档案页
+// 就都是现成的。所以这个按钮补的是全库：缺传统或缺 AI 的场次才排进去。
+//
+// 后台控制器在 app/analysis.py（一场一场地交给 AI 队列，已缓存的跳过）。进度
+// 就读 /api/library/jobs/<id>，和库页面「任务」抽屉是同一份。
+
+async function loadAnalysisStatus() {
+  let st = null;
+  try {
+    st = await api('/api/library/analysis');
+  } catch {
+    return null;   // 老后端 / 网络抖动：按钮留在默认态，页面照常用
+  }
+  renderAnalysisStatus(st);
+  return st;
+}
+
+function renderAnalysisStatus(st) {
+  const btn = $('btn-analyze-all');
+  const badge = $('analysis-badge');
+  if (!btn || !badge) return;
+  const pending = Number(st.pending || 0);
+  const job = st.job || null;
+  const running = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+
+  badge.textContent = pending;
+  badge.classList.toggle('hidden', pending <= 0);
+  // 没有权重时也不禁掉按钮：点一下能补传统统计，AI 那半会写明跳过。
+  btn.disabled = running || pending <= 0;
+  if (running) {
+    const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
+    btn.title = `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+  } else if (st.ai_ok === false) {
+    btn.title = t('common.analyze.noModels', { msg: st.reason || '' });
+  } else {
+    btn.title = t('common.analyze.title');
+  }
+  if (running) {
+    // 已经有一个在跑（比如上次打开页面时排的）：接着看它，不用再点一次。
+    setAnalysisStat(job.progress, job.step);
+    if (job.id && !S.analysisPoll) pollAnalysis(job.id);
+  } else if (!S.analysisPoll) {
+    setAnalysisStat(null, '');
+  }
+}
+
+function setAnalysisStat(pct, step) {
+  const el = $('analysis-stat');
+  if (!el) return;
+  const text = pct == null ? '' : t('common.analyze.pct', {
+    n: Math.round(Number(pct) * 100),
+  });
+  el.textContent = text;
+  el.title = step || '';
+}
+
+function pollAnalysis(jobId) {
+  clearInterval(S.analysisPoll);
+  S.analysisPoll = setInterval(async () => {
+    try {
+      const job = await api(`/api/library/jobs/${jobId}`);
+      if (job.state === 'running' || job.state === 'queued') {
+        setAnalysisStat(job.progress, job.step);
+        return;
+      }
+      clearInterval(S.analysisPoll);
+      S.analysisPoll = null;
+      setAnalysisStat(null, '');
+      if (job.state === 'error') {
+        toast(t('common.analyze.fail', { msg: job.error || job.step }), 'error');
+      } else if (job.state === 'done') {
+        const r = job.result || {};
+        const failed = Number(r.failed || 0);
+        const skipped = Number(r.ai_skipped || 0);
+        const parts = t('common.analyze.parts', {
+          trad: Number(r.trad_built || 0) + Number(r.trad_cached || 0),
+          ai: Number(r.ai_built || 0) + Number(r.ai_cached || 0),
+        });
+        let msg = t('common.analyze.done', { ok: r.ok || 0 }) + parts
+          + (failed ? t('common.analyze.failed', { n: failed }) : '')
+          + (skipped ? t('common.analyze.skipped', { n: skipped }) : '');
+        if (r.ai_off) msg += t('common.analyze.aiOff', { msg: r.ai_off });
+        toast(msg, failed ? 'error' : 'ok');
+      }
+      loadAnalysisStatus();
+    } catch {
+      clearInterval(S.analysisPoll);
+      S.analysisPoll = null;
+    }
+  }, 1200);
+}
+
+async function analyzeAll() {
+  const btn = $('btn-analyze-all');
+  btn.disabled = true;
+  try {
+    const r = await post('/api/library/analysis/prewarm');
+    if (!r.job_id) {
+      toast(t('common.analyze.none'), 'ok');
+      await loadAnalysisStatus();
+      return;
+    }
+    toast(r.already
+      ? t('common.analyze.already', { n: r.pending || 0 })
+      : t('common.analyze.started', { n: r.queued || 0 }),
+      r.already ? '' : 'ok');
+    pollAnalysis(r.job_id);
+    loadAnalysisStatus();
+  } catch (err) {
+    toast(t('common.analyze.fail', { msg: err.message }), 'error');
+    loadAnalysisStatus();
+  }
+}
+
 // ── 事件 ──────────────────────────────────────────────────────────────────
 
 function bindEvents() {
@@ -330,7 +447,10 @@ function bindEvents() {
   });
 
   $('btn-sync-avatars').onclick = syncAvatars;
+  $('btn-analyze-all').onclick = analyzeAll;
 }
 
 bindEvents();
 load();
+// 一键分析的状态（只碰文件系统）：角标 = 还差几场
+loadAnalysisStatus();

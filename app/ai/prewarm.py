@@ -1,0 +1,267 @@
+"""AI 预测缓存的判定与排队：**这一场算过没有**、**入库后要不要排一场**。
+
+全库批量不在这里
+---------------
+"把库里还没分析的 Demo 一次补齐"现在只有一份实现：:mod:`app.analysis` 的「一键
+分析」（库页面和玩家索引页顶栏的按钮都打同一批接口）。它一场一场地把活交给 AI
+队列，AI 那一半用的就是这里的 :func:`analyze_one` —— 所以两个按钮点同一场不会
+算两遍。
+
+这个模块只留三件和"一场"有关的事：
+
+* :func:`demo_cached` —— 这一场的 AI 缓存齐了没（比赛级汇总 + **每个回合**的
+  载荷，版本还要对得上）。只剩汇总、回合载荷被删掉的那种算没齐：`predict_match`
+  会补缺的回合，已有的直接读盘。
+* :func:`analyze_one` —— 把一场交给 AI 队列并等它跑完（批量控制器用）。
+* :func:`queue_demo` —— 入库后给这一场排一次 AI 分析（设置里的 `auto_ai`）。
+
+为什么是"一场一场"：AI 队列只有一个 worker（模型常驻显存，两个推理只会互相抢）。
+把整库塞成一个任务会让它占住那个 worker 几十分钟到几小时，用户中途点开一场回放
+就得排在整库后面。控制器自己占一个 worker（`app.analysis.manager`），因为它等
+AI 队列时是睡着的：不能占提取队列（新 demo 还要入库），更不能占 AI 队列。
+
+判断只读文件系统（`:mod:`app.ai.cache` 是轻量模块），所以页面一打开就能问"还有
+几场没分析"，不会为了一个数字把 torch 拖进来。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import threading
+from pathlib import Path
+from typing import Any, Optional
+
+from .. import db, jobs
+
+#: 等 AI 队列时多久看一次进度。比一帧慢、比人的耐心快得多。
+_WAIT = 0.25
+
+#: 表示"进程要退出"的异常，不能被当成"这一场分析失败"。
+_FATAL = (KeyboardInterrupt, SystemExit, GeneratorExit)
+
+_model_lock = threading.Lock()
+#: 成功算出来的 `(ok, reason, model_key)`。失败不缓存：用户可能正要去下权重。
+_model_cache: Optional[tuple[bool, Optional[str], Optional[str]]] = None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 模型 / 缓存状态（只碰文件，不加载权重）
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def model_status() -> tuple[bool, Optional[str], Optional[str]]:
+    """``(能不能跑, 说明, 缓存键里的模型指纹)``。
+
+    "能不能跑"只查两件事：写死的那两份权重在不在、装没装 torch。真正加载
+    1.5 GB 权重是几分钟一次的事，不该在页面加载时做。
+    """
+    global _model_cache
+    with _model_lock:
+        if _model_cache is not None:
+            return _model_cache
+        from . import models
+
+        if importlib.util.find_spec("torch") is None:
+            _model_cache = (False, "AI 预测需要 torch（用 conda env cs-net-v5 启动）", None)
+            return _model_cache
+        try:
+            aim = models.pinned_run("aim")
+            spatial = models.pinned_run("spatial_prediction")
+        except models.ModelUnavailable as exc:
+            return (False, str(exc), None)
+        _model_cache = (True, None, models.signature_key(aim, spatial))
+        return _model_cache
+
+
+def demo_cached(row: dict[str, Any], model_key: str, *,
+                stride: int) -> bool:
+    """这一场 Demo 的 AI 缓存齐了没（比赛级汇总 + 每个回合）。"""
+    from . import cache
+
+    csz = row.get("csz_path")
+    if not csz:
+        return False
+    demo = cache.demo_key(csz, {})
+    hit = cache.read_match_cache(
+        cache.match_cache_path(demo, model_key, stride),
+        round_version=cache.CACHE_VERSION,
+    )
+    if hit is None:
+        return False
+    rounds = int(row.get("total_rounds") or 0)
+    if rounds <= 0:
+        # 老记录没记回合数：汇总在就算齐了，逐回合再查也没有依据。
+        return True
+    return all(
+        cache.cache_path(demo, model_key, stride, i).is_file()
+        for i in range(rounds)
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 入库后给这一场排队
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def queue_demo(demo_id: int, *, stride: Optional[int] = None) -> Optional[str]:
+    """入库之后给**这一场**排一次 AI 分析（设置里的 `auto_ai`）。
+
+    没有权重 / 没有 torch 时安静返回 None：提取本身不能被 AI 的可用性拖累，
+    用户装好权重之后在页面点一次「一键分析」就能把历史补上。
+    """
+    from . import queue as ai_queue
+    from .cache import DEFAULT_STRIDE
+
+    stride = int(stride or DEFAULT_STRIDE)
+    ok, _reason, model_key = model_status()
+    if not ok or not model_key:
+        return None
+    row = db.get_demo(int(demo_id))
+    if row is None or not row.get("csz_path"):
+        return None
+    csz = Path(row["csz_path"])
+    if not csz.is_file() or demo_cached(row, model_key, stride=stride):
+        return None
+    name = row.get("display_name") or row["filename"]
+    job = ai_queue.submit(
+        f"AI 分析 {name}",
+        lambda worker: _predict_demo(int(demo_id), csz, stride, _reporter(worker)),
+        subject=_demo_subject(csz, stride),
+    )
+    return job.id if job is not None else None
+
+
+def _reporter(job: jobs.Job):
+    """:meth:`jobs.Job.set_step` 的 ``(step, pct)`` → 推理那边的 ``(pct, step)``。
+
+    两个回调的参数顺序是**反的**（`predict_match(progress)` 一直按
+    `progress(0..1, 一句话)` 调），直接用 `set_step` 会把百分比当文案传进去。
+    """
+
+    def say(frac: float, msg: str) -> None:
+        job.set_step(msg, frac)
+
+    return say
+
+
+def _demo_subject(csz_path: str | Path, stride: int) -> tuple:
+    """AI 队列里"这一场 Demo"的键（入库自动排的那次和批量那次共用，去重靠它）。"""
+    from . import cache
+
+    return ("ai", "demo", cache.demo_key(csz_path, {}), int(stride))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 交给 AI 队列并等它跑完
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
+                index: int = 0, total: int = 1, prefix: str = "AI 分析",
+                progress_at: float = 0.0) -> str:
+    """把**一场** Demo 交给 AI 队列并等它跑完。返回 ``"ok"`` / ``"skipped"``。
+
+    这是「一键分析」（:mod:`app.analysis`）用的入口：两个按钮点同一场不会算
+    两遍（AI 队列按 `_demo_subject` 去重）。
+
+    Args:
+        prefix: 进度文案的开头（一键分析那边传「分析」）。
+        progress_at: 这一场在总进度里已经走过的比例（0~1）。控制器先算完传统
+            统计再交过来，传 0.25 让进度条从上一格**往前**接着走，而不是先跳
+            上去再退回来。
+
+    已经在算的那一场直接返回 ``"skipped"``，不排第二份。
+    """
+    from . import queue as ai_queue
+
+    row = db.get_demo(demo_id)
+    if row is None or not row.get("csz_path"):
+        return "skipped"
+    csz = Path(row["csz_path"])
+    if not csz.is_file():
+        raise FileNotFoundError("这个 Demo 的 .csz 不在了")
+
+    name = row.get("display_name") or row["filename"]
+    handoff = _Handoff()
+
+    def run(worker: jobs.Job):
+        try:
+            handoff.result = _predict_demo(demo_id, csz, stride, _reporter(worker))
+            return handoff.result
+        except BaseException as exc:  # noqa: BLE001 - 原样交给控制器线程
+            handoff.error = exc
+            raise
+        finally:
+            handoff.done.set()
+
+    inner = ai_queue.submit(f"AI 分析 {name}", run, subject=_demo_subject(csz, stride))
+    if inner is None:
+        # 这一场已经在算了（比如刚入库时自动排的那次）：等它也一样，别排第二份。
+        return "skipped"
+
+    _wait(inner, handoff, job, index=index, total=total, name=name, prefix=prefix,
+          progress_at=progress_at)
+    if handoff.error is not None:
+        raise handoff.error
+    if handoff.result is None:
+        raise RuntimeError("AI 任务被取消")
+    return "ok"
+
+
+class _Handoff:
+    """AI 队列里的那次推理把结果 / 异常交回控制器线程。"""
+
+    __slots__ = ("done", "result", "error")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: Optional[dict[str, Any]] = None
+        self.error: Optional[BaseException] = None
+
+
+def _wait(inner: jobs.Job, handoff: _Handoff, job: Optional[jobs.Job], *,
+          index: int, total: int, name: str, prefix: str = "AI 分析",
+          progress_at: float = 0.0) -> None:
+    """一边等一边把内层任务的进度映到批量任务上（``progress_at`` 见 `analyze_one`）。"""
+    from . import queue as ai_queue
+
+    base = min(max(float(progress_at), 0.0), 0.95)
+    while not handoff.done.wait(_WAIT):
+        snap = ai_queue.manager.get(inner.id)
+        state = snap.state if snap is not None else "gone"
+        if state in ("error", "cancelled", "gone"):
+            return
+        if state == "done":
+            # 状态已经翻成 done，`finally` 里那一下 set 就在后面几微秒内。
+            handoff.done.wait(1.0)
+            return
+        if job is not None:
+            frac = (index + base + (1.0 - base) * float(snap.progress or 0.0)
+                    ) / max(1, total)
+            job.set_step(f"{prefix} {index + 1}/{total} · {name} · {snap.step}", frac)
+
+
+def _predict_demo(demo_id: int, csz: Path, stride: int, progress=None) -> dict[str, Any]:
+    """解码一场 ``.csz``，把整场预测算完（逐回合载荷 + 比赛级汇总都落盘）。"""
+    from ..ingest import _demo_extract
+    from . import cache, service, stats as stats_mod
+
+    codec, _extract = _demo_extract()
+    data = codec.load(csz)
+
+    # 模型加载失败必须**抛出**，不能留给 predict_match：那个函数把逐回合的异常
+    # 记进 `errors` 然后照常返回一个空统计，汇总缓存一写，这一场就被永久标成
+    # "分析过了"（换好权重也不会再算）。
+    service.Predictor.instance().bundle()
+
+    payload = stats_mod.predict_match(data, csz, stride=stride, progress=progress)
+    stats_mod.write_match_cache(
+        cache.match_cache_path(cache.demo_key(csz, data),
+                               service.Predictor.instance().model_key, stride),
+        payload,
+    )
+    return {
+        "demo_id": int(demo_id),
+        "rounds": payload.get("rounds_total"),
+        "errors": len(payload.get("errors") or []),
+    }
