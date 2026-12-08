@@ -47,7 +47,6 @@ import math
 import threading
 import time
 from collections.abc import Sequence
-from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any, Optional
 
@@ -72,12 +71,28 @@ class ModelUnavailable(RuntimeError):
 
 
 def weights_of(run_dir: Path) -> Optional[Path]:
-    """这个目录里能找到的权重文件（`best.pt` 优先）。"""
+    """这个目录里的权重文件：`best.pt` → `last.pt` → 扁平布局 `<run>.pt`。
+
+    扁平布局是 `training/aim/calibrate.py` 的产物（`models/aim/<run>/<run>.pt` +
+    同名 `.yaml`），`app/ai/models.py::pinned_run` 也认这一种。
+    """
     for name in _WEIGHTS:
         path = run_dir / name
         if path.is_file():
             return path
+    flat = run_dir / f"{run_dir.name}.pt"
+    if flat.is_file():
+        return flat
     return None
+
+
+def config_of(run_dir: Path) -> Optional[Path]:
+    """权重旁边的模型配置：扁平布局 `<run>.yaml` 优先，训练目录 `config.yaml` 兜底。"""
+    flat = run_dir / f"{run_dir.name}.yaml"
+    if flat.is_file():
+        return flat
+    legacy = run_dir / "config.yaml"
+    return legacy if legacy.is_file() else None
 
 
 def find_runs(roots: Sequence[Path] = DEFAULT_RUNS_DIRS) -> list[Path]:
@@ -96,11 +111,10 @@ def find_runs(roots: Sequence[Path] = DEFAULT_RUNS_DIRS) -> list[Path]:
             if not d.is_dir():
                 continue
             key = d.resolve()
-            if key in seen or not (d / "config.yaml").is_file():
+            if key in seen or config_of(d) is None or weights_of(d) is None:
                 continue
-            if weights_of(d) is not None:
-                seen.add(key)
-                runs.append(d)
+            seen.add(key)
+            runs.append(d)
     runs.sort(key=lambda d: (d.stat().st_mtime, d.name), reverse=True)
     return runs
 
@@ -137,10 +151,12 @@ def resolve_run_dir(spec: str | Path | None = None) -> Path:
             raise ModelUnavailable(
                 f"模型目录不存在：{spec}（找过 {'、'.join(str(c) for c in tried_paths)}）"
             )
-        if not (run / "config.yaml").is_file():
-            raise ModelUnavailable(f"{run} 里没有 config.yaml（训练会把它存在 run 目录）")
+        if config_of(run) is None:
+            raise ModelUnavailable(
+                f"{run} 里既没有 {run.name}.yaml 也没有 config.yaml（读不出模型结构）"
+            )
         if weights_of(run) is None:
-            raise ModelUnavailable(f"{run} 里没有 best.pt / last.pt")
+            raise ModelUnavailable(f"{run} 里没有 best.pt / last.pt / {run.name}.pt")
         return run
 
     runs = find_runs()
@@ -164,6 +180,7 @@ class Predictor:
         #: 两条请求同时 forward 会让计时和显存分配互相干扰，收益也基本没有。
         #: 和 `_load_lock` 分开是为了 `load()` 里能安全地拿它之外的那把。
         self._infer_lock = threading.Lock()
+        self._inference: Any = None
         self._model: Any = None
         self._torch: Any = None
         self._device = "cpu"
@@ -173,39 +190,32 @@ class Predictor:
     # ------------------------------------------------------------------ 加载
 
     def load(self) -> Any:
-        """建模型 + 读权重（幂等）。失败抛 `ModelUnavailable`，成功返回 model。"""
+        """建模型 + 读权重 + 读 T/bias（幂等）。失败抛 `ModelUnavailable`，成功返回推理对象。"""
         with self._load_lock:
-            if self._model is not None:
-                return self._model
+            if self._inference is not None:
+                return self._inference
             if self.weights is None:
                 raise ModelUnavailable(f"{self.run_dir} 里没有 best.pt / last.pt")
             try:
-                import yaml
                 import torch
-                from training.aim.model import AimConfig, AimModel
+
+                from training.calibration import NotCalibratedError, load_inference
             except ImportError as exc:  # 没装 torch / pyyaml，或者不在仓库根起
                 raise ModelUnavailable(
                     f"模型预测需要 torch + pyyaml（{exc}）；"
                     "只想看数据就加 --no-model"
                 ) from exc
 
+            config = config_of(self.run_dir)
+            if config is None:
+                raise ModelUnavailable(f"{self.run_dir} 里没有可用的模型配置（.yaml）")
             try:
-                raw = yaml.safe_load((self.run_dir / "config.yaml").read_text(encoding="utf-8"))
-                model_cfg = dict((raw or {}).get("model") or {})
-                # 只留 `AimConfig` 认识的字段：旧 run 的 config 里还有 `view_grid` /
-                # `view_channels` / `n_layers` 这些已经删掉的键，直接 unpack 会 TypeError。
-                known = {f.name for f in dataclass_fields(AimConfig)}
-                model_cfg = {k: v for k, v in model_cfg.items() if k in known}
-                cfg = AimConfig(**model_cfg)
-            except (OSError, TypeError, ValueError) as exc:
-                raise ModelUnavailable(f"{self.run_dir}/config.yaml 里的 model 段读不了：{exc}")
-
-            model = AimModel(cfg)
-            try:
-                ckpt = torch.load(self.weights, map_location="cpu", weights_only=False)
-                state = ckpt["model"] if isinstance(ckpt, dict) else ckpt
-                model.load_state_dict(state)
-            except (OSError, RuntimeError, KeyError, TypeError) as exc:
+                # 概率只从 `training/calibration.py` 出：T / bias 在它里面，旧权重
+                # （没有 calibration 块）会抛 `NotCalibratedError`，这里翻成 503。
+                inference = load_inference("aim", self.weights, config)
+            except NotCalibratedError as exc:
+                raise ModelUnavailable(f"{exc}\n（--model-dir 指到校准产物上）") from exc
+            except (OSError, ValueError, RuntimeError) as exc:
                 if "pred_start" in str(exc):
                     # 旧权重是 `T+1` 列的布局（打头的首帧预测 + 末尾那个预测点），
                     # token 顺序和参数集都变了，只能重训，不是改 config 能救的。
@@ -214,37 +224,38 @@ class Predictor:
                         "的权重，和现在的模型不兼容 —— 用新代码重训一个 run 再看"
                     ) from exc
                 raise ModelUnavailable(
-                    f"{self.weights.name} 和 config.yaml 对不上：{str(exc).splitlines()[0]}"
-                )
+                    f"{self.weights.name} 和 {config.name} 对不上：{str(exc).splitlines()[0]}"
+                ) from exc
 
-            self._device = "cuda" if torch.cuda.is_available() else "cpu"
-            model.to(self._device).eval()
+            self._inference = inference
             self._torch = torch
-            self._model = model
-            self._cfg = model_cfg
+            self._model = inference.model
+            self._device = str(inference.device)
+            self._cfg = _json_safe((inference.raw_config or {}).get("model") or {})
             self._meta = {
-                "epoch": _int_or_none(ckpt.get("epoch") if isinstance(ckpt, dict) else None),
-                "step": _int_or_none(ckpt.get("step") if isinstance(ckpt, dict) else None),
-                "best": _json_safe(ckpt.get("best") if isinstance(ckpt, dict) else None),
+                "epoch": _int_or_none(inference.epoch),
+                "step": _int_or_none(inference.step),
+                "best": _json_safe(inference.best) or {},
+                "calibration": _json_safe(inference.calibration.to_dict()),
             }
-            return model
+            return inference
 
     # ------------------------------------------------------------------ 元信息
 
     def info(self) -> dict[str, Any]:
         """给 `/api/model` 用的说明：哪份权重、在哪个设备、多少参数、训到第几个 epoch。"""
-        model = self.load()
-        params = sum(p.numel() for p in model.parameters())
+        inference = self.load()
         return {
             "ok": True,
             "dir": str(self.run_dir),
             "name": self.run_dir.name,
             "weights": self.weights.name if self.weights else None,
             "device": self._device,
-            "params": params,
+            "params": inference.n_params,
             "epoch": self._meta.get("epoch"),
             "step": self._meta.get("step"),
             "best": self._meta.get("best") or {},
+            "calibration": self._meta.get("calibration") or {},
             "config": _json_safe(self._cfg),
         }
 
@@ -255,8 +266,11 @@ class Predictor:
 
         返回的 `probs` 是 `P(ATK 击杀 TGT)`（A = `atk`），`probs_rev` 是把 A/B
         对调后的 `P(TGT 击杀 ATK)`；`time[t]` 是第 t 列看完的那一帧的秒数。
+
+        概率是**校准后**的（`training/calibration.py` 套过 T / bias），和网页
+        （`app/ai/service.py`）走的是同一个入口。
         """
-        model = self.load()
+        inference = self.load()
         torch = self._torch
         from training.aim.dataset import collate_aim, load_arrays, swap_ab
 
@@ -268,7 +282,7 @@ class Predictor:
         with self._infer_lock, torch.inference_mode():
             t0 = time.perf_counter()
             try:
-                out = model(batch)
+                out = inference.forward(batch)
             except (KeyError, RuntimeError) as exc:
                 # 数据集这一版换了布局（逐帧全场 + 遮挡矩阵），而 models/ 里的权重还是
                 # 旧布局（atk/tgt + 视角图）。权重救不回来，只能重训 —— 这里给一句人话，

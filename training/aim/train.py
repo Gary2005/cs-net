@@ -278,7 +278,7 @@ def evaluate(
         mask = out["pred_mask"]
         ticks += float(mask.sum().item())
         rows += int(mask.shape[0])
-        stats = batch_stats(out["probs"].float(), mask, batch["label"])
+        stats = batch_stats(out["logits"].float().sigmoid(), mask, batch["label"])
         stats["loss"] = float(aim_loss(out["logits"], batch["label"], mask))
         for k, v in stats.items():
             if v == v:                      # nan 跳过：评估固定方向后 `prob_neg` 恒为 nan
@@ -479,7 +479,9 @@ def train(cfg: dict) -> dict[str, float]:
             # tqdm / wandb 上的 loss、acc 都按**每条样本权重相同**累计，和 `aim_loss`
             # 的口径一致（长轨迹不因为预测点多而被放大）。
             with torch.no_grad():
-                stats = batch_stats(out["probs"].float(), out["pred_mask"], batch["label"])
+                stats = batch_stats(
+                    out["logits"].float().sigmoid(), out["pred_mask"], batch["label"]
+                )
                 run["loss"] += float(loss)
                 run["rows"] += 1
                 cum["loss"] += float(loss)

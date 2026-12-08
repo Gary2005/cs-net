@@ -324,13 +324,14 @@ class Predictor:
         chunk: int = 256,
         progress: Optional[Callable[[int, int], None]] = None,
     ) -> dict[str, np.ndarray]:
-        """逐帧跑 spatial，返回 5 个头（都是概率）。
+        """逐帧跑 spatial，返回 5 个头（都是**校准后**的概率）。
 
         `win` / `alive` / `can_kill` / `next_death` / `next_kill`。
 
-        死人的列在这一步就被清成 0（`next_death` / `next_kill` 再按行归一化）：
-        模型的 forward 不做这件事，训练时是在 loss 里把死人的列填 `-inf` 掩掉
-        的。不掩的话网页上会出现"某个已经死掉的人有 3% 概率成为下一个死的人"。
+        概率只从 `bundle.spatial.probs()`（`training/calibration.py`）出：T / bias 和
+        死人掩码都在那里面，这里不再自己 `sigmoid()` / `softmax()`。模型的 forward 只
+        给 logit；死人那几列在框架里已经清成 0（`next_*` 再在 11 类上重新归一化），
+        否则网页上会出现"某个已经死掉的人有 3% 概率成为下一个死的人"。
         """
         bundle = self.bundle()
         torch = bundle.torch
@@ -349,21 +350,13 @@ class Predictor:
                     for k, v in arrays.items()
                 }
                 with self._autocast():
-                    out = bundle.spatial(batch)
+                    probs = bundle.spatial.probs(batch)
                 b = part.size
-                live = tensors.alive[part]                      # (b,10) bool
-                win[start:start + b] = out["logit_win"].float().sigmoid().cpu().numpy()
-                alive[start:start + b] = (
-                    out["logit_alive"].float().sigmoid().cpu().numpy() * live
-                )
-                cankill[start:start + b] = (
-                    out["logit_can_kill"].float().sigmoid().cpu().numpy() * live
-                )
-                for arr, key in ((nd, "logit_next_death"), (nk, "logit_next_kill")):
-                    p = out[key].float().softmax(-1).cpu().numpy()
-                    p[:, :10] *= live
-                    total = p.sum(axis=1, keepdims=True)
-                    arr[start:start + b] = p / np.where(total > 0, total, 1.0)
+                win[start:start + b] = probs["win"].float().cpu().numpy()
+                alive[start:start + b] = probs["alive"].float().cpu().numpy()
+                cankill[start:start + b] = probs["can_kill"].float().cpu().numpy()
+                nd[start:start + b] = probs["next_death"].float().cpu().numpy()
+                nk[start:start + b] = probs["next_kill"].float().cpu().numpy()
                 if progress is not None:
                     progress(min(idx.size, start + b), int(idx.size))
         return {"win": win, "alive": alive, "can_kill": cankill,
@@ -397,9 +390,8 @@ class Predictor:
                     for k, v in arrays.items()
                 }
                 with self._autocast():
-                    result = bundle.aim(batch)
-                probs = result["probs"].float().cpu().numpy()
-                out[start:start + len(part)] = probs
+                    probs = bundle.aim.probs(batch)
+                out[start:start + len(part)] = probs.float().cpu().numpy()
                 if progress is not None:
                     progress(min(len(windows), start + len(part)), len(windows))
         return out

@@ -73,6 +73,9 @@ Step 'front-end wiring (ids / api paths)'             'app/tests/test_ui_wiring.
 # Model inputs / duel pairing / cache keys / the two /api/ai routes.  Does NOT
 # load the real checkpoints (that is test_ai_overlay.mjs, needs a server).
 Step 'AI prediction (pairing / windows / cache / api)' 'app/tests/test_ai.py'
+# 概率校准（training/calibration.py）：T / bias 的拟合、指标 / ECE、存档校验、导出三件套、
+# 以及"没校准的旧权重必须报错"这条不兼容约定。模型是 d_model=16 的迷你版，不碰真权重。
+Step 'probability calibration (T / bias / ECE / export / 旧权重)' 'app/tests/test_calibration.py'
 # The five AI-stats numbers (kill / round impact, position risk, duel score), the
 # per-match aggregate + its disk cache, and the two player-profile endpoints.
 # Uses hand-computed fixtures, so no GPU and no real checkpoints.

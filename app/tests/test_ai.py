@@ -417,14 +417,14 @@ def test_pinned_models() -> None:
     # 1) 版本开关就是这张表：两个任务、都指向扁平的 `<run>.pt`（旁边配 `<run>.yaml`）
     eq("写死了两个任务", sorted(models.PINNED_WEIGHTS), ["aim", "spatial_prediction"])
     eq(
-        "aim 指向 20261125-165627.pt",
+        "aim 指向 20261207-141313-calibrated.pt",
         models.PINNED_WEIGHTS["aim"],
-        models.MODELS_DIR / "aim" / "20261125-165627.pt",
+        models.MODELS_DIR / "aim" / "20261207-141313-calibrated.pt",
     )
     eq(
-        "spatial 指向 20261203-193249.pt",
+        "spatial 指向 20261207-004934-calibrated.pt",
         models.PINNED_WEIGHTS["spatial_prediction"],
-        models.MODELS_DIR / "spatial_prediction" / "20261203-193249.pt",
+        models.MODELS_DIR / "spatial_prediction" / "20261207-004934-calibrated.pt",
     )
     check("用的是 .pt", all(p.suffix == ".pt" for p in models.PINNED_WEIGHTS.values()))
 

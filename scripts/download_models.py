@@ -12,6 +12,11 @@
 所以**不另写一张文件表** —— 要下什么由 `PINNED_WEIGHTS` 推出来，换版本只改
 `app/ai/models.py` 那一处。
 
+⚠ 这两份 `.pt` 必须**带 `calibration` 块**（`training/aim/calibrate.py` 或
+`training/spatial_prediction/calibrate.py` 的产物）。推理只认校准后的概率，拿
+训练直出的 `last.pt` 去替换会让 AI 面板报"先跑校准脚本"—— 那是故意的，不是
+文件没下全。
+
 用什么下
 --------
 `huggingface_hub.hf_hub_download`（断点续传、校验、限速、xet 都交给它）。
@@ -116,7 +121,7 @@ def targets(root: Optional[Path] = None) -> list[Target]:
     base = Path(root) if root is not None else default_root()
     out: list[Target] = []
     for task, weights in PINNED_WEIGHTS.items():
-        rel = weights.relative_to(MODELS_DIR)  # aim/20261125-165627.pt
+        rel = weights.relative_to(MODELS_DIR)  # aim/20261207-141313-calibrated.pt
         for path in (weights, weights.with_suffix(".yaml")):
             out.append(
                 Target(

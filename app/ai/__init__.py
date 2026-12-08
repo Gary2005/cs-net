@@ -10,7 +10,9 @@
 
 模块分工
 --------
-* :mod:`app.ai.models`   写死的两份权重（`PINNED_WEIGHTS`：`<run>.pt` + `<run>.yaml`）并装上 GPU
+* :mod:`app.ai.models`   写死的两份权重（`PINNED_WEIGHTS`：`<run>.pt` + `<run>.yaml`）并装上 GPU。
+  权重里**必须**有 `calibration` 块（T / bias，见 :mod:`training.calibration`），
+  否则 `ModelUnavailable` —— 概率只能从校准推理出，不兼容训练直出的旧权重。
 * :mod:`app.ai.features` 把会话里已经加载好的 demo dict 变成模型输入（**复用**
   `scripts/training_data` 的特征代码，不另抄一份）
 * :mod:`app.ai.cache`    磁盘缓存的路径 / 键 / 版本（轻量：库页面问"还有几场没缓存"

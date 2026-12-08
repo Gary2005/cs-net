@@ -88,6 +88,25 @@ python -m app --port 5000                         # 先选一个库，再起工�
 
 环境有哪儿不对，跑 `python scripts/check_env.py`（Python、依赖、辅助程序、浏览器、unrar）。
 
+### 概率校准（训练完必须做一次）
+
+模型输出的是 **logit**，网页要的是**概率**。两者之间的 temperature scaling
+（`z' = z / T + b`，每个 head 一组 T / bias）在 valid 上拟合、在 test 上报告：
+
+```bash
+python -m training.aim.calibrate              models/aim/<run>.pt
+python -m training.spatial_prediction.calibrate models/spatial_prediction/<run>.pt
+```
+
+产物是 `models/<task>/<run>-calibrated/` 下的三件套：`<run>-calibrated.pt`
+（`scripts/export_weights.py` 导出，**带 `calibration` 块**）、同名 `.yaml`、
+`calibration.json`（校准前后的 acc / loss / ECE 和 T / bias）。把
+`app/ai/models.py::PINNED_WEIGHTS` 指到新的 `.pt` 即可。
+
+**推理只认带 `calibration` 的权重**：指到训练直出的旧 `.pt` 时，AI 面板会明确报
+「先跑校准脚本」而不是静默用未校准的概率（`app/ai/service.py` 和可视化预测器
+都走 `training/calibration.py` 这唯一入口）。
+
 ## 怎么用
 
 0. **选一个库** —— 库就是一个文件夹（设置、`library.db`、`csz\`、`ai\`、日志都在里面），放哪儿由你定。`python -m app` 起好服务后直接打开选择页：新建一个，或者打开已有的文件夹；最近打开过的会记住，之后想换库点顶栏的库名胶囊。程序目录可以整个删掉换新版，库不受影响，也能整个拷到别的盘。已经知道路径就直接 `python -m app --library D:\cs-net-libs\main`。
