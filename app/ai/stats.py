@@ -8,7 +8,9 @@ aim 概率。这个模块只做两件事：
 
 1. `kill_probes()` —— 从回合事件里挑出「对枪评分」要问模型的那几个时刻（击杀前
    2 秒），交给 `predict_round` 顺手多跑一次 aim；
-2. `build_round_stats()` —— 把预测和事件对起来，算出这一回合每个人的五个数。
+2. `build_round_stats()` —— 把预测和事件对起来，算出这一回合每个人的五个数；
+3. `round_kills_payload()` —— 同一条探针的另一份表示：把**每一个击杀**的概率
+   （`p` / `p_kill`）原样装进回合载荷，回放页的「单回合击杀难度」直接用。
 
 「一场对枪」的定义和传统统计共用一份（`visualizer.stats.duel_kills()`）：只算敌人
 之间的击杀，自杀 / 队友误杀 / 落在采样范围外的事件都不进分母。
@@ -97,10 +99,11 @@ SUM_KEYS: tuple[str, ...] = (
 def kill_probes(tensors, rnd: dict) -> list[dict]:
     """本回合每一场对枪的「击杀前 `KILL_PROBE_SEC` 秒」那一帧。
 
-    返回 `[{a, v, t, i}, ...]`：`a` 击杀 `v`，`t` 是击杀 tick，`i` 是**帧号**
-    （`seconds <= 击杀时刻 - 2 s` 的最后一帧，夹在 `[0, frames-1]`）。
+    返回 `[{a, v, t, sec, i}, ...]`：`a` 击杀 `v`，`t` 是击杀 tick，`sec` 是
+    击杀在回合内的秒数（回合结束那一枪用"最后一帧 + 1 tick"推算），`i` 是
+    **帧号**（`seconds <= 击杀时刻 - 2 s` 的最后一帧，夹在 `[0, frames-1]`）。
     概率不在这里算：`service.predict_round` 拿 `i` 去对枪窗口里读那一列，塞进
-    `p`（见 `build_round_stats`）。
+    `p`（见 `build_round_stats`、`round_kills_payload`）。
 
     回合结束那一枪（`t == ticks[-1] + 1`，采样轴之外）用"最后一帧 + 1 tick"当成
     击杀时刻，所以它的 `i` 落在最后几帧上 —— 和 `service._round_kills()` 把那一枪
@@ -127,7 +130,38 @@ def kill_probes(tensors, rnd: dict) -> list[dict]:
         target = t_sec - KILL_PROBE_SEC
         i = int(np.searchsorted(secs, target, side="right")) - 1
         out.append({"a": int(k["a"]), "v": int(k["v"]), "t": t,
+                    "sec": round(float(t_sec), 3),
                     "i": int(min(max(i, 0), frames - 1))})
+    return out
+
+
+def round_kills_payload(probes: list[dict]) -> list[dict]:
+    """`kill_probes()` 的结果 → 回合载荷里的逐击杀记录（回放页用）。
+
+    每条一个敌人击杀（过滤口径 = `visualizer.stats.duel_kills()`：a ≠ v、不是
+    队友、落在采样范围内；自杀 / C4 / 热身已经在那边剔掉），字段：
+
+        a / v   击杀者 / 受害者的槽位 0..9
+        t       击杀 tick
+        sec     击杀在回合内的秒数（回合结束那一枪按"最后一帧 + 1 tick"推）
+        p       击杀前 2 秒的 **P(受害者赢)** —— 和对枪评分读的是同一列（满窗口
+                第 65 列，模型此刻只看了死前 3 s → 2 s 这 1 秒）
+        p_kill  1 − p，也就是"击杀概率"
+
+    没有窗口的击杀（`plan_duels` 跳过：窗口里死过人）`p` / `p_kill` 是 `None`，
+    不是 0 —— 0 的意思是"模型认为必进"，那是另一回事。
+    """
+    out: list[dict] = []
+    for q in probes:
+        p = q.get("p")
+        out.append({
+            "a": int(q["a"]),
+            "v": int(q["v"]),
+            "t": int(q["t"]),
+            "sec": round(float(q["sec"]), 3),
+            "p": None if p is None else round(float(p), 4),
+            "p_kill": None if p is None else round(1.0 - float(p), 4),
+        })
     return out
 
 
@@ -401,6 +435,10 @@ def predict_match(
     返回的 `players` 每行都带 `steamid` / `name`（从 `data["players"]` 取），
     玩家页拿它按 SteamID 找自己那行。
 
+    `kills` 和回合下标对齐：每项是该回合的击杀记录（本模块
+    :func:`round_kills_payload` 的产物），算不出来的回合是 `None`。回放页
+    「单回合击杀难度」直接读它，不用为了看一枪再跑一次模型。
+
     `progress(分数, 说明)` 报整体进度；每个回合内部的进度映射到 `[r/N, (r+1)/N]`。
     单个回合算不出来（数据坏了 / 不是逐 tick 的）只会记进 `errors` 并跳过，
     不让整场统计变成 500。
@@ -412,6 +450,9 @@ def predict_match(
     n_round = len(data.get("rounds") or [])
 
     payloads: list[dict] = []
+    #: 逐回合的击杀记录（`round_kills_payload` 的产物）。按下标对齐回合，
+    #: 算不出来的回合留 `None` —— 前端靠它区分"这回合没有 AI 数据"和"没有击杀"。
+    kills: list[Optional[list[dict]]] = [None] * n_round
     errors: list[dict] = []
     for ri in range(n_round):
         # 每个回合开始先报一次：`predict_round` 命中磁盘缓存时一步都不报，
@@ -423,10 +464,12 @@ def predict_match(
                 f"回合 {_ri + 1}/{n_round} · {msg}")
 
         try:
-            payloads.append(service.predict_round(
+            payload = service.predict_round(
                 data, ri, csz_path=csz_path, stride=stride, refresh=refresh,
                 progress=sub,
-            ))
+            )
+            payloads.append(payload)
+            kills[ri] = list(payload.get("kills") or [])
         except Exception as exc:                      # noqa: BLE001
             errors.append({"round": ri,
                            "error": f"{type(exc).__name__}: {exc}"})
@@ -450,6 +493,7 @@ def predict_match(
         "model_key": service.Predictor.instance().model_key,
         "map": (data.get("meta") or {}).get("map"),
         "rounds_total": n_round,
+        "kills": kills,
         "errors": errors,
     })
     return agg

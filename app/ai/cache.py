@@ -53,14 +53,18 @@ DEFAULT_STRIDE = 16
 #: v10：回合影响力改成「只看击杀/死亡」：每次对枪的 Δ 给击杀者 +、死者 −，
 #:       再按回合数平均（原来是逐采样点涨落按在场人数均分）；`stats` 多了
 #:       `death_sum` / `death_n`
-CACHE_VERSION = 10
+#: v11：载荷多了 `kills`：每条敌人击杀单独记「击杀前 2 秒」的模型判断
+#:       （`p` = P(受害者赢)、`p_kill` = 1 − p）。回放页「单回合击杀难度」直接
+#:       读它，不用再跑一次 aim
+CACHE_VERSION = 11
 
 #: 比赛级缓存的格式版本。`CACHE_VERSION` 变了（回合载荷换口径）时这个汇总也会
 #: 过期，所以文件里连那个版本号一起存，读的时候比一下。
 #:   v3：回合影响力记到「涨落之前」那一帧的存活名单上，某队全灭后沿用最后一个
 #:       还有人活着的帧
 #:   v4：回合影响力改成「只看击杀/死亡」（见 `CACHE_VERSION` v10）
-MATCH_VERSION = 4
+#:   v5：多了 `kills`（逐回合的击杀前 2 秒记录，见 `CACHE_VERSION` v11）
+MATCH_VERSION = 5
 
 
 def _log(msg: str) -> None:

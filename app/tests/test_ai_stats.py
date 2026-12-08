@@ -147,6 +147,10 @@ def test_probes() -> None:
           str(probes[1]))
     check("探针落在「击杀前 2 秒」的采样点上（0.75 - 2 = 负数 → 夹到 0）",
           all(p["i"] == 0 for p in probes), str([p["i"] for p in probes]))
+    check("探针带上回合内秒数（t=48 → 0.75 s）",
+          close(probes[0]["sec"], 0.75), str(probes[0].get("sec")))
+    check("回合结束那一枪的秒数 = 最后一帧 + 1 tick",
+          close(probes[1]["sec"], round(113 / 64.0, 3)), str(probes[1].get("sec")))
 
     # 击杀在回合中段：t=96 → 1.5 - 2 = -0.5 还是负数，所以再造一个靠后的
     ticks = np.arange(0, 64 * 5, 16, dtype=np.int64)
@@ -164,6 +168,32 @@ def test_probes() -> None:
     probe = st.kill_probes(tensors2, rnd2)[0]
     check("击杀在 t=176（2.75 s）时，探针取「前 2 秒」= 0.75 s 那一格",
           probe["i"] == 3, str(probe))
+
+
+def test_round_kills_payload() -> None:
+    print("\n逐击杀记录（回放页「单回合击杀难度」）")
+    tensors, rnd, _ = fixture()
+    probes = st.kill_probes(tensors, rnd)
+    _with_p(probes, [0.1, 0.75])
+    kills = st.round_kills_payload(probes)
+    check("一枪一条（自杀 / 队友击杀在 duel_kills 就滤掉了）", len(kills) == 2,
+          str(kills))
+    check("击杀者 / 受害者 / tick 原样带出去",
+          kills[0]["a"] == 0 and kills[0]["v"] == 5 and kills[0]["t"] == 48,
+          str(kills[0]))
+    check("p = P(受害者赢)，和对枪评分读的是同一列",
+          close(kills[0]["p"], 0.1), str(kills[0]))
+    check("p_kill = 1 - p（击杀概率）",
+          close(kills[0]["p_kill"], 0.9), str(kills[0]))
+    check("sec 是回合内秒数", close(kills[0]["sec"], 0.75), str(kills[0]))
+
+    bare = [dict(q) for q in probes]
+    for q in bare:
+        q.pop("p", None)
+    no_window = st.round_kills_payload(bare)
+    check("没有窗口的击杀：p / p_kill 是 None（不是 0，0 的意思是必进）",
+          no_window[0]["p"] is None and no_window[0]["p_kill"] is None,
+          str(no_window[0]))
 
 
 def test_round_stats() -> None:
@@ -361,7 +391,9 @@ def test_predict_match() -> None:
         calls.append(idx)
         if idx == 1 and len(calls) > 1 and fake_predict.fail_second:
             raise RuntimeError("这个回合的数据坏了")
-        return {"stats": round_stats, "ok": True}
+        return {"stats": round_stats, "ok": True,
+                "kills": [{"a": 0, "v": 5, "t": 48, "sec": 0.75,
+                           "p": 0.1, "p_kill": 0.9}]}
 
     fake_predict.fail_second = True
     try:
@@ -382,6 +414,9 @@ def test_predict_match() -> None:
               and payload["round_version"] == service.CACHE_VERSION)
         check("模型指纹取自 Predictor（缓存目录按它分）",
               payload["model_key"] == "testmodel", str(payload.get("model_key")))
+        check("逐回合击杀记录按回合下标对齐（坏掉的回合是 None）",
+              payload["kills"][0][0]["p"] == 0.1 and payload["kills"][1] is None,
+              str(payload.get("kills")))
 
         # 进度：两个回合各占一半
         seen: list[tuple[float, str]] = []
@@ -443,7 +478,7 @@ def test_routes() -> None:
 
         def fake_predict(d, idx, *, csz_path=None, stride=16, refresh=False, progress=None):
             calls.append(idx)
-            return {"stats": rs}
+            return {"stats": rs, "kills": []}
 
         service.predict_round = fake_predict
 
@@ -469,6 +504,8 @@ def test_routes() -> None:
             check("载荷里有五组数", all(k in payload["players"][0] for k in (
                 "kill_impact", "round_impact", "death_risk", "kill_rate",
                 "duel_score")), str(payload.get("players", [{}])[0]))
+            check("载荷带逐回合击杀记录（没有击杀的回合 = []）",
+                  payload.get("kills") == [[]], str(payload.get("kills")))
             check("第一次是现算的", payload.get("cached") is False, str(payload.get("cached")))
             check("每个回合都算了一次", calls == [0], str(calls))
             check("写了比赛级缓存", len(list(tmp.rglob("*_match.json"))) == 1,
@@ -567,6 +604,7 @@ def test_routes() -> None:
 def main() -> int:
     print("AI 数据统计（app/ai/stats.py）")
     test_probes()
+    test_round_kills_payload()
     test_round_stats()
     test_no_events()
     test_win_at_boundaries()

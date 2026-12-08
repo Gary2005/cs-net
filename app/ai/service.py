@@ -30,6 +30,12 @@ spatial（一帧一个预测）：
 aim（一个对枪窗口一个预测）：`P(A 击杀 B)`。**A = 受害者，B = 击杀者**，也就是
 网页上那条弧线的两端；弧上的游标 = A 的胜率。
 
+每条敌人击杀还单独落一条「击杀前 2 秒」的记录（载荷的 `kills`，见
+:func:`app.ai.stats.round_kills_payload`）：`p` = 那一刻的 `P(受害者赢)`（对枪
+评分读的同一列）、`p_kill = 1 − p`。回放页「统计 → AI 数据」的「单回合击杀
+难度」直接读它，不重新跑模型；比赛级汇总按回合原样带上（`stats.predict_match`
+的 `kills`）。
+
 对枪：一枪一条窗口，锚在击杀那一刻（`DUEL_LEAD` / `AIM_WINDOW`）
 ------------------------------------------------------------------
 训练数据里 aim 的样本是「[受害者最后一个活帧 - 4 s, 受害者最后一个活帧]」，label
@@ -791,6 +797,9 @@ def predict_round(
                 value = probe_value(runs, q, probs)
                 if value is not None:
                     q["p"] = value
+        # 逐击杀的「击杀前 2 秒」记录：和对枪评分同一列，直接落进载荷，回放页的
+        # 「单回合击杀难度」不用再跑一次 aim。
+        round_kills = stats_mod.round_kills_payload(probes)
         round_stats = stats_mod.build_round_stats(
             tensors, rounds[round_idx], samples, spatial, probes
         )
@@ -851,6 +860,7 @@ def predict_round(
                 "t1": win1,
             },
             "stats": round_stats,
+            "kills": round_kills,
             "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }
         _write_cache(path, payload)

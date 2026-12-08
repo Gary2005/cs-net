@@ -129,6 +129,7 @@ def html_ids(text: str) -> set[str]:
 RUNTIME_IDS = {
     "stats-round-detail",     # replay stats: single-round table body
     "stats-ai-round-detail",  # replay stats (AI tab): single-round table body
+    "stats-ai-round-kills",   # replay stats (AI tab): per-round kill difficulty list
     "stats-progress-fill",    # replay stats (AI tab): progress bar
     "stats-progress-stage",   # replay stats (AI tab): progress text
     "stats-progress-pct",     # replay stats (AI tab): percentage / elapsed
@@ -974,6 +975,17 @@ def test_replay_stats_panel() -> None:
     check("and clicking one seeks that round",
           re.search(r"closest\('\[data-round-col\]'\)", code) is not None
           and "setRound(idx)" in code)
+
+    # AI 页签的「单回合击杀难度」：一张跟着当前回合走的逐击杀列表。
+    # 数据只能来自已经在页面里的 `/api/ai/stats` 载荷（`kills`），不能再打一次请求。
+    check("the AI tab has the per-round kill-difficulty block",
+          "replay.stats.ai.killDifficulty" in code
+          and "stats-ai-round-kills" in code)
+    check("… and it is painted from the payload's kills (no extra request)",
+          "paintAiRoundKills(idx)" in code and "p.kills[idx]" in code)
+    check("… with kill chance and difficulty columns",
+          "replay.stats.ai.killChance" in code
+          and "replay.stats.ai.killDifficultyCol" in code)
 
     # 路由：静态查一次 url_map，比等到浏览器 404 早
     from visualizer.server import create_app

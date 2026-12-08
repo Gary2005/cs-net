@@ -7,7 +7,8 @@
     GET /api/ai/round/<idx>    → 一个回合的完整预测（首次 15~25 秒，之后读缓存）
     GET /api/ai/round/<idx>?progress=1
                                → 同上，但边算边推 NDJSON（一行一个事件，进度条用）
-    GET /api/ai/stats          → 整场比赛的 AI 统计（五个平均值，逐人）
+    GET /api/ai/stats          → 整场比赛的 AI 统计（五个平均值，逐人）+ 逐回合明细
+                                 + 每回合的击杀难度（`kills`，回放页统计弹窗用）
     GET /api/ai/stats?progress=1
                                → 同上，边算边推 NDJSON（每场最多几分钟）
 
@@ -306,7 +307,7 @@ def api_ai_round(idx: int):
 
 @bp.get("/api/ai/stats")
 def api_ai_stats():
-    """整场比赛的 AI 统计（五个平均值，逐人）+ 每回合明细。
+    """整场比赛的 AI 统计（五个平均值，逐人）+ 每回合明细 + 逐击杀记录。
 
     冷启动 = 这一场每个回合各跑一次预测（几分钟）；有回合缓存时 ≈ 读 24 个
     JSON + 汇总，几十毫秒。整场汇总自己也有磁盘缓存（`match_cache_path`）。
