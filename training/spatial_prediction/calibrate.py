@@ -2,7 +2,7 @@
 校准前后的 Accuracy / loss / ECE，最后导出一份**带校准参数**的权重。
 
     # 默认：读 <run>.yaml（老布局 <run>/config.yaml），valid 拟合 → test 评估
-    python -m training.spatial_prediction.calibrate models/spatial_prediction/20261203-193249.pt
+    python -m training.spatial_prediction.calibrate models/spatial_prediction/20261207-004934.pt
 
     # 产物落到别处 / 换个名字
     python -m training.spatial_prediction.calibrate runs/spatial/<name>/best.pt \

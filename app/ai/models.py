@@ -5,8 +5,8 @@
 `PINNED_WEIGHTS` 是唯一的版本开关 —— 改那里的路径就换版本，刷新页面生效
 （缓存键跟着权重的**内容**走，换文件才作废；把同样的文件重下一遍不会）：
 
-    aim                 models/aim/20261125-165627.pt                 + 同名 .yaml
-    spatial_prediction  models/spatial_prediction/20261203-193249.pt  + 同名 .yaml
+    aim                 models/aim/20261207-141313-calibrated.pt                 + 同名 .yaml
+    spatial_prediction  models/spatial_prediction/20261207-004934-calibrated.pt  + 同名 .yaml
 
 这两份 `.pt` 由 `scripts/export_weights.py` 从训练产物里抽出来：只留
 `ckpt["model"]` + `ckpt["calibration"]`（外加 `epoch` / `step` / `best` / `cfg` 几个
@@ -51,8 +51,8 @@ MODELS_DIR = paths.MODELS_DIR
 #: `calibration` 块）。指到训练直出的 `last.pt` 会在加载时抛 `ModelUnavailable`
 #: （概率不校准就不给用），不是"少配了文件"。
 PINNED_WEIGHTS: dict[str, Path] = {
-    "aim": MODELS_DIR / "aim" / "20261125-165627.pt",
-    "spatial_prediction": MODELS_DIR / "spatial_prediction" / "20261203-193249.pt",
+    "aim": MODELS_DIR / "aim" / "20261207-141313-calibrated.pt",
+    "spatial_prediction": MODELS_DIR / "spatial_prediction" / "20261207-004934-calibrated.pt",
 }
 
 
@@ -105,7 +105,7 @@ def file_fingerprint(path: str | Path) -> str:
 class RunRef:
     """一份权重（扁平 `<run>.pt` 或训练目录 `<run>/last.pt`）和它的 config。
 
-    `name` 是缓存键里的"哪个 run"：扁平布局取文件名（`20261125-165627`），
+    `name` 是缓存键里的"哪个 run"：扁平布局取文件名（`20261207-141313-calibrated`），
     训练目录取目录名 —— 换权重就换 key，旧缓存自然读不到。
     """
 
@@ -292,7 +292,7 @@ class Bundle:
             out["meta"] = self.meta
             out["gpu"] = self._gpu_name()
             out["load_ms"] = round(self.loaded_ms, 1)
-            # 推理时给页面看的短标识：`aim 20261125-165627 · spatial 20261203-193249`
+            # 推理时给页面看的短标识：`aim 20261207-141313-calibrated · spatial 20261207-004934-calibrated`
             out["label"] = f"aim {self.aim_ref.name} · spatial {self.spatial_ref.name}"
         return out
 

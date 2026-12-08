@@ -121,7 +121,7 @@ def targets(root: Optional[Path] = None) -> list[Target]:
     base = Path(root) if root is not None else default_root()
     out: list[Target] = []
     for task, weights in PINNED_WEIGHTS.items():
-        rel = weights.relative_to(MODELS_DIR)  # aim/20261125-165627.pt
+        rel = weights.relative_to(MODELS_DIR)  # aim/20261207-141313-calibrated.pt
         for path in (weights, weights.with_suffix(".yaml")):
             out.append(
                 Target(
