@@ -951,6 +951,26 @@ function bindStatsTabs() {
 
 // ── 事件 ──────────────────────────────────────────────────────────────────
 
+/**
+ * 打开这份档案的是不是本应用里的另一个页面。
+ *
+ * 是的话「← 返回」应该走 `history.back()`：从 Demo 库进来就回库，从玩家列表
+ * 进来就回带搜索 / 筛选 / 页码的列表。来源页的状态由来源页自己保存，这里
+ * 只负责回上一层，不替它拼 URL。地址栏直接打开、或者从新标签页里点进来
+ * （历史里只有这一条）时返回 false，让链接走 `href="/players"`。
+ */
+function hasLocalSource() {
+  if (window.history.length <= 1) return false;
+  let from;
+  try {
+    from = new URL(document.referrer);
+  } catch {
+    return false;                    // 没有来路，或者来路不是合法 URL
+  }
+  return from.origin === window.location.origin
+    && from.pathname !== window.location.pathname;
+}
+
 function bindEvents() {
   let searchTimer = null;
   $('demo-search').oninput = (e) => {
@@ -975,6 +995,14 @@ function bindEvents() {
     const target = { first: 0, prev: page - 1, next: page + 1, last: pages - 1 }[btn.dataset.page];
     S.offset = Math.max(0, Math.min(target, pages - 1)) * S.limit;
     loadDemos();
+  });
+
+  // 「← 返回」：有来路就原路回去，没有（直接打开 / 新标签页）就交给
+  // href="/players"，档案页总得能去玩家列表。
+  $('btn-back').addEventListener('click', (ev) => {
+    if (!hasLocalSource()) return;
+    ev.preventDefault();
+    window.history.back();
   });
 
   $('btn-load-all').onclick = loadAll;

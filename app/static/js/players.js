@@ -48,6 +48,49 @@ const S = {
   suggest: [], suggestOpen: false, suggestIndex: -1,
 };
 
+// ── 地址栏状态 ────────────────────────────────────────────────────────────
+//
+// 搜索 / 排序 / 只看关注 / 页码都写进地址栏：从卡片进档案再按「← 返回」时，
+// 就算浏览器没把整页放进 bfcache，列表也能照着 URL 还原成同一份筛选。
+// 用 replaceState 而不是 pushState：输入和翻页不该在历史里堆一串，返回键
+// 要一步回到来源页。
+
+const SORTS = ['matches', 'kd', 'adr', 'kills', 'last', 'name'];
+
+function readUrlState() {
+  let p;
+  try { p = new URLSearchParams(window.location.search); } catch { return; }
+  if (p.has('q')) S.q = p.get('q') || '';
+  const sort = p.get('sort');
+  if (SORTS.includes(sort)) S.sort = sort;
+  S.watchedOnly = p.get('watched') === '1';
+  const limit = Number(p.get('limit'));
+  if (Number.isInteger(limit) && limit > 0) S.limit = limit;
+  const offset = Number(p.get('offset'));
+  if (Number.isInteger(offset) && offset >= 0) S.offset = offset;
+}
+
+function writeUrlState() {
+  const p = new URLSearchParams();
+  if (S.q) p.set('q', S.q);
+  if (S.watchedOnly) p.set('watched', '1');
+  p.set('sort', S.sort);
+  p.set('limit', S.limit);
+  p.set('offset', S.offset);
+  try {
+    window.history.replaceState(null, '', `${window.location.pathname}?${p}`);
+  } catch {
+    /* 文件协议之类没有 history API 的场景：状态只留在内存里 */
+  }
+}
+
+/** 把从地址栏读回来的状态放回控件（输入框 / 排序 / 复选框）。 */
+function applyUrlState() {
+  $('search').value = S.q;
+  $('sort').value = S.sort;
+  $('filter-watched').checked = S.watchedOnly;
+}
+
 // ── 渲染 ──────────────────────────────────────────────────────────────────
 
 /** 卡片标题：Steam 昵称优先，没有就退回游戏内名字。 */
@@ -148,6 +191,7 @@ function queryString() {
 }
 
 async function load() {
+  writeUrlState();
   try {
     const r = await api(`/api/library/players?${queryString()}`);
     S.items = r.items || [];
@@ -451,6 +495,8 @@ function bindEvents() {
 }
 
 bindEvents();
+readUrlState();
+applyUrlState();
 load();
 // 一键分析的状态（只碰文件系统）：角标 = 还差几场
 loadAnalysisStatus();

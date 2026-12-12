@@ -57,6 +57,7 @@ VIS_STATIC = _ROOT / "visualizer" / "static"
 I18N_DIR = VIS_STATIC / "js" / "i18n"
 I18N_CORE = I18N_DIR / "index.js"
 I18N_LIB = I18N_DIR / "library.js"
+I18N_PLAYERS = I18N_DIR / "players.js"
 
 #: The topbar every page renders.  Same labels in the same order everywhere;
 #: each page links the two it is not on and marks its own entry as current.
@@ -1285,6 +1286,51 @@ def test_i18n_wiring() -> None:
     check("the language switch has styles", ".lang-switch" in TOPBAR_CSS.read_text(encoding="utf-8"))
 
 
+def test_profile_back_returns_to_source() -> None:
+    """「← 返回」回到来源页，列表的筛选也跟着一起回去（issue #24）。
+
+    以前返回链接写死跳 ``/players``：从 Demo 库进来会掉到另一个列表，从已
+    筛选的玩家列表进来会丢掉搜索词。现在有来路就走 ``history.back()``，
+    玩家列表再把自己的搜索 / 排序 / 只看关注 / 页码写进地址栏 —— 就算浏览器
+    没把整页放进 bfcache，回来时也能照着 URL 还原。窄屏下返回链接还得留在
+    视口里（390 px 时它以前会被挤出屏幕）。
+    """
+    print("\nprofile back returns to the source page")
+    prof = PLAYER_HTML.read_text(encoding="utf-8")
+    prof_js = PLAYER_JS.read_text(encoding="utf-8")
+    idx_js = PLAYERS_JS.read_text(encoding="utf-8")
+    idx_css = PLAYERS_CSS.read_text(encoding="utf-8")
+    i18n = I18N_PLAYERS.read_text(encoding="utf-8")
+
+    check("the back link has an id to bind", 'id="btn-back"' in prof)
+    check("the no-JS fallback still goes to the player index",
+          'href="/players"' in prof)
+    check("the label is 返回, not 玩家列表",
+          'data-i18n="player.profile.back">返回</span>' in prof)
+    check("the zh copy agrees", "'player.profile.back': '返回'" in i18n)
+    check("the en copy is Back", "'player.profile.back': 'Back'" in i18n)
+
+    check("the button looks at the referrer", "document.referrer" in prof_js)
+    check("and goes back in history when it is local",
+          "window.history.back()" in prof_js)
+    check("a new tab / direct open keeps the /players fallback",
+          "history.length <= 1" in prof_js)
+
+    check("the index keeps its filters in the URL", "replaceState" in idx_js)
+    check("the index restores them on load",
+          "readUrlState()" in idx_js and "applyUrlState()" in idx_js)
+    check("search / sort / watched / pager are all in the URL",
+          all(k in idx_js for k in ("set('q'", "set('watched'",
+                                    "set('sort'", "set('offset'")))
+
+    print("\nnarrow viewports keep the back entry on screen")
+    narrow = idx_css[idx_css.index("@media (max-width: 720px)"):]
+    check("the topbar is allowed to wrap", "flex-wrap: wrap" in narrow)
+    check("the brand subtitle and version stop taking a row",
+          ".brand-sub, .brand-ver { display: none; }" in narrow)
+    check("the nav drops to its own row", ".nav { order: 3;" in narrow)
+
+
 def main() -> int:
     test_files_exist()
     test_dom_ids()
@@ -1292,6 +1338,7 @@ def main() -> int:
     test_delete_is_consistent()
     test_extract_controls()
     test_player_pages()
+    test_profile_back_returns_to_source()
     test_load_all_follows_the_filter()
     test_suggest_layering()
     test_stats_tabs_run_independently()

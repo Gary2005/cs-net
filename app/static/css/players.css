@@ -446,3 +446,14 @@
   .search { width: 170px; }
   .content.player-grid { grid-template-columns: 1fr; }
 }
+
+/* ── 窄窗口：顶栏一行放不下品牌 + 导航 + 右侧动作 ───────────────────────
+   390 px 时「← 返回」会被挤到视口外（issue #24）。把导航折到第二行，返回
+   链接留在第一行；品牌副标题和版本号在窄屏没有信息量，先收起来。两份玩家
+   页面都加载这一份样式，档案页和索引页一起受益。 */
+@media (max-width: 720px) {
+  .topbar { flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; }
+  .brand-sub, .brand-ver { display: none; }
+  .nav { order: 3; flex: 1 0 100%; margin-left: 0; }
+  .tb-actions { flex-wrap: wrap; justify-content: flex-end; }
+}

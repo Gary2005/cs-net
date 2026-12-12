@@ -63,7 +63,8 @@ export default {
     'player.index.toast.syncFailedPart': '，{n} 个失败',
     'player.index.toast.syncStarted': '已开始同步头像',
 
-    'player.profile.back': '玩家列表',
+    'player.profile.back': '返回',
+    'player.profile.back.title': '回到打开这份档案之前的页面；直接打开时去玩家列表',
     'player.profile.refreshAvatar': '刷新头像',
     'player.profile.refreshAvatar.title': '忽略缓存，重新从 Steam 取一次头像',
     'player.profile.names.title': '用过的名字',
@@ -185,7 +186,8 @@ export default {
     'player.index.toast.syncFailedPart': ', {n} failed',
     'player.index.toast.syncStarted': 'Avatar sync started',
 
-    'player.profile.back': 'Player list',
+    'player.profile.back': 'Back',
+    'player.profile.back.title': 'Go back to the page you came from; the player list when the profile was opened directly',
     'player.profile.refreshAvatar': 'Refresh avatar',
     'player.profile.refreshAvatar.title': 'Ignore the cache and fetch the avatar from Steam again',
     'player.profile.names.title': 'Name history',

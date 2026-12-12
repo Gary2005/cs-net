@@ -6,7 +6,7 @@
 <title data-i18n="doc.player">cs-net — 玩家档案</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
 <link rel="stylesheet" href="/lib-static/css/library.css?v=20261212f">
-<link rel="stylesheet" href="/lib-static/css/players.css?v=20261212c">
+<link rel="stylesheet" href="/lib-static/css/players.css?v=20261212g">
 </head>
 <body data-steamid="{{ steamid }}">
 
@@ -30,7 +30,10 @@
 
   <div class="tb-actions">
     <span id="avatar-stat" class="avatar-stat"></span>
-    <a class="btn-glass" href="/players">← <span data-i18n="player.profile.back">玩家列表</span></a>
+    <a id="btn-back" class="btn-glass" href="/players"
+       data-i18n-title="player.profile.back.title"
+       title="回到打开这份档案之前的页面；直接打开时去玩家列表"
+       >← <span data-i18n="player.profile.back">返回</span></a>
   </div>
 </header>
 
@@ -107,6 +110,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/player.js?v=20261212d"></script>
+<script type="module" src="/lib-static/js/player.js?v=20261212e"></script>
 </body>
 </html>
