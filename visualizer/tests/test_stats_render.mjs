@@ -224,9 +224,9 @@ const shape = await evaluate(`(() => {
 check('两个页签：传统数据 / AI 数据',
   JSON.stringify(shape.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
   JSON.stringify(shape.tabs));
-check('合计表的 11 列和设计一致',
+check('合计表的 13 列和设计一致',
   JSON.stringify(shape.head) === JSON.stringify(
-    ['选手', 'K', 'D', 'A', '+/-', 'K/D', 'ADR', 'KPR', '爆头率', '伤害', '承伤']),
+    ['选手', 'K', 'D', 'A', '+/-', 'K/D', 'ADR', 'KPR', 'KAST%', '评分', '爆头率', '伤害', '承伤']),
   JSON.stringify(shape.head));
 check('细节表是「首杀 / 首死 / 先手 / 侧背身 / 穿烟」六列',
   JSON.stringify(shape.detail_head) === JSON.stringify(

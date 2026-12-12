@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS demo_files (
 
     display_name    TEXT,
     remark          TEXT,
+    tags_json       TEXT,   -- JSON array of hand-typed labels; see normalize_tags
+    match_date_source TEXT, -- file | user; see metadata.match_date_from_file
 
     added_at        TEXT    NOT NULL,
     updated_at      TEXT,
@@ -124,6 +126,16 @@ CREATE TABLE IF NOT EXISTS player_avatars (
 
 CREATE INDEX IF NOT EXISTS idx_avatar_status ON player_avatars(status);
 """
+
+#: Columns that arrived after the first release.  ``CREATE TABLE IF NOT EXISTS``
+#: leaves an existing table exactly as it was, so a library created by an older
+#: build would be missing them and every query touching one would die with "no
+#: such column" -- a library that has been in use for months is exactly the one
+#: that must keep opening.  Added on open, once each, and never dropped.
+_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("tags_json", "TEXT"),
+    ("match_date_source", "TEXT"),
+)
 
 
 # ── connection helpers ───────────────────────────────────────────────────────
@@ -197,6 +209,16 @@ def resolve_path(value: Any) -> Any:
 def init_db(db_path: Optional[Path] = None) -> None:
     with _write_lock, connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add the columns an older library is missing (see :data:`_ADDED_COLUMNS`)."""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(demo_files)")}
+    for name, decl in _ADDED_COLUMNS:
+        if name not in have:
+            conn.execute(f"ALTER TABLE demo_files ADD COLUMN {name} {decl}")
+    conn.commit()
 
 
 def _now() -> str:
@@ -211,10 +233,55 @@ _WRITABLE = {
     "team_a_score", "team_b_score", "players_json", "scoreboard_json",
     "watched_json", "display_name", "remark", "added_at", "updated_at",
     "parsed_at", "error_msg", "thumb_path", "thumb_key",
+    "tags_json", "tags", "match_date_source",
 }
 
 #: JSON-encoded columns, decoded on read.
-_JSON_COLUMNS = ("players_json", "scoreboard_json", "watched_json")
+_JSON_COLUMNS = ("players_json", "scoreboard_json", "watched_json", "tags_json")
+
+#: A demo may carry this many tags, each this long.  Both limits exist because a
+#: tag is rendered as a chip on a card: a sentence in a chip is a sentence in the
+#: wrong place, and a hundred chips hide the match.
+TAG_LIMIT = 16
+TAG_MAX_CHARS = 24
+
+
+def normalize_tags(value: Any) -> list[str]:
+    """Whatever the caller sent → the list that goes into ``tags_json``.
+
+    Accepts a list (the UI's shape) or one comma-separated string (a pasted line,
+    or a hand-written request).  Full-width commas count, because that is what a
+    Chinese keyboard produces.  Dedupe is case-insensitive and keeps the first
+    spelling -- ``POV`` and ``pov`` are one tag, shown as the one typed first.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw = value.replace("，", ",").split(",")
+    elif isinstance(value, (list, tuple, set)):
+        raw = [str(v) for v in value]
+    else:
+        raw = [str(value)]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        tag = " ".join(str(item).split())[:TAG_MAX_CHARS].strip()
+        if not tag or tag.casefold() in seen:
+            continue
+        seen.add(tag.casefold())
+        out.append(tag)
+        if len(out) >= TAG_LIMIT:
+            break
+    return out
+
+
+def _prepare_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    """Encode the virtual ``tags`` key and keep only what is writable."""
+    clean = dict(fields)
+    if "tags" in clean:
+        tags = normalize_tags(clean.pop("tags"))
+        clean["tags_json"] = json.dumps(tags, ensure_ascii=False)
+    return {k: v for k, v in clean.items() if k in _WRITABLE and k != "path"}
 
 
 # ── reads ────────────────────────────────────────────────────────────────────
@@ -235,6 +302,17 @@ def _row_to_dict(row: sqlite3.Row, decode: bool = True) -> dict[str, Any]:
     for col in _PATH_COLUMNS:
         if col in out:
             out[col] = resolve_path(out[col])
+    # A tag list is a list even when the column is NULL: callers render chips
+    # without having to decide what "no tags" looks like.
+    if not isinstance(out.get("tags"), list):
+        out["tags"] = []
+    # Rows written before the column existed got their date from the file's
+    # mtime -- that *is* source "file", so report it rather than a bare NULL.
+    # Anything else (a value written by a build that had a sidecar reader) is a
+    # date that did not come from the file: calling it "user" keeps a re-scan
+    # from putting the download time back over it.
+    source = out.get("match_date_source")
+    out["match_date_source"] = "file" if source in (None, "", "file") else "user"
     out["status_label"] = STATUS_LABELS.get(out.get("status") or "", out.get("status"))
     return out
 
@@ -312,7 +390,7 @@ def upsert_demo(
     Only keys in :data:`_WRITABLE` are honoured.  ``added_at`` is set once, on
     first insert, so re-discovering a file does not reshuffle the library.
     """
-    clean = {k: v for k, v in fields.items() if k in _WRITABLE and k != "path"}
+    clean = _prepare_fields(fields)
     path = store_path(path)
     for key in clean:
         if key in _PATH_COLUMNS:
@@ -342,7 +420,7 @@ def upsert_demo(
 
 
 def update_demo(demo_id: int, *, db_path: Optional[Path] = None, **fields: Any) -> bool:
-    clean = {k: v for k, v in fields.items() if k in _WRITABLE and k != "path"}
+    clean = _prepare_fields(fields)
     for key in clean:
         if key in _PATH_COLUMNS:
             clean[key] = store_path(clean[key])
@@ -527,6 +605,7 @@ def list_demos(
     statuses: Optional[Iterable[str]] = None,
     sources: Optional[Iterable[str]] = None,
     map_name: Optional[str] = None,
+    tag: Optional[str] = None,
     player: Optional[str] = None,
     steamid: Optional[str] = None,
     watched_only: bool = False,
@@ -540,6 +619,8 @@ def list_demos(
     ``player`` is a fuzzy name match (what the search box does); ``steamid`` is
     an exact roster match, which is what a player profile needs so that two
     people who share a nickname cannot bleed into each other's match list.
+    ``tag`` is an exact tag match, case-insensitive (a tag filter that matched
+    substrings would make ``pov`` also find ``POV-compilation``).
     """
     where: list[str] = []
     params: list[Any] = []
@@ -560,6 +641,7 @@ def list_demos(
             "OR IFNULL(players_json, '') LIKE ? "
             "OR IFNULL(team_a_name, '') LIKE ? OR IFNULL(team_b_name, '') LIKE ? "
             "OR IFNULL(server_name, '') LIKE ? "
+            "OR IFNULL(tags_json, '') LIKE ? "
             "OR EXISTS (SELECT 1 FROM json_each("
             "  CASE WHEN json_valid(players_json) THEN players_json ELSE '[]' END"
             ") p JOIN player_avatars pa "
@@ -567,7 +649,7 @@ def list_demos(
             "  WHERE IFNULL(pa.persona_name, '') LIKE ?))"
         )
         like = f"%{q}%"
-        params += [like] * 9
+        params += [like] * 10
 
     status_list = [s for s in (statuses or []) if s in ALL_STATUSES]
     if status_list:
@@ -582,6 +664,17 @@ def list_demos(
     if map_name:
         where.append("map_name = ?")
         params.append(map_name)
+
+    if tag:
+        # Exact, case-insensitive: a tag is a label the user typed, not a
+        # search term.  json_each over a malformed value throws, so the CASE
+        # keeps a hand-edited row from taking the whole page down.
+        where.append(
+            "EXISTS (SELECT 1 FROM json_each("
+            "  CASE WHEN json_valid(tags_json) THEN tags_json ELSE '[]' END"
+            ") t WHERE t.value = ? COLLATE NOCASE)"
+        )
+        params.append(str(tag).strip())
 
     if player:
         # roster is stored as JSON; a substring match is good enough and keeps
@@ -636,6 +729,23 @@ def distinct_maps(db_path: Optional[Path] = None) -> list[str]:
         ]
 
 
+def distinct_tags(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Every tag in the library, with how many demos carry it.
+
+    Grouped case-insensitively: the UI shows the spelling with the most matches,
+    so ``POV`` and ``pov`` are one row in the filter rather than two that each
+    find half the library.
+    """
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT MIN(t.value) AS tag, COUNT(*) AS n "
+            "FROM demo_files, json_each("
+            "  CASE WHEN json_valid(tags_json) THEN tags_json ELSE '[]' END"
+            ") t GROUP BY lower(t.value) ORDER BY n DESC, tag COLLATE NOCASE"
+        ).fetchall()
+    return [{"tag": r["tag"], "count": int(r["n"])} for r in rows]
+
+
 def stats(db_path: Optional[Path] = None) -> dict[str, Any]:
     with connect(db_path) as conn:
         by_status = {
@@ -660,6 +770,9 @@ def stats(db_path: Optional[Path] = None) -> dict[str, Any]:
         "by_status": by_status,
         "by_source": by_source,
         "maps": distinct_maps(db_path),
+        # The tag dropdown comes from the same call as the rest of the toolbar
+        # data, so switching a filter never needs a second round trip.
+        "tags": distinct_tags(db_path),
     }
 
 

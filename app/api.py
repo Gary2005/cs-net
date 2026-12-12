@@ -13,6 +13,7 @@ page.  The replay page then loads each demo through the visualizer's existing
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -22,7 +23,8 @@ from typing import Any, Optional
 from flask import Blueprint, jsonify, request, send_file
 
 from . import (
-    avatars, config, db, ingest, jobs, radar, storage, uploads, watched, watcher,
+    avatars, config, db, ingest, jobs, metadata, radar, storage, uploads, watched,
+    watcher,
 )
 
 bp = Blueprint(
@@ -177,6 +179,7 @@ def api_list():
         statuses=statuses,
         sources=sources,
         map_name=(request.args.get("map") or "").strip() or None,
+        tag=(request.args.get("tag") or "").strip() or None,
         player=(request.args.get("player") or "").strip() or None,
         steamid=(request.args.get("steamid") or "").strip() or None,
         watched_only=request.args.get("watched") == "1",
@@ -191,6 +194,17 @@ def api_list():
 @bp.get("/api/library/stats")
 def api_stats():
     return jsonify(db.stats())
+
+
+@bp.get("/api/library/tags")
+def api_tags():
+    """Every tag in the library with its match count, for the filter dropdown.
+
+    Computed from the rows rather than kept in a table of its own: a tag only
+    exists because some demo carries it, and a counter that can disagree with
+    the rows is a counter that will.
+    """
+    return jsonify({"tags": db.distinct_tags()})
 
 
 @bp.get("/api/library/demo/<int:demo_id>")
@@ -213,6 +227,11 @@ _EDITABLE = {
     "match_date": 32,
 }
 
+#: The one shape a hand-typed match date may take.  The card edits it with a
+#: date input, so anything else arrived from a script and is worth rejecting
+#: rather than storing a string the sort by date cannot order.
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 @bp.patch("/api/library/demo/<int:demo_id>")
 def api_update(demo_id: int):
@@ -232,6 +251,27 @@ def api_update(demo_id: int):
         if len(text) > limit:
             return _bad(f"{field} 超长（最多 {limit} 字）")
         updates[field] = text or None
+
+    # Tags are a *list* on the wire (the card edits chips), and a normalised list
+    # in the row: dedupe, trim, cap.  A comma-separated string is accepted too,
+    # because that is what a hand-written request and a pasted line look like.
+    if "tags" in body:
+        updates["tags"] = db.normalize_tags(body["tags"])
+
+    # A manually typed date is the only thing that outranks the file's mtime.
+    # Clearing it hands the field back to the file, which is what the field meant
+    # before the user touched it -- leaving a NULL behind would relabel the row
+    # "no date" instead of "download time".
+    if "match_date" in updates:
+        if updates["match_date"]:
+            if not _DATE_RE.fullmatch(updates["match_date"]):
+                return _bad("match_date 要写成 YYYY-MM-DD")
+            updates["match_date_source"] = "user"
+        else:
+            updates["match_date_source"] = "file"
+            path = row.get("path")
+            if path and Path(path).is_file():
+                updates["match_date"] = metadata.match_date_from_file(Path(path))
 
     # Swapping the two score columns is a common correction, so accept it here
     # rather than making the UI do two round trips.

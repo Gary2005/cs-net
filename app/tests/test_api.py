@@ -1127,6 +1127,52 @@ def test_no_double_extraction(c, tmp: Path) -> None:
         manager.stop(timeout=2.0)
 
 
+def test_tags_and_date(c, tmp: Path) -> None:
+    """标签和比赛日期：一处写入，列表 / 搜索 / 下拉都读得到。
+
+    这两样都是**用户手写**的注释，所以重点在「写进去之后还能不能找回来」：
+    标签要能筛选、能搜索、能在下拉里带计数；日期要记住来源，不能被下一次
+    扫描改回文件的下载时间。
+    """
+    print("\ntags")
+    did = seed(c, tmp, "tagged.dem")
+
+    r = c.patch(f"/api/library/demo/{did}",
+                json={"tags": ["POV", "残局", "pov"]}).get_json()
+    eq("tags are normalised (case-insensitive dedupe)", r["tags"], ["POV", "残局"])
+    r = c.patch(f"/api/library/demo/{did}", json={"tags": "clutch, 教学"}).get_json()
+    eq("a comma-separated string is accepted", r["tags"], ["clutch", "教学"])
+    eq("clearing works", c.patch(f"/api/library/demo/{did}",
+                                 json={"tags": []}).get_json()["tags"], [])
+
+    c.patch(f"/api/library/demo/{did}", json={"tags": ["clutch", "教学"]})
+    eq("list filters by tag", c.get("/api/library/list?tag=CLUTCH").get_json()["total"], 1)
+    eq("an unknown tag matches nothing",
+       c.get("/api/library/list?tag=nope").get_json()["total"], 0)
+    eq("the search box reaches tags",
+       c.get("/api/library/list", query_string={"q": "教学"}).get_json()["total"], 1)
+    tags = c.get("/api/library/tags").get_json()["tags"]
+    eq("tag counts", {t["tag"]: t["count"] for t in tags},
+       {"clutch": 1, "教学": 1})
+    eq("the stats strip carries the tag list",
+       {t["tag"] for t in c.get("/api/library/stats").get_json()["tags"]},
+       {"clutch", "教学"})
+
+    print("\nmatch date: file -> user -> file")
+    before = c.get(f"/api/library/demo/{did}").get_json()
+    eq("a seeded row starts on the file's date", before["match_date_source"], "file")
+    r = c.patch(f"/api/library/demo/{did}", json={"match_date": "2026-04-08"}).get_json()
+    eq("the typed date sticks", r["match_date"], "2026-04-08")
+    eq("and is marked as the user's", r["match_date_source"], "user")
+    eq("a date in another shape is refused",
+       c.patch(f"/api/library/demo/{did}", json={"match_date": "08/04/2026"}).status_code,
+       400)
+    r = c.patch(f"/api/library/demo/{did}", json={"match_date": None}).get_json()
+    eq("clearing hands the field back to the file", r["match_date_source"], "file")
+    check("and puts a date back instead of a NULL", r["match_date"] is not None,
+          str(r["match_date"]))
+
+
 def test_upload(c, tmp: Path) -> None:
     """Uploading demos: add, queue, and recognise what is already in the library.
 
@@ -1384,6 +1430,7 @@ def main() -> int:
         ("batch handoff", test_batch_handoff, True),
         ("players/avatars", test_players_api, True),
         ("player search", test_player_search, True),
+        ("tags and match date", test_tags_and_date, True),
         ("duplicate extraction", test_no_double_extraction, True),
         ("upload", test_upload, True),
         ("AI jobs in the drawer", test_ai_jobs_visible, True),

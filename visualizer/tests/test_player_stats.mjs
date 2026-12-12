@@ -161,7 +161,7 @@ const shape = await evaluate(`(() => {
     tile_tips: tiles.filter(t => t.hasAttribute('data-tip')).length,
     first_tip: (tiles[0] && tiles[0].getAttribute('data-tip')) || '',
     row_cells: firstRow
-      ? [...firstRow.querySelectorAll('td')].slice(8).map(td => ({
+      ? [...firstRow.querySelectorAll('td')].slice(9).map(td => ({
         text: td.textContent.trim(),
         tip: td.querySelector('[data-tip]')?.getAttribute('data-tip') || '',
       }))
@@ -174,34 +174,41 @@ const shape = await evaluate(`(() => {
 
 const pctOf = (a, b) => (b ? `${(Math.round(((a || 0) * 1000) / b) / 10).toFixed(1)}%` : '—');
 const expectTiles = [
+  String(totals.rating),
+  pctOf(totals.kast_num, totals.kast_rounds),
+  String(totals.impact),
   pctOf(totals.first_kills, totals.rounds),
   pctOf(totals.first_deaths, totals.rounds),
   pctOf(totals.openers, totals.duels),
   pctOf(totals.side_kills, totals.enemy_kills),
   pctOf(totals.side_deaths, totals.enemy_deaths),
   stats.smoke_ok === false ? '—' : pctOf(totals.smoke_kills, totals.enemy_kills),
+  String(totals.multi_kills),
+  pctOf(totals.clutch_wins, totals.clutch_tries),
+  pctOf(totals.trades, totals.deaths),
 ];
 
 check('两个页签：传统数据 / AI 数据',
   JSON.stringify(shape.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
   JSON.stringify(shape.tabs));
-check('六张合计卡片（首杀率 / 首死率 / 先手 / 侧背身杀 / 侧背身死 / 穿烟）',
+check('十二张合计卡片（评分 / KAST / Impact / 首杀 / 首死 / 先手 / 侧背身 / 穿烟 / 多杀 / 残局 / 补枪）',
   JSON.stringify(shape.labels)
-  === JSON.stringify(['首杀率', '首死率', '先手开枪', '侧背身击杀', '侧背身被击杀', '穿烟击杀']),
+  === JSON.stringify(['评分', 'KAST', 'Impact', '首杀率', '首死率', '先手开枪',
+    '侧背身击杀', '侧背身被击杀', '穿烟击杀', '多杀', '残局胜率', '补枪率']),
   JSON.stringify(shape.labels));
-check('每张卡片都能悬停看口径', shape.tile_tips === (stats.smoke_ok === false ? 5 : 6),
+check('每张卡片都能悬停看口径', shape.tile_tips === (stats.smoke_ok === false ? 11 : 12),
   String(shape.tile_tips));
 check('每场一行，和接口一致', shape.rows === (stats.matches || []).length,
   `${shape.rows} vs ${(stats.matches || []).length}`);
-check('卡片显示百分比（不是次数），且就是接口合计换算来的',
+check('卡片显示的值就是接口合计换算来的',
   JSON.stringify(shape.tiles) === JSON.stringify(expectTiles),
   `${JSON.stringify(shape.tiles)} vs ${JSON.stringify(expectTiles)}`);
 check('卡片悬停带样本数', /样本数\s*\d+/.test(shape.first_tip), shape.first_tip);
 check('明细表里的比例列也是百分比 + 悬停样本数',
-  shape.row_cells.length === 6
+  shape.row_cells.length === 7
   && shape.row_cells.every((c) => /^(\d+\.\d%|—)$/.test(c.text))
   && (stats.smoke_ok === false
-    ? shape.row_cells.slice(0, 5).every((c) => /样本数/.test(c.tip))
+    ? shape.row_cells.slice(0, 6).every((c) => /样本数/.test(c.tip))
     : shape.row_cells.every((c) => /样本数/.test(c.tip))),
   JSON.stringify(shape.row_cells));
 check('明细表头是「比赛 / 地图 / 回合 + 新指标」',
@@ -241,7 +248,7 @@ const align = await evaluate(`(() => {
 })()`);
 const numeric = align.cols.slice(3);
 check('数值列的表头和数值同一条右边线',
-  numeric.length === 11
+  numeric.length === 13
   && numeric.every((c) => c.tdAlign === 'right' && c.thAlign === 'right' && Math.abs(c.delta) <= 1),
   JSON.stringify(numeric.filter((c) => Math.abs(c.delta) > 1 || c.thAlign !== 'right')));
 check('「比赛 / 地图 / 回合」三列仍是左对齐的表头',

@@ -618,13 +618,17 @@ def test_ui_copy() -> None:
           all(w in lib_zh for w in ("库记录", ".csz", "缩略图")))
     check("the delete dialog does not lecture",
           "别删" not in lib_zh and "不影响任何事" not in lib_zh)
-    # A CS2 demo carries no wall-clock timestamp, so the only date available is
-    # the file's mtime.  It must not be dressed up as the match date.
-    check("the date is not offered as a match date", "比赛日期" not in html)
+    # A CS2 demo carries no wall-clock timestamp, so the only date a download
+    # offers is the file's mtime -- and the card must say 文件时间 for it.  Only
+    # the user's own edit (`match_date_source = "user"`) may be labelled 比赛日期,
+    # and the file-time tooltip must keep denying that it is the match date.
+    check("the date is not offered as a match date in static markup",
+          "比赛日期" not in html)
     check("the date is labelled 文件时间", "文件时间" in lib_zh)
-    # Every mention in the copy must be the negated one in the tooltip.
-    eq("the only mention of 比赛日期 in the zh table denies it",
-       lib_zh.count("比赛日期"), lib_zh.count("不是比赛日期"))
+    check("the file-time tooltip still denies being the match date",
+          "不是比赛日期" in lib_zh)
+    check("a corrected date gets its own 比赛日期 label",
+          lib_zh.count("比赛日期") > lib_zh.count("不是比赛日期"))
 
     check("no bold wedged into a sentence", "<b>" not in js)
 

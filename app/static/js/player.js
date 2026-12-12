@@ -420,18 +420,40 @@ function shareMatchRow(d) {
   };
 }
 
+/** 一份「每场统计」行 → 分享图最近比赛表的一行。 */
+function shareStatsRow(m) {
+  const s = m.stats || {};
+  return {
+    map: m.map || '',
+    rounds: m.rounds || s.rounds || 0,
+    kills: s.kills ?? null,
+    deaths: s.deaths ?? null,
+    assists: s.assists ?? null,
+    kd: s.kd ?? null,
+    adr: s.adr ?? null,
+    rating: s.rating ?? null,
+    kast: s.kast_pct ?? null,
+  };
+}
+
 function shareSpec() {
   const p = S.detail || {};
   const trad = PS.trad && PS.trad.ok ? PS.trad : null;
+  // 传统统计已经算过的话，整份合计直接拿来用（评分 / KAST / Impact 都在里面）；
+  // 没算过就退回库里的聚合 ， 那几个数只能来自记分板。
   // 胜率只有库里的聚合有（`sum_trad` 不算胜负，它只汇总选手自己的数），所以
   // 无论哪条路都用 `p.win_pct`：两份数据的比赛范围本来就是同一个。
-  const totals = {
-    matches: trad ? trad.totals.matches : p.matches,
+  const totals = trad ? {
+    ...trad.totals,
     win_pct: p.win_pct,
-    kd: trad ? trad.totals.kd : p.kd,
-    kpr: trad ? trad.totals.kpr : p.kpr,
-    adr: trad ? trad.totals.adr : p.adr,
-    hs_pct: trad ? trad.totals.hs_pct : p.hs_pct,
+    matches: trad.totals.matches ?? p.matches,
+  } : {
+    matches: p.matches,
+    win_pct: p.win_pct,
+    kd: p.kd,
+    kpr: p.kpr,
+    adr: p.adr,
+    hs_pct: p.hs_pct,
   };
   const ai = PS.ai && PS.ai.ok && PS.ai.totals ? PS.ai.totals : null;
   // 页头标题已经是 Steam 昵称或最新游戏内名字，名字那一行不要重复它
@@ -445,7 +467,10 @@ function shareSpec() {
     lastSeen: (p.last_seen || '').slice(0, 10),
     totals,
     aiTotals: ai,
-    recent: S.items.slice(0, 8).map(shareMatchRow),
+    // 最近比赛也优先用统计那一份：只有它带评分 / KAST。没算过就退回库列表。
+    recent: trad
+      ? (trad.matches || []).slice(0, 8).map(shareStatsRow)
+      : S.items.slice(0, 8).map(shareMatchRow),
     filename: displayName(p),
   };
 }
@@ -471,6 +496,9 @@ async function shareImage() {
 
 const PS = {
   tab: 'trad',
+  // 地图筛选：空字符串 = 全部地图。切换地图会把两份结果都作废（它们是**这张
+  // 地图**的统计），当前页签立刻重拉，另一个页签在切回去时才重拉。
+  map: '',
   // 传统统计和 AI 统计是两条独立的流：切页签时会同时跑着，所以结果、错误、
   // 进度和「最新一次请求」的序号都各存一份，互不覆盖。
   trad: null, tradErr: null, tradLoading: false, tradPct: 0, tradStage: '', tradSeq: 0,
@@ -502,22 +530,106 @@ function psError(msg, retryTab) {
     <button class="btn-glass" data-ps-retry="${retryTab}">${t('player.stats.retry')}</button></div>`;
 }
 
-/** 一块「大数字 + 小标题」的卡片；`tip` 是悬停解释的 i18n 键，`samples` 是样本数。 */
-function psTile(value, label, tip, samples) {
+/**
+ * 一块「大数字 + 小标题」的卡片；`tip` 是悬停解释的 i18n 键，`samples` 是样本数。
+ *
+ * `opts` 只影响样式，不影响结构：`cls` 加变体类（hero / mini / good / bad），
+ * `meter`（0~1）在主数字下面画一条量程条。`.v` / `.l` 两个节点必须原样保留，
+ * 渲染测试靠它们取数值和标签。
+ */
+function psTile(value, label, tip, samples, opts = {}) {
   const text = tip
     ? [t(tip), samples == null ? '' : t('replay.stats.ai.samples', { n: samples })]
       .filter(Boolean).join(' · ')
     : '';
-  return `<div class="tile${text ? ' has-tip' : ''}"${text ? ` data-tip="${esc(text)}"` : ''}>
+  const cls = ['tile', opts.cls || '', text ? 'has-tip' : ''].filter(Boolean).join(' ');
+  const meter = opts.meter == null ? '' : `<div class="meter" aria-hidden="true">
+      <i style="width:${Math.round(Math.max(0, Math.min(1, opts.meter)) * 100)}%"></i>
+      <span class="meter-tick"></span>
+    </div>
+    <div class="meter-scale" aria-hidden="true"><span>0</span><span>1.00</span><span>2</span></div>
+    <span class="hero-tag">HLTV 2.0</span>`;
+  return `<div class="${cls}"${text ? ` data-tip="${esc(text)}"` : ''}>
     <div class="v">${esc(value)}</div>
-    <div class="l">${esc(label)}</div>
+    <div class="l">${esc(label)}</div>${meter}
+  </div>`;
+}
+
+/** 地图下拉：接口每次都带回**全部**地图（`maps`），这样选了某张图之后还能切回别的。 */
+function renderMapOptions(payload) {
+  const sel = document.getElementById('pstats-map');
+  if (!sel) return;
+  const maps = (payload && payload.maps) || [];
+  const sig = maps.map((m) => `${m.map}:${m.matches}`).join(',');
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = `<option value="">${esc(t('player.stats.map.all'))}</option>` +
+      maps.map((m) => `<option value="${esc(m.map)}">${esc(m.map)} (${m.matches})</option>`).join('');
+  }
+  sel.value = PS.map;
+}
+
+/**
+ * 双边影响力：CT / T / 手枪局三张卡片。它们讲的是「换边之后我变了没有」，所以三张
+ * 并排、同一套读数，不做成分页或下拉。
+ */
+function sidesHTML(tot) {
+  const card = (kind, label, block) => {
+    const b = block || {};
+    const rounds = b.rounds || 0;
+    const wins = b.wins || 0;
+    const deaths = b.deaths || 0;
+    const win = rounds ? wins / rounds : 0;
+    const pct = rounds ? `${(Math.round(win * 1000) / 10).toFixed(1)}%` : '—';
+    const meta = rounds
+      ? [
+          `<span>${rounds} ${esc(t('player.stats.sides.rounds'))}</span>`,
+          `<span>ADR ${b.adr == null ? '—' : b.adr}</span>`,
+          `<span>K/D ${b.kd == null ? '—' : b.kd}</span>`,
+          `<span>${esc(t('player.stats.sides.survival'))} ${pctText(rounds - deaths, rounds)}</span>`,
+        ].join('')
+      : `<span class="dim">${esc(t('player.stats.noData'))}</span>`;
+    return `<div class="side-card ${kind}">
+      <div class="side-top">
+        <span class="side-name">${esc(label)}</span>
+        <span class="side-pct">${pct}<em>${esc(t('player.stats.sides.winRate'))}</em></span>
+      </div>
+      <div class="side-bar"><i style="width:${Math.round(win * 100)}%"></i></div>
+      <div class="side-meta">${meta}</div>
+    </div>`;
+  };
+  return `<div class="pstats-sides">
+    <div class="pstats-sides-head">
+      <span class="t">${esc(t('player.stats.sides.title'))}</span>
+      <span class="q" data-tip="${esc(t('player.stats.sides.tip'))}">?</span>
+      <span class="rule"></span>
+    </div>
+    <div class="side-cards">
+      ${card('ct', t('player.stats.sides.ct'), (tot.sides || {}).CT)}
+      ${card('t', t('player.stats.sides.t'), (tot.sides || {}).T)}
+      ${card('pistol', t('player.stats.sides.pistol'), tot.pistol)}
+    </div>
   </div>`;
 }
 
 function tradHTML(d) {
   const tot = d.totals || {};
   const noSmoke = d.smoke_ok === false;
-  const tiles = [
+  const rating = Number(tot.rating) || 0;
+
+  // 版式上分三层：头条（评分 + 量程条）、整体（KAST / Impact）、行为（对枪、
+  // 关键局面）。数字小的指标不再和评分一样大，一眼能看出主次。
+  const hero = psTile(String(tot.rating ?? '—'), t('replay.stats.col.rating'),
+    'replay.stats.tip.rating', tot.rounds,
+    { cls: `hero${rating >= 1.05 ? ' up' : rating < 0.9 ? ' down' : ''}`, meter: rating / 2 });
+  const heroSide = [
+    psTile(pctText(tot.kast_num, tot.kast_rounds), t('replay.stats.col.kast'),
+      'replay.stats.tip.kast', tot.kast_rounds, { cls: 'mini' }),
+    psTile(String(tot.impact ?? '—'), t('replay.stats.col.impact'),
+      'replay.stats.tip.impact', tot.rounds, { cls: 'mini' }),
+  ].join('');
+
+  const aimTiles = [
     psTile(pctText(tot.first_kills, tot.rounds), t('player.stats.col.firstKillRate'),
       'player.stats.tip.firstKillRate', tot.rounds),
     psTile(pctText(tot.first_deaths, tot.rounds), t('player.stats.col.firstDeathRate'),
@@ -531,32 +643,58 @@ function tradHTML(d) {
     noSmoke ? psTile('—', t('replay.stats.col.smokeKill'), null)
       : psTile(pctText(tot.smoke_kills, tot.enemy_kills), t('replay.stats.col.smokeKill'),
         'replay.stats.tip.smokeKill', tot.enemy_kills),
-  ];
+  ].join('');
+
+  const clutchTiles = [
+    // 多杀是"回合数"不是比例，悬停里给的是同一份定义的说明
+    psTile(String(tot.multi_kills ?? 0), t('replay.stats.col.multi'),
+      'replay.stats.tip.multi', null),
+    psTile(pctText(tot.clutch_wins, tot.clutch_tries), t('replay.stats.col.clutch'),
+      'replay.stats.tip.clutch', tot.clutch_tries),
+    psTile(pctText(tot.trades, tot.deaths), t('replay.stats.col.trade'),
+      'replay.stats.tip.trade', tot.deaths),
+  ].join('');
+
+  // 两列关键指标：表头带 `?`，数值加色，和旁边那些"参考列"分开。
+  const keyTh = (label, tipKey) =>
+    `<th class="has-tip key" data-tip="${esc(t(tipKey))}">${esc(label)}`
+    + `<span class="tip-q">?</span></th>`;
 
   const head = [
-    t('player.stats.col.match'), t('player.profile.maps.col.map'), t('player.stats.col.rounds'),
-    'K', 'D', 'A', 'K/D', 'ADR',
+    `<th>${esc(t('player.stats.col.match'))}</th>`,
+    `<th>${esc(t('player.profile.maps.col.map'))}</th>`,
+    `<th>${esc(t('player.stats.col.rounds'))}</th>`,
+    '<th>K</th>', '<th>D</th>', '<th>A</th>', '<th>K/D</th>', '<th>ADR</th>',
+    keyTh(t('replay.stats.col.rating'), 'replay.stats.tip.rating'),
+    keyTh(t('replay.stats.col.kast'), 'replay.stats.tip.kast'),
     tipTh(t('player.stats.col.firstKillRate'), 'player.stats.tip.firstKillRate'),
     tipTh(t('player.stats.col.firstDeathRate'), 'player.stats.tip.firstDeathRate'),
     tipTh(t('replay.stats.col.opener'), 'replay.stats.tip.opener'),
     tipTh(t('replay.stats.col.sideKill'), 'replay.stats.tip.sideKill'),
     tipTh(t('replay.stats.col.sideDeath'), 'replay.stats.tip.sideDeath'),
     tipTh(t('replay.stats.col.smokeKill'), 'replay.stats.tip.smokeKill'),
-  ].map((h, i) => (i >= 8 ? h : `<th>${esc(h)}</th>`)).join('');
+  ].join('');
+
+  // 表格一共 16 列；出错的那些行只写前 3 列，剩下的必须一次跨完，否则列会错位。
+  const REST_COLS = 13;
 
   const rows = (d.matches || []).map((m) => {
     const s = m.stats;
     const rounds = m.rounds || (s && s.rounds) || 0;
     if (!s) {
       return `<tr><td class="name">${esc(m.label)}</td><td>${esc(m.map || '—')}</td>
-        <td>${rounds}</td><td colspan="11" class="dim">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
+        <td>${rounds}</td><td colspan="${REST_COLS}" class="dim">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
     }
+    // 评分和回放页一样按好坏上色，KAST 用"关键指标"的青色。
+    const rcls = s.rating >= 1.05 ? ' good' : s.rating < 0.9 ? ' bad' : '';
     return `<tr>
       <td class="name">${esc(m.label)}</td>
       <td>${esc(m.map || '—')}</td>
       <td>${rounds}</td>
       <td>${s.kills}</td><td>${s.deaths}</td><td>${s.assists}</td>
       <td>${s.kd}</td><td>${s.adr}</td>
+      <td class="rating${rcls}">${s.rating}</td>
+      <td class="key">${rateCell(s.kast_num, s.kast_rounds)}</td>
       <td>${rateCell(s.first_kills, rounds)}</td>
       <td>${rateCell(s.first_deaths, rounds)}</td>
       <td>${rateCell(s.openers, s.duels)}</td>
@@ -573,7 +711,26 @@ function tradHTML(d) {
     : '';
 
   return `
-    <div class="stat-grid pstats-tiles">${tiles.join('')}</div>
+    <div class="pstats-hero">
+      ${hero}
+      <div class="pstats-hero-side">${heroSide}</div>
+    </div>
+    <div class="pstats-group">
+      <div class="pstats-group-head">
+        <span class="t">${esc(t('player.stats.group.aim'))}</span><span class="rule"></span>
+      </div>
+      <div class="stat-grid pstats-tiles">${aimTiles}</div>
+    </div>
+    <div class="pstats-group">
+      <div class="pstats-group-head">
+        <span class="t">${esc(t('player.stats.group.clutch'))}</span><span class="rule"></span>
+      </div>
+      <div class="stat-grid pstats-tiles cols-3">${clutchTiles}</div>
+    </div>
+    ${sidesHTML(tot)}
+    <div class="pstats-table-head">
+      <span class="t">${esc(t('player.stats.perMatch'))}</span><span class="rule"></span>
+    </div>
     <div class="pstats-scroll">
       <table class="mtable pstats-table">
         <thead><tr>${head}</tr></thead>
@@ -702,6 +859,9 @@ function switchStatsTab(tab) {
   }
   renderStatsSection();
   if (tab === 'ai' && !PS.ai && !PS.aiLoading && !PS.aiErr) loadAiStats();
+  // 传统数据平时是页面加载就拉好的；只有换了地图（结果被作废）之后才需要
+  // 在切回来时重拉，否则切页签会白白再算一遍整库。
+  if (tab === 'trad' && !PS.trad && !PS.tradLoading && !PS.tradErr) loadTradStats();
 }
 
 /** 两条统计请求共用的跑法（NDJSON 流 + 进度）。 */
@@ -723,8 +883,11 @@ async function runStats(kind) {
   PS[stageKey] = '';
   renderStatsSection();
   try {
+    const url = `/api/library/players/${encodeURIComponent(SID)}`
+      + `/${kind === 'trad' ? 'stats' : 'ai'}?progress=1`
+      + (PS.map ? `&map=${encodeURIComponent(PS.map)}` : '');
     const payload = await streamJson(
-      `/api/library/players/${encodeURIComponent(SID)}/${kind === 'trad' ? 'stats' : 'ai'}?progress=1`,
+      url,
       (ev) => {
         if (stale()) return;
         if (typeof ev.pct === 'number') PS[pctKey] = Math.max(PS[pctKey], Math.min(1, ev.pct));
@@ -744,6 +907,7 @@ async function runStats(kind) {
     );
     if (stale()) return;
     PS[kind] = payload;
+    renderMapOptions(payload);
   } catch (err) {
     if (stale()) return;
     PS[errKey] = err;
@@ -762,6 +926,20 @@ function bindStatsTabs() {
   document.querySelectorAll('.pstats-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchStatsTab(btn.dataset.tab));
   });
+  const mapSel = document.getElementById('pstats-map');
+  if (mapSel) {
+    mapSel.onchange = (e) => {
+      PS.map = e.target.value || '';
+      // 两份结果都是「这张地图」的，换图即作废。序号 +1 让还在跑的那条流
+      // 迟到的响应被 stale() 丢掉；loading 由这里手动清掉，界面不会卡在转圈。
+      PS.trad = null; PS.tradErr = null;
+      PS.ai = null; PS.aiErr = null;
+      PS.tradSeq += 1; PS.aiSeq += 1;
+      PS.tradLoading = false; PS.aiLoading = false;
+      renderStatsSection();
+      if (PS.tab === 'ai') loadAiStats(); else loadTradStats();
+    };
+  }
   $('player-stats').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-ps-retry]');
     if (!btn) return;

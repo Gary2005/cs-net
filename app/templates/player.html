@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.player">cs-net — 玩家档案</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/lib-static/css/library.css?v=20261207e">
-<link rel="stylesheet" href="/lib-static/css/players.css?v=20261118a">
+<link rel="stylesheet" href="/lib-static/css/library.css?v=20261212f">
+<link rel="stylesheet" href="/lib-static/css/players.css?v=20261212c">
 </head>
 <body data-steamid="{{ steamid }}">
 
@@ -59,6 +59,10 @@
   <section id="player-analysis" class="pblock">
     <div class="pblock-head">
       <h3 data-i18n="player.stats.title">数据统计</h3>
+      <select id="pstats-map" class="input select" data-i18n-title="player.stats.map.title"
+              title="只统计这张地图上的比赛">
+        <option value="" data-i18n="player.stats.map.all">全部地图</option>
+      </select>
       <div class="pstats-tabs" role="tablist">
         <button class="pstats-tab active" data-tab="trad" role="tab" aria-selected="true"
                 data-i18n="player.stats.tab.trad">传统数据</button>
@@ -103,6 +107,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/player.js?v=20261207e"></script>
+<script type="module" src="/lib-static/js/player.js?v=20261212d"></script>
 </body>
 </html>

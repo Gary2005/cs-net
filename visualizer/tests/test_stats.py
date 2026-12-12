@@ -256,6 +256,61 @@ def test_synthetic() -> None:
           empty["players"] == [] and empty["teams"] == [] and empty["per_round"] == [])
 
 
+# ── 双边影响力 / 手枪局 ───────────────────────────────────────────────────────────
+#
+# 合成数据正好是「打一回合就换边」，所以它同时是手枪局判定的一个用例：
+# 第一回合和换边后的那一回合是手枪局，两回合都不该被算成别的。
+
+def test_sides() -> None:
+    print("\n双边影响力 / 手枪局")
+    s = st.build_stats(synthetic_data(), smoke=False)
+    p0 = s["players"][0]
+
+    check("手枪局 = 第一回合 + 换边后的第一回合",
+          s["pistol_rounds"] == [0, 1], f"{s['pistol_rounds']}")
+    check("CT / T 的回合数加起来 == 出场回合数",
+          p0["sides"]["CT"]["rounds"] + p0["sides"]["T"]["rounds"] == p0["rounds"],
+          f"{p0['sides']} vs {p0['rounds']}")
+    check("第 1、3 回合站 CT", p0["sides"]["CT"]["rounds"] == 2, str(p0["sides"]["CT"]))
+    check("第 2 回合站 T", p0["sides"]["T"]["rounds"] == 1, str(p0["sides"]["T"]))
+    check("CT 赢了一回合，胜率 50%",
+          p0["sides"]["CT"]["wins"] == 1 and p0["sides"]["CT"]["win_pct"] == 50.0,
+          str(p0["sides"]["CT"]))
+    check("T 那一回合也赢了，胜率 100%",
+          p0["sides"]["T"]["wins"] == 1 and p0["sides"]["T"]["win_pct"] == 100.0,
+          str(p0["sides"]["T"]))
+    check("击杀按边分：CT 1 个、T 0 个",
+          p0["sides"]["CT"]["kills"] == 1 and p0["sides"]["T"]["kills"] == 0,
+          str([p0["sides"]["CT"]["kills"], p0["sides"]["T"]["kills"]]))
+    check("存活率：CT 两回合死了一次、T 那回合也死了",
+          p0["sides"]["CT"]["survival_pct"] == 50.0
+          and p0["sides"]["T"]["survival_pct"] == 0.0,
+          str([p0["sides"]["CT"]["survival_pct"], p0["sides"]["T"]["survival_pct"]]))
+    check("手枪局是两回合、赢了两回合",
+          p0["pistol"]["rounds"] == 2 and p0["pistol"]["wins"] == 2,
+          str(p0["pistol"]))
+
+    # 每个人每一边的回合数之和 == 这一边在这一场出现的回合数 × 人数
+    ct_total = sum(p["sides"]["CT"]["rounds"] for p in s["players"])
+    check("CT 那边的总回合数 = 站 CT 的人数 × 回合数", ct_total == 2 * 3,
+          f"{ct_total}")
+
+    print("\n手枪局判定的边界")
+    check("没有回合就没有手枪局", st.pistol_rounds([]) == [])
+    # 只录到一个半场：只认第一回合，别把第 13 回合的强起叫成手枪局
+    one_half = [{"teams": ["CT", "T"], "winner": "CT"} for _ in range(3)]
+    check("只录半场时手枪局是 [0]", st.pistol_rounds(one_half) == [0],
+          f"{st.pistol_rounds(one_half)}")
+    check("没有阵营信息时手枪局是 [0]",
+          st.pistol_rounds([{"teams": [], "winner": "T"}]) == [0])
+    # 加时不额外算手枪局：换边只在常规时间发生过一次
+    mr12 = ([{"teams": ["CT", "T"], "winner": "CT"} for _ in range(12)]
+            + [{"teams": ["T", "CT"], "winner": "T"} for _ in range(3)]
+            + [{"teams": ["CT", "T"], "winner": "CT"} for _ in range(3)])
+    check("MR12 的手枪局是第 1 和第 13 回合", st.pistol_rounds(mr12) == [0, 12],
+          f"{st.pistol_rounds(mr12)}")
+
+
 # ── 热身 ────────────────────────────────────────────────────────────────────
 #
 # 对战平台（5E）会把赛前热身整段录进 demo，而**热身和第一回合都报
@@ -295,6 +350,102 @@ def warmup_data() -> dict:
             },
         }],
     }
+
+
+def _round(teams, winner, lo, kills, hi=None):
+    """一个只有击杀事件、没有伤害事件的回合（不碰地图几何）。"""
+    return {"teams": teams, "winner": winner, "ticks": [lo, hi or lo + 100],
+            "round_seconds": [0.0, 20.0],
+            "events": {"kills": kills, "damage": []}}
+
+
+def _kill(t, a, v, **extra):
+    event = {"t": t, "a": a, "v": v, "as": -1, "w": 1, "hs": False, "dmg": 100}
+    event.update(extra)
+    return event
+
+
+def test_scoreboard() -> None:
+    """KAST / 多杀 / 残局 / 补枪 / 评分。"""
+    def eq(name, got, want):
+        check(name, got == want, f"got {got!r}, want {want!r}")
+
+    print("\nKAST / 多杀 / 残局 / 补枪")
+    players = [{"steamid": str(i), "name": f"P{i}"} for i in range(4)]
+    data = {
+        "players": players,
+        "meta": {"tickrate": 64.0, "map": "de_test"},
+        "rounds": [
+            # R1：0 杀 2；3 反杀 0（0 的阵亡被 1 补掉）；1 杀 3 → CT 赢
+            _round(["CT", "CT", "T", "T"], "CT", 100, [
+                _kill(100, 0, 2), _kill(110, 3, 0), _kill(120, 1, 3)]),
+            # R2：换边后 T 赢，CT 两人被逐个击杀，没人补枪
+            _round(["T", "T", "CT", "CT"], "T", 300, [
+                _kill(300, 0, 2), _kill(310, 1, 3)]),
+        ],
+    }
+    s = st.build_stats(data, smoke=False)
+    p = {x["name"]: x for x in s["players"]}
+
+    check("KAST 的分母是在场回合数", p["P0"]["kast_rounds"] == 2, str(p["P0"]["kast_rounds"]))
+    check("P0 两回合都记进 KAST", p["P0"]["kast_pct"] == 100.0, str(p["P0"]))
+    check("P2 第一回合是被补掉的（T），第二回合什么都没做", p["P2"]["kast_pct"] == 50.0,
+          str(p["P2"]["kast_pct"]))
+    eq("被补掉的阵亡数", p["P0"]["trades"], 1)
+    eq("补枪率 = 被补掉 / 阵亡", p["P0"]["trade_pct"], 100.0)
+    eq("P3 的阵亡没有被补", p["P3"]["trades"], 0)
+    eq("残局：P1 一个人打 1v1 赢了", (p["P1"]["clutch_wins"], p["P1"]["clutch_tries"]), (1, 1))
+    eq("残局：P3 两次都是 1v2", (p["P3"]["clutch_wins"], p["P3"]["clutch_tries"]), (0, 2))
+    eq("多杀：这两回合最多一杀", p["P0"]["multi_kills"], 0)
+    check("评分落在合理区间（0 < rating < 3）", 0 < p["P0"]["rating"] < 3, str(p["P0"]["rating"]))
+    check("Impact 按公式算（0 助攻、0.5 KPR 的 P2 低于基线，为负）",
+          p["P2"]["impact"] < 0, str(p["P2"]["impact"]))
+
+    print("\n多杀档位")
+    five = [_kill(100 + i * 5, 0, 5 + i) for i in range(5)]
+    data5 = {
+        "players": [{"steamid": str(i), "name": f"P{i}"} for i in range(10)],
+        "meta": {"tickrate": 64.0, "map": "de_test"},
+        "rounds": [
+            _round(["CT"] * 5 + ["T"] * 5, "CT", 100, five),
+            _round(["CT"] * 5 + ["T"] * 5, "CT", 300,
+                   [_kill(300, 1, 5), _kill(310, 1, 6), _kill(320, 1, 7)]),
+        ],
+    }
+    s5 = st.build_stats(data5, smoke=False)
+    q = {x["name"]: x for x in s5["players"]}
+    eq("五杀单独一档", (q["P0"]["multi_5"], q["P0"]["multi_kills"]), (1, 1))
+    eq("三杀单独一档", (q["P1"]["multi_3"], q["P1"]["multi_kills"]), (1, 1))
+    eq("两杀档不会被三杀带出来", q["P1"]["multi_2"], 0)
+    check("五杀的评分高于三杀的", q["P0"]["rating"] > q["P1"]["rating"],
+          f'{q["P0"]["rating"]} vs {q["P1"]["rating"]}')
+
+    print("\n补枪的 5 秒窗口")
+    span = int(st.TRADE_WINDOW_SEC * 64)
+    inside = {
+        "players": players,
+        "meta": {"tickrate": 64.0, "map": "de_test"},
+        "rounds": [_round(["CT", "CT", "T", "T"], "CT", 100, [
+            _kill(100, 2, 0),                      # 2 杀 0
+            _kill(100 + span - 1, 1, 2),           # 1 在窗口内补掉 2
+        ], hi=100 + span + 10)],
+    }
+    eq("窗口内：算被补", st.build_stats(inside, smoke=False)["players"][0]["trades"], 1)
+    outside = {
+        "players": players,
+        "meta": {"tickrate": 64.0, "map": "de_test"},
+        "rounds": [_round(["CT", "CT", "T", "T"], "CT", 100, [
+            _kill(100, 2, 0),
+            _kill(100 + span + 1, 1, 2),           # 晚了一 tick
+        ], hi=100 + span + 10)],
+    }
+    eq("窗口外：不算被补", st.build_stats(outside, smoke=False)["players"][0]["trades"], 0)
+
+    print("\n评分公式")
+    from visualizer import rating as rt
+    eq("Impact = 2.13×KPR + 0.42×APR − 0.41", round(rt.impact(1.0, 0.0), 2), 1.72)
+    eq("Rating 用百分数 KAST", round(rt.rating(100.0, 1.0, 0.0, 1.72, 100.0), 2), 1.98)
+    eq("极端数据不会给出负分", rt.rating(0.0, 0.0, 1.0, -0.41, 0.0), 0.0)
 
 
 def test_warmup() -> None:
@@ -667,6 +818,8 @@ def test_assist_team_rule() -> None:
 
 def main() -> int:
     test_synthetic()
+    test_sides()
+    test_scoreboard()
     test_warmup()
     test_extras()
     test_assist_team_rule()

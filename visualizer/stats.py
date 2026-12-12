@@ -84,6 +84,24 @@ A 对 B 打出一个侧背身，就给 A 的 ``side_kills`` +1、同时给 B 的
 （实测 24 回合的整场 ≈ 0.6~1.5 s，首次还要加 1~3 s 建地图 BVH）。所以它是**懒加载 +
 可失败**的：地图不认识 / 没装 numba 时 ``smoke_ok = False``，前端那一列显示 "—"，
 其余指标照常 —— 传统统计不能因为一个可选列整块不可用。
+
+KAST / 多杀 / 残局 / 补枪 / 评分
+--------------------------------
+这一组只看**本回合内**的击杀（``tick <= ticks[-1]``）：回合结束之后那几秒的收尾
+交火不改写"谁活到了最后"，拿它算 KAST 等于把已经结束的回合重新判一遍。
+
+* **KAST**：一个回合里只要满足一条就算 —— 有击杀（K）、有助攻（A）、活到回合结束
+  （S，即本回合没有阵亡事件）、或者阵亡**被补掉**（T）。分母是这个人**在场**的
+  回合数，不是整场回合数：替补只打半场时用全场回合数当分母会把他拉低。
+* **被补掉（traded）**：凶手在 5 秒（``TRADE_WINDOW_SEC``）内被受害者的队友打死。
+  队友误杀、自杀、世界伤害没有"凶手"，都不算。
+* **多杀**：一回合 2 / 3 / 4 / 5 杀（5 是"五杀及以上"）各自计数；``multi_kills``
+  是"至少两杀"的回合数，等于四档之和。
+* **残局**：本队只剩一个人、且还有敌人活着的那一刻，剩下的那个人就是主角
+  （同一个 tick 多人阵亡按结算完处理）。赢了记 ``clutch_wins``，进入这种局面记
+  ``clutch_tries``。已经没人可打的不算残局。
+* **Rating / Impact**：HLTV 2.0 的公开公式，见 :mod:`visualizer.rating`。**是近似**：
+  本项目的 ADR 按剩余血量截断，比 HLTV 的名义伤害累加低 20% 左右，所以分数会略低。
 """
 
 from __future__ import annotations
@@ -93,6 +111,8 @@ import time
 from typing import Any, Optional
 
 import numpy as np
+
+from . import rating as rating_formula
 
 #: 空手/世界造成的伤害在事件里没有攻击者（``a == -1``）；自伤（``a == v``，自己的
 #: 火 / 雷 / 摔）两边都不算 —— 它既不是"输出"，也不该记成"被打"。
@@ -104,6 +124,144 @@ SIDE_BACK_DEG = 40.0
 
 #: 先手开枪 / 侧背身的观察窗口（秒）：死亡前这么久之内的事件才看。
 KILL_WINDOW_SEC = 4.0
+
+#: 补枪窗口（秒）：队友在这段时间内打死凶手，这次阵亡就算「被换掉」。
+#: HLTV 的 KAST 里的 T（traded）用的是 5 秒，这里跟着它走。
+TRADE_WINDOW_SEC = 5.0
+
+#: 多杀的档位（一回合内的击杀数）。5 = 五杀及以上。
+MULTI_BUCKETS: tuple[int, ...] = (2, 3, 4, 5)
+
+#: 双边影响力统计的两个桶。顺序也决定前端表格的行序（先 CT、再 T）。
+SIDES: tuple[str, str] = ("CT", "T")
+
+
+def _pct(num: float, den: float) -> float:
+    """0~100 的百分数；分母为 0 时是 0.0（和 ``build_stats`` 里的口径一致）。"""
+    return round(num * 100.0 / den, 1) if den else 0.0
+
+
+def pistol_rounds(rounds: list[dict]) -> list[int]:
+    """手枪局的回合下标：第一回合，以及**换边之后的第一回合**。
+
+    换边位置是从数据里读出来的（第一个「多数选手换了边」的回合），不是写死
+    的第 12 回合：半场长度是 MR12 还是 MR15、demo 是不是从中途开始录的，都会
+    让写死的 12 变成错的那个。加时不算 —— 加时每人发 $10,000，没有手枪局。
+
+    只有一个半场（或没有任何一边的信息）时只认第一回合：宁可少算，也不要
+    把第 13 回合的强起局叫成手枪局。
+    """
+    if not rounds:
+        return []
+    first = {i: _side(rounds[0], i) for i in range(len(rounds[0].get("teams") or []))}
+    known = [i for i, side in first.items() if side in SIDES]
+    if not known:
+        return [0]
+    half = len(known) / 2.0
+    for ri in range(1, len(rounds)):
+        changed = sum(
+            1 for i in known
+            if _side(rounds[ri], i) in SIDES and _side(rounds[ri], i) != first[i]
+        )
+        if changed >= half:
+            return [0, ri]
+    return [0]
+
+
+def _blank_block(n: int) -> dict[str, list[int]]:
+    return {"rounds": [0] * n, "wins": [0] * n, "kills": [0] * n,
+            "deaths": [0] * n, "damage": [0] * n}
+
+
+def _block_view(block: dict[str, list[int]], i: int) -> dict[str, Any]:
+    """一个桶（某一边 / 手枪局）在选手 ``i`` 上的可读数字。"""
+    rounds = block["rounds"][i]
+    wins = block["wins"][i]
+    kills = block["kills"][i]
+    deaths = block["deaths"][i]
+    damage = block["damage"][i]
+    return {
+        "rounds": rounds,
+        "wins": wins,
+        "win_pct": _pct(wins, rounds),
+        "kills": kills,
+        "deaths": deaths,
+        "damage": damage,
+        "kd": round(kills / deaths, 2) if deaths else float(kills),
+        "kpr": round(kills / rounds, 2) if rounds else 0.0,
+        "adr": round(damage / rounds, 1) if rounds else 0.0,
+        # 活到回合结束的比例：一回合一条命，所以「没死」就等于「活下来」。
+        "survival_pct": _pct(rounds - deaths, rounds),
+    }
+
+
+def _traded_deaths(kills: list[dict], rnd: dict, n: int, span: float) -> set[int]:
+    """哪些阵亡**被补掉了**：凶手随后被受害者的队友打死。
+
+    ``kills`` 是本回合内（``tick <= ticks[-1]``）的击杀列表；顺序不假设，
+    时间差按事件自己的 ``t`` 算。``span`` 是补枪窗口，单位 tick。只认敌人之间
+    的击杀：队友误杀、自杀、世界伤害没有「凶手」，也就谈不上补枪。
+    """
+    out: set[int] = set()
+    for i, kill in enumerate(kills):
+        a, v = _idx(kill.get("a")), _idx(kill.get("v"))
+        if not (0 <= a < n and 0 <= v < n) or a == v:
+            continue
+        sa, sv = _side(rnd, a), _side(rnd, v)
+        if sa == "?" or sv == "?" or sa == sv:
+            continue
+        t0 = int(kill.get("t") or 0)
+        for later in kills[i + 1:]:
+            delta = int(later.get("t") or 0) - t0
+            # 不 break：一回合最多十条击杀，宁可多扫一遍，也不假设事件一定
+            # 按 tick 排好序（`pre` / `post` 混在一起时曾经踩过）。
+            if delta < 0 or delta > span:
+                continue
+            la, lv = _idx(later.get("a")), _idx(later.get("v"))
+            if lv != a or not (0 <= la < n):
+                continue
+            # 补枪的人必须在受害者这一边，而且不能是凶手本人
+            if la != v and _side(rnd, la) == sv:
+                out.add(v)
+                break
+    return out
+
+
+def _last_alive(rnd: dict, kills: list[dict], n: int) -> list[tuple[int, int]]:
+    """这一回合的残局：``[(最后一个活着的选手, 当时还活着的敌人数)]``。
+
+    残局从「本队只剩一个人」那一刻开始算：把本队的阵亡按 tick 排好，数到
+    第 ``队伍人数-1`` 个的时候，剩下的那个人就是残局主角，敌人数按同一时刻
+    已经阵亡的敌人扣掉。同一 tick 上多人同时阵亡时按"这一 tick 结算完"处理。
+
+    已经没人可打的（敌人在那一刻已经全死）不算残局：那是回合已经赢了，
+    不是 1vN。每队最多一条，因为一个回合只会进入一次「剩一个人」的状态。
+    """
+    out: list[tuple[int, int]] = []
+    deaths = sorted((int(k.get("t") or 0), _idx(k.get("v"))) for k in kills)
+    for side in SIDES:
+        members = [i for i in range(n) if _side(rnd, i) == side]
+        enemies = [i for i in range(n) if _side(rnd, i) not in (side, "?")]
+        if len(members) < 2 or not enemies:
+            continue
+        by_tick: dict[int, list[int]] = {}
+        for t, v in deaths:
+            if v in members:
+                by_tick.setdefault(t, []).append(v)
+        dead: set[int] = set()
+        for t in sorted(by_tick):
+            dead.update(by_tick[t])
+            if len(dead) < len(members) - 1:
+                continue
+            alive = [m for m in members if m not in dead]
+            if len(alive) != 1:
+                break                       # 同一 tick 全灭：没有残局主角
+            enemy_left = sum(1 for tt, v in deaths if tt <= t and v in enemies)
+            left = len(enemies) - enemy_left
+            if left > 0:
+                out.append((alive[0], left))
+            break
+    return out
 
 
 def _idx(value: Any) -> int:
@@ -500,7 +658,12 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
                        openers, opener_pct,
                        side_kills, side_kill_pct,
                        side_deaths, side_death_pct,
-                       smoke_kills, smoke_kill_pct}, ...],
+                       smoke_kills, smoke_kill_pct,
+                       kast_num, kast_rounds, kast_pct,
+                       multi_kills, multi_2..multi_5,
+                       clutch_wins, clutch_tries, clutch_pct,
+                       trades, trade_pct, impact, rating,
+                       sides: {"CT": {...}, "T": {...}}, pistol: {...}}, ...],
           "teams":   [{idx, label, score, side0, players: [下标...]}, ...],
           "per_round": [{idx, id, winner, end_reason, duration,
                          kills: [...], deaths: [...],
@@ -534,6 +697,12 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
 
     新指标的口径见模块 docstring；比例类字段（``*_pct``）是 0~100 的百分数，
     分母为 0 时是 0.0（不是 "—"：前端还有分子 / 分母可以显示成 "0/0"）。
+
+    双边影响力（``sides``）和手枪局（``pistol``）是**同一批回合换个分母**：每个回合
+    的 K / D / 伤害按选手当时站的那一边进桶，换边之后自然分开；手枪局再单独
+    取一份（哪两个回合算手枪局见 :func:`pistol_rounds`）。所以
+    ``sides.CT.rounds + sides.T.rounds == 这位选手出场的回合数``，
+    而 ``pistol.rounds`` 是其中一个子集 —— 两个数不相等是正常的。
 
     热身不算：每一回合只看 ``tick >= ticks[0]`` 的事件。``.csz`` 里事件是按
     ``total_rounds_played`` 分桶的，而热身也报第 0 回合，所以第一回合的击杀
@@ -570,6 +739,23 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
 
     # 新指标的累计（和每回合的数组是同一份数据，最后再拼比例）
     totals = _blank_extras(n)
+
+    # 双边影响力（CT / T 各一份）与手枪局的累计。三份都是「回合数 / 胜场 / K / D / 伤害」，
+    # 最后按选手拼成可读的比例（见 `_block_view`）。
+    side_acc = {side: _blank_block(n) for side in SIDES}
+    pistol_acc = _blank_block(n)
+    pistol_set = set(pistol_rounds(rounds))
+
+    # KAST / 多杀 / 残局 / 补枪。KAST 的分母是这个人**在场**的回合数
+    # （`kast_rounds`），不是整场比赛的回合数：替补只打了半场的话，用全场回合数
+    # 当分母会把 KAST 拉低，那是分母的错，不是他的错。
+    kast_num = [0] * n
+    kast_rounds = [0] * n
+    multi = {bucket: [0] * n for bucket in MULTI_BUCKETS}
+    multi_kills = [0] * n
+    clutch_wins = [0] * n
+    clutch_tries = [0] * n
+    trades = [0] * n
 
     # 穿烟要建地图几何：地图不认识 / 没装 numba 就整块降级，不影响其余指标
     probe: Optional[_Smoke] = None
@@ -611,11 +797,28 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
         # 的承伤天然满足 0 ≤ 承伤 ≤ 100（没死的人也能挨打，只是掉不到 0）。
         slot = [100] * n
 
+        # 本回合内（采样范围内）的击杀，给 KAST / 多杀 / 残局 / 补枪用。
+        # `post` 事件（回合结束后、下一回合开始前的交火）不算：那些击杀不改变
+        # 「谁活到了这一回合结束」，拿来算 KAST 会把已经结束的回合重新改写一遍。
+        rk_in = [0] * n
+        rd_in = [0] * n
+        ra_in = [0] * n
+        kills_in: list[dict] = []
+        round_hi = int(ticks[-1]) if ticks else None
+
         for k in events.get("kills") or []:
             if before_round(k):
                 warmup["kills"] += 1
                 continue
             a, v, s = _idx(k.get("a")), _idx(k.get("v")), _idx(k.get("as"))
+            t = k.get("t")
+            inside = round_hi is None or (t is not None and int(t) <= round_hi)
+            if inside:
+                kills_in.append(k)
+                if 0 <= a < n and a != v:
+                    rk_in[a] += 1
+                if 0 <= v < n:
+                    rd_in[v] += 1
             # 自杀（a == v）在记分板上只算死亡、不算击杀。两个回合之间的
             # `post` 击杀（extract 归到上一回合）照常计入 KDA。
             if 0 <= a < n and a != v:
@@ -632,6 +835,8 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
                 sa, sv = _side(rnd, s), _side(rnd, v)
                 if sa != "?" and sa != sv:
                     assists[s] += 1
+                    if inside:
+                        ra_in[s] += 1
 
         for d in events.get("damage") or []:
             if before_round(d):
@@ -676,6 +881,53 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
             for i in range(n):
                 totals[key][i] += extra[key][i]
 
+        # 双边影响力 / 手枪局：同一回合的 K / D / 伤害按选手**这一回合站的那一边**
+        # 累计。换边之后同一个选手的数字会进另一个桶 —— 那正是要分开看的东西。
+        # 口径和上面的合计完全一致（含回合结束后的收尾交火），所以两边的数字
+        # 能对得上账。
+        winner = str(rnd.get("winner") or "").strip().upper()
+        in_pistol = ri in pistol_set
+        for i in range(n):
+            side = _side(rnd, i)
+            if side not in side_acc:
+                continue
+            bucket = side_acc[side]
+            bucket["rounds"][i] += 1
+            if winner == side:
+                bucket["wins"][i] += 1
+            bucket["kills"][i] += rk[i]
+            bucket["deaths"][i] += rd[i]
+            bucket["damage"][i] += r_dealt[i]
+            if in_pistol:
+                pistol_acc["rounds"][i] += 1
+                if winner == side:
+                    pistol_acc["wins"][i] += 1
+                pistol_acc["kills"][i] += rk[i]
+                pistol_acc["deaths"][i] += rd[i]
+                pistol_acc["damage"][i] += r_dealt[i]
+
+        # KAST / 多杀 / 残局 / 补枪：只用**本回合内**的击杀（`kills_in`）。
+        # 回合结束之后那几秒的收尾交火不改写"谁活到了最后"，所以不能进这几个
+        # 指标 —— 但 K/D 和伤害要收（记分板就是那么算的）。
+        traded = _traded_deaths(kills_in, rnd, n, TRADE_WINDOW_SEC * tickrate)
+        clutches = _last_alive(rnd, kills_in, n)
+        for i in range(n):
+            if _side(rnd, i) not in SIDES:
+                continue
+            kast_rounds[i] += 1
+            if rk_in[i] or ra_in[i] or rd_in[i] == 0 or i in traded:
+                kast_num[i] += 1
+            if rk_in[i] >= 2:
+                multi_kills[i] += 1
+                multi[min(rk_in[i], 5)][i] += 1
+        for victim in traded:
+            if _side(rnd, victim) in SIDES:
+                trades[victim] += 1
+        for player, _enemies in clutches:
+            clutch_tries[player] += 1
+            if winner == _side(rnd, player):
+                clutch_wins[player] += 1
+
         secs = rnd.get("round_seconds") or []
         per_round.append({
             "idx": ri,
@@ -699,6 +951,16 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
         ek, ed = totals["enemy_kills"][i], totals["enemy_deaths"][i]
         sk, sd = totals["side_kills"][i], totals["side_deaths"][i]
         smk = totals["smoke_kills"][i]
+        # 评分用**没四舍五入**的比率算，显示的时候再收：HLTV 的公式里 KPR 差
+        # 0.01 会让 Rating 差 0.004，拿两位小数当输入会让一串人的分数互相压线。
+        kpr_raw = k / r_total if r_total else 0.0
+        dpr_raw = d / r_total if r_total else 0.0
+        apr_raw = a / r_total if r_total else 0.0
+        adr_raw = dealt[i] / r_total if r_total else 0.0
+        kast_pct = pct(kast_num[i], kast_rounds[i])
+        impact_value = rating_formula.impact(kpr_raw, apr_raw)
+        rating_value = rating_formula.rating(kast_pct, kpr_raw, dpr_raw,
+                                             impact_value, adr_raw)
         players.append({
             "idx": i,
             "steamid": str(p.get("steamid") or ""),
@@ -729,6 +991,27 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
             "side_death_pct": pct(sd, ed),
             "smoke_kills": smk,
             "smoke_kill_pct": pct(smk, ek),
+            # ── KAST / 多杀 / 残局 / 补枪 / 评分 ─────────────────────────
+            "kast_num": kast_num[i],
+            "kast_rounds": kast_rounds[i],
+            "kast_pct": kast_pct,
+            "multi_kills": multi_kills[i],
+            "multi_2": multi[2][i],
+            "multi_3": multi[3][i],
+            "multi_4": multi[4][i],
+            "multi_5": multi[5][i],
+            "clutch_wins": clutch_wins[i],
+            "clutch_tries": clutch_tries[i],
+            "clutch_pct": pct(clutch_wins[i], clutch_tries[i]),
+            "trades": trades[i],
+            "trade_pct": pct(trades[i], d),
+            # 近似 HLTV 2.0：ADR 是本项目"按剩余血量截断"的口径，所以比 HLTV
+            # 页面上的略低，见 visualizer/rating.py。
+            "impact": round(impact_value, 2),
+            "rating": round(rating_value, 2),
+            # ── 双边影响力 / 手枪局（按选手当时站的那一边分桶）────────────────
+            "sides": {side: _block_view(side_acc[side], i) for side in SIDES},
+            "pistol": _block_view(pistol_acc, i),
         })
 
     teams = []
@@ -749,6 +1032,9 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
         "players": players,
         "teams": teams,
         "per_round": per_round,
+        # 哪几个回合算手枪局（0 起的下标）：前端在悬停里写「第 1 / 13 回合」，
+        # 和「为什么这两个回合单独算」用的是同一份数据，不会两处各猜一次。
+        "pistol_rounds": sorted(pistol_set),
         "smoke_ok": bool(smoke_ok),
         # 被排除在统计之外的热身事件（回合开始之前发生的）。> 0 说明这份 demo
         # 的平台录了热身，前端拿它解释"为什么我这里的 K/D 和对战平台不一样"。

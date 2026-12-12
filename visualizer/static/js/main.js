@@ -71,7 +71,7 @@ import { createAiChart } from './ai-chart.js';
 // 中英文案。`t()` 取当前语言的字符串，`data-i18n*` 由这个模块在加载时统一刷。
 import { t } from './i18n/index.js';
 // 统计表头上的「?」解释 —— 和玩家页共用同一份（tips.js），别各写一遍。
-import { mountTips, tipTh } from './tips.js';
+import { mountTips, tipTh, tipAttr } from './tips.js';
 // NDJSON 流（AI 回合预测 / 整场统计）—— 和玩家页共用同一份解析
 import { streamJson } from './ndjson.js';
 // 分享图（canvas 画一张 PNG）。和玩家页共用同一份实现，见该文件的文件头。
@@ -823,15 +823,18 @@ function summaryTable(teams) {
     const rows = team.rows.map((p) => {
       const diff = p.kills - p.deaths;
       const dcls = diff > 0 ? 'good' : diff < 0 ? 'bad' : '';
+      // 评分是这一行最该先看到的数：>=1.05 绿、<0.9 红（HLTV 的口径下 1.00 是平均）。
+      const rcls = p.rating >= 1.05 ? ' good' : p.rating < 0.9 ? ' bad' : '';
       return `<tr>
         ${statsNameCell(p, cls)}
         <td>${p.kills}</td><td>${p.deaths}</td><td>${p.assists}</td>
         <td class="${dcls}">${diff > 0 ? '+' : ''}${diff}</td>
         <td>${p.kd}</td><td>${p.adr}</td><td>${p.kpr}</td>
+        <td class="key">${p.kast_pct}%</td><td class="rating${rcls}">${p.rating}</td>
         <td>${p.hs_pct}%</td><td>${p.damage}</td><td>${p.damage_taken}</td>
       </tr>`;
     }).join('');
-    return statsTeamHead(team, 11) + rows;
+    return statsTeamHead(team, 13) + rows;
   }).join('');
 }
 
@@ -944,7 +947,10 @@ function tradBody(s, teams) {
       <table class="stats-table stats-summary">
         <thead><tr>
           <th>${t('replay.stats.player')}</th><th>K</th><th>D</th><th>A</th><th>+/-</th><th>K/D</th>
-          <th>ADR</th><th>KPR</th><th>${t('replay.stats.hs')}</th><th>${t('replay.stats.damage')}</th><th>${t('replay.stats.damageTaken')}</th>
+          <th>ADR</th><th>KPR</th>
+          <th ${tipAttr('replay.stats.tip.kast')} class="key">${t('replay.stats.col.kast')}%</th>
+          <th ${tipAttr('replay.stats.tip.rating')} class="key">${t('replay.stats.col.rating')}</th>
+          <th>${t('replay.stats.hs')}</th><th>${t('replay.stats.damage')}</th><th>${t('replay.stats.damageTaken')}</th>
         </tr></thead>
         <tbody>${summaryTable(teams)}</tbody>
       </table>
@@ -1227,6 +1233,8 @@ function shareMatchSpec() {
         headshots: p.headshots,
         kd: p.kd,
         adr: p.adr,
+        rating: p.rating,
+        kast_pct: p.kast_pct,
         ai: aiByIdx.get(Number(i)) || null,
       };
     }),

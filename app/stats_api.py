@@ -42,7 +42,9 @@ bp = Blueprint("stats", __name__)
 #: 2: 热身击杀不再算进第一回合（平台录了热身的 demo，K/D 会变）。
 #: 3: 两个回合之间的有效交火计入上一回合；自杀不再算击杀。
 #: 4: 队友误伤、再由对面补掉的"助攻"不再计入（和游戏记分板一致）。
-TRAD_VERSION = 4
+#: 5: 增加双边影响力（CT / T）与手枪局的分桶；旧缓存没有这两块，必须重算。
+#: 6: 增加 KAST / 多杀 / 残局 / 补枪 / 评分（Rating、Impact）。
+TRAD_VERSION = 6
 
 #: 跨场求和时直接相加的字段（比例和派生值最后重算）。
 TRAD_SUM = (
@@ -50,6 +52,10 @@ TRAD_SUM = (
     "rounds", "enemy_kills", "enemy_deaths", "duels",
     "first_kills", "first_deaths", "openers",
     "side_kills", "side_deaths", "smoke_kills",
+    # KAST / 多杀 / 残局 / 补枪都是"数回合 / 数事件"，加起来才有意义
+    "kast_num", "kast_rounds",
+    "multi_kills", "multi_2", "multi_3", "multi_4", "multi_5",
+    "clutch_wins", "clutch_tries", "trades",
 )
 
 
@@ -166,29 +172,90 @@ def _pct(num: float, den: float) -> float:
     return round(num * 100.0 / den, 1) if den else 0.0
 
 
+#: 双边影响力 / 手枪局桶里直接相加的字段；比例最后重算（先加再除，不是平均的平均）。
+_BLOCK_SUM = ("rounds", "wins", "kills", "deaths", "damage")
+
+
+def _block_zero() -> dict[str, float]:
+    return {key: 0.0 for key in _BLOCK_SUM}
+
+
+def _block_out(acc: dict[str, float]) -> dict:
+    rounds = acc["rounds"]
+    wins = acc["wins"]
+    kills = acc["kills"]
+    deaths = acc["deaths"]
+    return {
+        "rounds": int(rounds),
+        "wins": int(wins),
+        "win_pct": _pct(wins, rounds),
+        "kills": int(kills),
+        "deaths": int(deaths),
+        "damage": int(acc["damage"]),
+        "kd": round(kills / deaths, 2) if deaths else float(kills),
+        "kpr": round(kills / rounds, 2) if rounds else 0.0,
+        "adr": round(acc["damage"] / rounds, 1) if rounds else 0.0,
+        "survival_pct": _pct(rounds - deaths, rounds),
+    }
+
+
 def sum_trad(rows: list[dict]) -> dict:
     """多场的选手行 → 合计（先加再除，不是平均的平均）。
 
     `rows` 是 `build_stats()["players"]` 里的那些行（每场一行，同一个选手）。
+    双边影响力 / 手枪局也是先加再除：只打了两回合 T 方的一场，和一个整半场 T 方
+    叠加时不能各自先算出一个百分比再平均。
     """
     acc: dict[str, float] = {k: 0.0 for k in TRAD_SUM}
+    sides = {side: _block_zero() for side in ("CT", "T")}
+    pistol = _block_zero()
     for row in rows:
         for key in TRAD_SUM:
             acc[key] += float(row.get(key) or 0.0)
+        for side, block in (row.get("sides") or {}).items():
+            if side not in sides or not isinstance(block, dict):
+                continue
+            for key in _BLOCK_SUM:
+                sides[side][key] += float(block.get(key) or 0.0)
+        block = row.get("pistol") or {}
+        if isinstance(block, dict):
+            for key in _BLOCK_SUM:
+                pistol[key] += float(block.get(key) or 0.0)
     kills, deaths = acc["kills"], acc["deaths"]
     rounds = acc["rounds"]
     ek, ed = acc["enemy_kills"], acc["enemy_deaths"]
+
+    # 评分必须用**没四舍五入**的比率：公式里 KPR 差 0.01 就是 0.004 分，
+    # 拿两位小数当输入会让一串人的分数互相压线。
+    kpr = kills / rounds if rounds else 0.0
+    dpr = deaths / rounds if rounds else 0.0
+    apr = acc["assists"] / rounds if rounds else 0.0
+    adr = acc["damage"] / rounds if rounds else 0.0
+    kast_pct = _pct(acc["kast_num"], acc["kast_rounds"])
+    # 公式只有纯算术，单独放在 visualizer/rating.py：这条路径命中缓存时不该
+    # import numpy（`visualizer/stats.py` 会把它拖进来），所以不能从那里拿。
+    from visualizer.rating import impact as impact_of, rating as rating_of
+
+    impact_value = impact_of(kpr, apr)
+
     out = {key: int(val) for key, val in acc.items()}
     out.update({
         "matches": len(rows),
         "kd": round(kills / deaths, 2) if deaths else float(kills),
-        "kpr": round(kills / rounds, 2) if rounds else 0.0,
-        "adr": round(acc["damage"] / rounds, 1) if rounds else 0.0,
+        "kpr": round(kpr, 2),
+        "adr": round(adr, 1),
         "hs_pct": _pct(acc["headshots"], kills),
         "opener_pct": _pct(acc["openers"], ek + ed),
         "side_kill_pct": _pct(acc["side_kills"], ek),
         "side_death_pct": _pct(acc["side_deaths"], ed),
         "smoke_kill_pct": _pct(acc["smoke_kills"], ek),
+        "kast_pct": kast_pct,
+        "clutch_pct": _pct(acc["clutch_wins"], acc["clutch_tries"]),
+        "trade_pct": _pct(acc["trades"], deaths),
+        "impact": round(impact_value, 2),
+        "rating": round(rating_of(kast_pct, kpr, dpr, impact_value, adr), 2),
+        "sides": {side: _block_out(block) for side, block in sides.items()},
+        "pistol": _block_out(pistol),
     })
     return out
 
@@ -219,9 +286,25 @@ def _player_label(demos: list[dict], steamid: str) -> str:
     return f"…{str(steamid)[-6:]}"
 
 
-def _player_demos(steamid: str, limit: int = 200) -> list[dict]:
-    result = db.list_demos(steamid=steamid, sort="date", limit=limit, offset=0)
+def _player_demos(steamid: str, limit: int = 200,
+                  map_name: Optional[str] = None) -> list[dict]:
+    result = db.list_demos(steamid=steamid, map_name=map_name, sort="date",
+                           limit=limit, offset=0)
     return list(result.get("items") or [])
+
+
+def _map_options(demos: list[dict]) -> list[dict]:
+    """这位选手打过的地图 + 场次，给玩家页的地图筛选下拉用。
+
+    算的是**筛选之前**的那份列表：选了 de_mirage 之后下拉里还得能切回别的图，
+    否则第二个选项就没了。
+    """
+    counts: dict[str, int] = {}
+    for demo in demos:
+        name = (demo.get("map_name") or "").strip()
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return [{"map": name, "matches": n} for name, n in sorted(counts.items())]
 
 
 def _run(fn, *, name: str, label: str = "统计", subject=None):
@@ -254,9 +337,13 @@ def api_player_stats(steamid: str):
     """这位选手每一场的**传统统计**明细 + 跨场合计。
 
     第一次打开会把库里他打过的每场比赛各解码一次（每场 5~10 s，之后走磁盘
-    缓存）。`?progress=1` 走 NDJSON，进度按场报。
+    缓存）。`?progress=1` 走 NDJSON，进度按场报。`?map=de_mirage` 只统计这张
+    图上的比赛，`maps` 仍然是全部地图（下拉要能切回去）。
     """
-    demos = _player_demos(steamid)
+    all_demos = _player_demos(steamid)
+    map_name = (request.args.get("map") or "").strip() or None
+    demos = ([d for d in all_demos if (d.get("map_name") or "") == map_name]
+             if map_name else all_demos)
     refresh = request.args.get("refresh") in ("1", "true", "yes")
     total_n = len(demos)
 
@@ -306,6 +393,8 @@ def api_player_stats(steamid: str):
         return {
             "ok": True,
             "steamid": str(steamid),
+            "map": map_name,
+            "maps": _map_options(all_demos),
             "matches": matches,
             "totals": sum_trad(rows),
             "smoke_ok": bool(smoke_ok and rows),
@@ -317,7 +406,7 @@ def api_player_stats(steamid: str):
 
     return _run(run, name="player-stats",
                 label=f"玩家统计 · {_player_label(demos, steamid)}",
-                subject=("stats", "player", str(steamid), bool(refresh)))
+                subject=("stats", "player", str(steamid), map_name or "", bool(refresh)))
 
 
 @bp.get("/api/library/players/<steamid>/ai")
@@ -336,7 +425,10 @@ def api_player_ai(steamid: str):
     from .ai import cache as ai_cache
     from .ai import prewarm, stats as ai_stats
 
-    demos = _player_demos(steamid)
+    all_demos = _player_demos(steamid)
+    map_name = (request.args.get("map") or "").strip() or None
+    demos = ([d for d in all_demos if (d.get("map_name") or "") == map_name]
+             if map_name else all_demos)
     stride = request.args.get("stride", type=int) or ai_cache.DEFAULT_STRIDE
     refresh = request.args.get("refresh") in ("1", "true", "yes")
     total_n = len(demos)
@@ -399,6 +491,8 @@ def api_player_ai(steamid: str):
         return {
             "ok": True,
             "steamid": str(steamid),
+            "map": map_name,
+            "maps": _map_options(all_demos),
             "matches": matches,
             "totals": totals,
             "stride": stride,
@@ -409,4 +503,5 @@ def api_player_ai(steamid: str):
 
     return _run(run, name="player-ai",
                 label=f"玩家 AI 数据 · {_player_label(demos, steamid)}",
-                subject=("ai", "player", str(steamid), stride, bool(refresh)))
+                subject=("ai", "player", str(steamid), stride, map_name or "",
+                         bool(refresh)))
