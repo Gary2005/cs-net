@@ -4,8 +4,8 @@
 
 | 包 | 体积 | 权重 | 适合谁 |
 |---|---|---|---|
-| `cs-net-5.2.2-win64-lite.zip` | ~690 MB | 不随包，首次开 AI 时点横幅下载（665 MB） | 默认选择 |
-| `cs-net-5.2.2-win64-full.zip` | ~1.31 GB | 随包，解压即离线可用 | 网络差 / 离线机器 |
+| `cs-net-<x.y.z>-win64-lite.zip` | ~690 MB | 不随包，首次开 AI 时点横幅下载（665 MB） | 默认选择 |
+| `cs-net-<x.y.z>-win64-full.zip` | ~1.31 GB | 随包，解压即离线可用 | 网络差 / 离线机器 |
 
 地图几何**两个包里都是解压好的**：943 MB 的文本 OBJ 压进 zip 只占约 300 MB，
 不值得换玩家一次"点横幅 + 等解压 + 额外占 943 MB"。
@@ -13,7 +13,7 @@
 ## 解压后的形状
 
 ```
-cs-net-5.2.2-win64\
+cs-net-<x.y.z>-win64\
 ├─ cs-net.exe                 双击这个（图标是 logo）
 ├─ _internal\                 Python 运行时 + 依赖 + 模板/静态资源（不能删）
 ├─ maps\optimized_obj_files\*.obj
@@ -62,24 +62,19 @@ dist\cs-net\cs-net.exe --packaging-selftest      # 先自检，再发
 ## 换版本
 
 版本号只有一处：`app/__init__.py` 的 `__version__`。顶栏徽标、控制台横幅、托盘 /
-窗口标题、`--version`、打出来的 zip 名、`build-info.json` 全部从它派生，改一行就够。
+窗口标题、`--version`、打出来的 zip 名、`build-info.json` 全部从它派生 —— 手改那一行
+就完事，没有别的文件要同步，也没有脚本要跑。
 
-给玩家看的文档里还有几处**照抄**的版本（本文件上面的包名表、`USAGE.txt` 里的横幅
-示例、两份 README 的下载说明、`topbar.css` 的注释）。它们没法 import，用脚本按句式
-改写，一条命令同步：
+文档和注释里**一律不写具体版本**，写占位句式 `cs-net-<x.y.z>-win64`、
+`cs-net v<x.y.z>`（本文件上面的包名表、`USAGE.txt` 的横幅示例、两份 README、`topbar.css`
+的注释都是这样）。这样发版时它们一个字都不用动，`app/tests/test_version_consistency.py`
+也不再去比对"文档 == `__version__`"，而是反过来钉住"文档里不许出现具体版本号"。
 
-```powershell
-python scripts/bump_version.py            # 补丁号 +1：5.2.2 -> 5.2.3
-python scripts/bump_version.py 5.3.0      # 指定版本
-python scripts/bump_version.py --check    # 只查不写；不一致时退出码 1
-```
+发版时 tag 必须和 `__version__` 一致：`release-win.yml` 第一步就核对，例如 tag 是
+`v5.3.0` 而 `__version__` 还是 `5.2.2` 会直接失败，不会打出一个名字和内容对不上的包。
 
-脚本认的是 `cs-net-<x.y.z>-win64` / `cs-net v<x.y.z>` / `现在是 v<x.y.z>` 这三种句式，
-不依赖旧值 —— 所以以前漏改的版本号也会被一起纠正。`app/tests/test_version_consistency.py`
-把"文档 == `__version__`"钉进测试（`app/tests/run_all.ps1` 会跑），漏改在流水线就红。
-
-发版时 tag 必须和 `__version__` 一致：`release-win.yml` 第一步就核对，`v5.2.3` 配
-5.2.2 会直接失败，不会打出一个名字和内容对不上的包。
+`app/tests/run_all.ps1` 会跑 `app/tests/test_version_consistency.py`：`__version__` 写歪了、
+或者哪份文档里又冒出具体版本号，流水线就红。
 
 ## CI 怎么跑
 

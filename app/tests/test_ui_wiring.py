@@ -370,8 +370,8 @@ def test_version_badge() -> None:
 
     徽标以前是模板里硬编码的 ``v5``，``__version__`` 精确到小版本之后页面还停在
     ``v5``。现在模板写 ``v{{ app_version }}``，值来自 visualizer 的 Jinja 全局
-    变量，而它唯一的出处是 ``app.__version__`` —— 换版本只改一个地方（文档里的
-    包名由 ``scripts/bump_version.py`` 一起同步）。
+    变量，而它唯一的出处是 ``app.__version__`` —— 换版本只改一个地方（文档里写的
+    是 ``cs-net-<x.y.z>`` 占位，不用跟着改）。
     """
     print("\nthe topbar badge shows the exact version")
     from app import __version__
