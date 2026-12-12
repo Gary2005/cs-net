@@ -398,6 +398,73 @@ body {
   padding: 7px 9px; resize: vertical; outline: none;
 }
 
+/* 标签行：查看态 chip 点一下 = 按它筛选，空白处点一下 = 进编辑。
+   编辑态换成 chip + 行内输入框（见 tags.js），chip 上的 × 删掉那一个。
+
+   颜色不是写死的：每颗 chip 带一个 `--tag-hue`（由标签文本哈希出来，见
+   tags.js::tagHue），文字 / 底色 / 边框都用同一个色相，所以同一个标签在任何
+   卡片上都是同一个颜色，新增标签也不需要维护色板。 */
+.tag-row { display: flex; min-width: 0; }
+.tag-edit,
+.tag-editor {
+  flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  min-height: 26px; padding: 3px 5px; border-radius: 8px;
+}
+.tag-edit { cursor: text; border: 1px dashed transparent; }
+.tag-edit:hover { border-color: rgba(56,189,248,0.35); }
+.tag-editor {
+  border: 1px solid rgba(56,189,248,0.45);
+  background: rgba(6,10,20,0.6);
+}
+.tag-editor:focus-within {
+  border-color: rgba(56,189,248,0.65);
+  box-shadow: 0 0 0 2px rgba(56,189,248,0.10);
+}
+.tag-chips { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.tag-chip {
+  --tag-hue: 199; --tag-sat: 82%; --tag-light: 74%;
+  font: inherit; font-size: 11px; line-height: 1.7;
+  color: hsla(var(--tag-hue), var(--tag-sat), var(--tag-light), 1);
+  background: hsla(var(--tag-hue), var(--tag-sat), var(--tag-light), 0.13);
+  border: 1px solid hsla(var(--tag-hue), var(--tag-sat), var(--tag-light), 0.34);
+  border-radius: 999px; padding: 0 8px; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.tag-chip:hover {
+  background: hsla(var(--tag-hue), var(--tag-sat), var(--tag-light), 0.24);
+  border-color: hsla(var(--tag-hue), var(--tag-sat), var(--tag-light), 0.58);
+}
+.tag-chip.editing { padding-right: 6px; }
+.tag-x { margin-left: 4px; opacity: 0.7; font-size: 11px; cursor: pointer; }
+.tag-chip.editing:hover .tag-x { opacity: 1; }
+.tag-input {
+  flex: 1; min-width: 90px; border: 0; outline: none;
+  background: transparent; color: var(--text);
+  font-family: inherit; font-size: 12px; padding: 2px;
+}
+.tag-input::placeholder { color: #5b6b88; }
+/* 改名中的那颗 chip：尺寸和普通 chip 一样，宽度由 tags.js 量出来。 */
+.chip-edit {
+  flex: none; min-width: 64px; height: 20px; padding: 0 8px;
+  font-size: 11px; line-height: 1.7; text-align: center;
+  color: var(--text); background: rgba(6, 10, 20, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 999px;
+}
+.tag-measure {
+  position: absolute; visibility: hidden; white-space: pre;
+  font-size: 11px; font-family: var(--font);
+}
+.tag-empty { font-size: 11.5px; color: #4a5a78; }
+.tag-plus { font-size: 11px; color: #4a5a78; }
+.tag-edit:hover .tag-plus { color: var(--cyan); }
+
+/* 日期可点：和标题一样给一条虚线提示，否则没人知道它能改。 */
+.meta-row .editable { cursor: pointer; border-bottom: 1px dashed transparent; }
+.meta-row .editable:hover { border-bottom-color: rgba(56,189,248,0.4); }
+
+/* 日期用原生 date 控件：值是 YYYY-MM-DD，和库里的列一致，不需要解析。 */
+.date-input { width: 140px; padding: 3px 8px; font-size: 12px; }
+
 .card-foot {
   display: flex; align-items: center; gap: 7px;
   padding-top: 9px; margin-top: auto;

@@ -36,8 +36,8 @@
   padding: 2px 8px; border-radius: 20px;
   background: rgba(56, 189, 248, 0.10); border: 1px solid var(--panel-border);
 }
-/* 版本号：精确到小版本（`v{{ app_version }}`，现在是 v5.2.2）。紧挨品牌名右侧，
-   和 logo 一起读作「cs-net v5.2.2」—— 放在 .brand-sub 里会跟"Demo 库 / 玩家 /
+/* 版本号：精确到小版本（`v{{ app_version }}`，形如 v<x.y.z>）。紧挨品牌名右侧，
+   和 logo 一起读作「cs-net v<x.y.z>」—— 放在 .brand-sub 里会跟"Demo 库 / 玩家 /
    可视化回放"这种**当前页面**的标签混在一起，换页时看着像版本号也变了。
    字距比两三个字符时收窄一点，六七个字符才不至于拉得太散。 */
 .brand-ver {

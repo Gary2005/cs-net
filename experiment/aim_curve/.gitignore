@@ -1,0 +1,2 @@
+# 运行产物：一份 SQLite + summary + early CSV（全量约 18 MB），不该进版本库。
+out/

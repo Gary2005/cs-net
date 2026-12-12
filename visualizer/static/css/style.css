@@ -1284,15 +1284,36 @@ body {
 .stats-table tr.team-row td {
   font-family: var(--font); font-size: 11px; font-weight: 700;
   letter-spacing: 0.5px; text-align: left;
-  padding: 7px 8px 4px;
+  padding: 11px 9px 6px;
   border-bottom: 1px solid rgba(110, 160, 255, 0.14);
+  background: rgba(56, 189, 248, 0.035);
+  box-shadow: inset 3px 0 0 var(--panel-border);
 }
-.stats-table tr.team-row.ct td { color: var(--ct); }
-.stats-table tr.team-row.t td { color: var(--t); }
+.stats-table tr.team-row.ct td { color: var(--ct); box-shadow: inset 3px 0 0 var(--ct); }
+.stats-table tr.team-row.t td { color: var(--t); box-shadow: inset 3px 0 0 var(--t); }
 .stats-table tr.team-row .dim { color: var(--text-dim); font-weight: 400; letter-spacing: 0; }
 
-/* 合计表比矩阵窄，别让它拉满一屏 */
-.stats-summary { max-width: 940px; }
+/* 合计表比矩阵窄，别让它拉满整屏，但也不能缩成左边一条：给一个宽上限、
+   剩下按比例分列，右边就不会空出一大片。 */
+.stats-summary { width: 100%; max-width: 1180px; }
+/* 表格行别挤成一条线：合计表和细节表都以数字为主，行高给足才扫得动。 */
+.stats-summary th, .stats-summary td { padding: 6px 9px; }
+.stats-detail th, .stats-detail td { padding: 5px 9px; }
+
+/* 长表往下翻时表头吸顶。弹窗主体（.stats-body）才是滚动容器，所以 sticky
+   相对它生效，不用给每张表再套一层滚动。 */
+.stats-body .stats-table thead th {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--panel-solid);
+}
+.stats-table tbody tr:not(.team-row):nth-child(even) td { background: rgba(255, 255, 255, 0.014); }
+.stats-table tbody tr:not(.team-row):hover td { background: rgba(56, 189, 248, 0.06); }
+/* 两列关键指标：KAST 提亮，评分按好坏上色（HLTV 口径下 1.00 是平均）。 */
+.stats-table th.key { color: var(--cyan-bright); }
+.stats-table td.key { color: var(--cyan-bright); font-weight: 600; }
+.stats-table td.rating { font-weight: 600; }
+.stats-table td.rating.good { color: var(--green); }
+.stats-table td.rating.bad { color: var(--red); }
 
 /* ── 每回合矩阵：行是选手、列是回合 ────────────────────────────────── */
 .stats-grid {
@@ -1387,8 +1408,9 @@ body {
 .round-chip:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
 
 /* ── 细节表（首杀 / 先手 / 侧背身 / 穿烟）────────────────────────────── */
-.stats-detail { max-width: 980px; }
-.stats-detail td { text-align: center; }
+.stats-detail { width: 100%; max-width: 1180px; }
+/* 数值右对齐，和表头同一条边：居中的话每一列的表头和数字会错开半个格子。 */
+.stats-detail td { text-align: right; }
 .stats-detail td.pname, .stats-detail td.rname { text-align: left; }
 .stats-detail .pct { color: var(--text-dim); font-size: 10.5px; margin-left: 4px; }
 .stats-detail .n { color: var(--text-dim); font-size: 10.5px; margin-left: 4px; }

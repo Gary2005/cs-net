@@ -63,11 +63,17 @@
 .pcard {
   display: flex; gap: 12px; align-items: center;
   padding: 13px 15px; border-radius: var(--radius);
-  background: var(--panel); border: 1px solid var(--panel-border);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(56, 189, 248, 0.05), transparent 58%),
+    var(--panel);
+  border: 1px solid var(--panel-border);
   text-decoration: none; color: inherit;
-  transition: border-color 0.15s, transform 0.15s;
+  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
 }
-.pcard:hover { border-color: rgba(56, 189, 248, 0.35); transform: translateY(-2px); }
+.pcard:hover {
+  border-color: rgba(56, 189, 248, 0.35); transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(3, 8, 18, 0.35);
+}
 .pcard.watched { border-color: rgba(251, 191, 36, 0.35); }
 
 .pcard-main { flex: 1; min-width: 0; }
@@ -96,6 +102,9 @@
   display: flex; gap: 10px; margin-top: 8px;
   font-family: var(--mono); font-size: 11px; color: var(--text-dim);
 }
+.pcard-stats > span + span {
+  padding-left: 10px; border-left: 1px solid rgba(110, 160, 255, 0.12);
+}
 /* 英文标签（matches / K/D / ADR / win rate）比中文长：允许换行会把一行数字
    拆成两行，卡片高矮不齐。这里不换行、gap 收到 10px，四格仍放得下。 */
 .pcard-stats > span { white-space: nowrap; }
@@ -121,16 +130,35 @@
 .phead-id { margin-top: 7px; font-family: var(--mono); font-size: 11.5px; color: #5b6b88; word-break: break-all; }
 .phead-actions { display: flex; flex-direction: column; gap: 8px; flex: none; }
 
+/* 数字卡片：玩家档案头部和「数据统计」共用。底色是一条很淡的竖向渐变，
+   不是纯色块 —— 一排十来个纯色块看起来像表格，渐变让它们退到内容后面。 */
 .stat-grid {
-  display: grid; gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(134px, 1fr));
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(122px, 1fr));
 }
 .tile {
-  padding: 13px 15px; border-radius: var(--radius);
-  background: var(--panel); border: 1px solid var(--panel-border);
+  position: relative;
+  padding: 12px 14px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: linear-gradient(180deg, rgba(26, 38, 66, 0.55), rgba(9, 14, 26, 0.55));
+  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
 }
-.tile .v { font-family: var(--mono); font-size: 23px; font-weight: 700; color: var(--cyan-bright); }
-.tile .l { margin-top: 3px; font-size: 11.5px; color: var(--text-dim); }
+.tile.has-tip { cursor: help; }
+.tile:hover {
+  border-color: rgba(56, 189, 248, 0.32);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(3, 8, 18, 0.35);
+}
+.tile .v {
+  font-family: var(--mono); font-size: 21px; font-weight: 600;
+  line-height: 1.15; color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+}
+.tile .l {
+  margin-top: 3px; font-size: 11px; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .tile.good .v { color: var(--green); }
 .tile.bad .v { color: var(--red); }
 
@@ -178,24 +206,188 @@
 .pstats-tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); }
 .pstats-tab.active { color: #06101f; background: var(--cyan); font-weight: 600; }
 
+/* ── 头条：评分 + 量程条 ─────────────────────────────────────────────── */
+
+.pstats-hero {
+  display: grid; gap: 10px; margin-bottom: 16px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+}
+.pstats-hero-side { display: grid; gap: 10px; }
+
+.tile.hero {
+  padding: 16px 18px 14px;
+  background:
+    radial-gradient(120% 130% at 0% 0%, rgba(56, 189, 248, 0.16), transparent 62%),
+    linear-gradient(180deg, rgba(26, 38, 66, 0.6), rgba(9, 14, 26, 0.6));
+}
+.tile.hero .v {
+  font-size: 42px; line-height: 1.02; letter-spacing: -0.03em;
+  color: var(--cyan-bright);
+}
+.tile.hero .l { margin-top: 5px; font-size: 11.5px; letter-spacing: 0.04em; }
+.tile.hero.up .v { color: var(--green); }
+.tile.hero.down .v { color: var(--red); }
+
+/* 量程条：评分按 0~2 铺满，中间那道刻度是 1.00。 */
+.meter {
+  position: relative; height: 5px; margin-top: 12px;
+  border-radius: 999px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.07);
+}
+.meter > i {
+  display: block; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.45), var(--cyan));
+}
+.tile.hero.up .meter > i {
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.4), var(--green));
+}
+.tile.hero.down .meter > i {
+  background: linear-gradient(90deg, rgba(248, 113, 113, 0.35), var(--red));
+}
+.meter-tick {
+  position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px;
+  background: rgba(232, 238, 251, 0.45);
+}
+.meter-scale {
+  display: flex; justify-content: space-between;
+  margin-top: 4px; font-family: var(--mono); font-size: 9px; color: #5b6b88;
+}
+.meter-scale span:nth-child(2) { color: var(--text-dim); }
+.hero-tag {
+  position: absolute; top: 14px; right: 16px;
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.08em;
+  color: var(--text-dim); opacity: 0.75;
+}
+
+/* KAST / Impact：标签在左、数值在右，高度只有头条的一半。 */
+.tile.mini {
+  display: flex; flex-direction: row-reverse; align-items: baseline;
+  justify-content: space-between; gap: 12px;
+  padding: 13px 14px;
+}
+.tile.mini .v { font-size: 24px; }
+.tile.mini .l { margin-top: 0; }
+
+/* ── 分组标题：一条渐隐细线，把指标分成「对枪」和「关键时刻」 ───────── */
+
+.pstats-group { margin-bottom: 14px; }
+.pstats-group-head,
+.pstats-sides-head,
+.pstats-table-head { display: flex; align-items: center; gap: 8px; }
+.pstats-group-head { margin: 2px 0 8px; }
+.pstats-group-head .t,
+.pstats-sides-head .t,
+.pstats-table-head .t {
+  font-size: 11px; font-weight: 600; color: var(--text-dim);
+  letter-spacing: 0.08em; white-space: nowrap;
+}
+.pstats-group-head .rule,
+.pstats-sides-head .rule,
+.pstats-table-head .rule {
+  flex: 1; height: 1px;
+  background: linear-gradient(90deg, var(--panel-border), transparent);
+}
+.pstats-sides-head .q { cursor: help; color: var(--text-dim); font-size: 11px; }
+
 .pstats-tiles { margin-bottom: 14px; }
-.pstats-scroll { overflow-x: auto; }
-.pstats-table { min-width: 860px; }
+/* 两组指标用同一套列宽：六个一格，三格的那组每个跨两列，宽度和上一行一致。
+   不这么写的话「关键局面」三张卡会被拉成上一行的两倍宽，看起来像另一套组件。 */
+.pstats-group .pstats-tiles {
+  margin-bottom: 0;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.pstats-tiles.cols-3 .tile { grid-column: span 2; }
+
+/* 每场明细：固定表头 + 斑马纹 + 悬停高亮。表格本身有 16 列，宽出屏幕时
+   横向滚动，但纵向压在 560px 以内，长列表不会把整页拉成一条细线。 */
+.pstats-table-head { margin: 0 0 8px; }
+.pstats-scroll {
+  overflow: auto; max-height: 560px;
+  border: 1px solid var(--panel-border); border-radius: 10px;
+  background: rgba(6, 10, 20, 0.32);
+}
+.pstats-table { min-width: 1000px; }
 /* 列宽跟着内容走：不写这一条时「比赛」这一列（最长的列）会吃掉整张表
    富余的宽度，文件名后面挂出两百多像素的空白，中间的列被推得很远。 */
 .pstats-table th:first-child { width: 1%; }
 .pstats-table th { white-space: nowrap; }
-.pstats-table td { white-space: nowrap; text-align: left; }
+.pstats-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  padding-top: 8px; padding-bottom: 8px;
+  background: #0d1626;
+  box-shadow: inset 0 -1px 0 var(--panel-border);
+}
+.pstats-table td {
+  white-space: nowrap; text-align: left;
+  padding-top: 8px; padding-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
 .pstats-table td:nth-child(n + 4) { text-align: right; }
 /* 数值列的表头必须和数值同一条边。`.mtable th` 是左对齐的，只改 td 的话
    窗口一宽，列被撑开，表头就往左飘（1877px 下「侧背身被击杀」偏了 116px）。
    规矩和回放页的 `.stats-table` 一致：第一列左对齐，其余靠右。 */
 .pstats-table th:nth-child(n + 4) { text-align: right; }
+.pstats-table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.014); }
+.pstats-table tbody tr:hover td { background: rgba(56, 189, 248, 0.06); }
+.pstats-table td.name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+/* 两列关键指标：KAST 提亮，评分按好坏上色（和回放页同一套阈值）。 */
+.pstats-table th.key { color: var(--cyan-bright); }
+.pstats-table td.key { color: var(--cyan-bright); font-weight: 600; }
+.pstats-table td.rating { font-weight: 600; }
+.pstats-table td.rating.good { color: var(--green); }
+.pstats-table td.rating.bad { color: var(--red); }
 .pstats-table .good { color: var(--green); }
 .pstats-table .bad { color: var(--red); }
 .pstats-table .dim { color: var(--text-dim); }
 .pstats-note { margin-top: 10px; font-size: 11.5px; color: var(--text-dim); line-height: 1.7; }
 .pstats-note.dim { color: #5b6b88; }
+
+/* 侧效 / 手枪局：三张并排的小卡片。它讲的是「换边之后我变了没有」，所以三张
+   必须能一起看到，不做成分页或下拉；左边那条色条就是阵营色。 */
+.pstats-sides { margin: 0 0 16px; }
+.pstats-sides-head { margin-bottom: 8px; }
+.side-cards {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.side-card {
+  position: relative; overflow: hidden;
+  padding: 12px 14px 12px 16px; border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: linear-gradient(180deg, rgba(26, 38, 66, 0.5), rgba(9, 14, 26, 0.5));
+}
+.side-card::before {
+  content: ''; position: absolute; inset: 0 auto 0 0; width: 3px;
+  background: var(--accent, var(--cyan)); opacity: 0.85;
+}
+.side-card.ct { --accent: var(--ct); }
+.side-card.t { --accent: var(--t); }
+.side-card.pistol { --accent: var(--purple); }
+.side-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.side-name {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em;
+  color: var(--accent, var(--cyan)); white-space: nowrap;
+}
+.side-pct {
+  display: flex; align-items: baseline; gap: 5px;
+  font-family: var(--mono); font-size: 20px; font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.side-pct em {
+  font-style: normal; font-family: var(--font);
+  font-size: 9.5px; letter-spacing: 0.04em;
+  color: var(--text-dim); font-weight: 400;
+}
+.side-bar {
+  height: 4px; margin: 8px 0 9px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06); overflow: hidden;
+}
+.side-bar > i { display: block; height: 100%; background: var(--accent, var(--cyan)); opacity: 0.85; }
+.side-meta {
+  display: flex; flex-wrap: wrap; gap: 3px 12px;
+  font-family: var(--mono); font-size: 10.5px; color: var(--text-dim);
+}
+.side-meta .dim { font-family: var(--font); }
 
 .pstats-loading { padding: 6px 0 2px; }
 .pstats-progress {
@@ -236,10 +428,32 @@
 .mrow-stat .adr { display: block; margin-top: 2px; font-size: 10.5px; color: var(--text-dim); }
 .mrow-actions { display: flex; gap: 6px; flex: none; }
 
+@media (max-width: 980px) {
+  .pstats-hero { grid-template-columns: 1fr; }
+  .side-cards { grid-template-columns: 1fr; }
+  .pstats-group .pstats-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pstats-tiles.cols-3 .tile { grid-column: span 1; }
+}
+
+@media (max-width: 620px) {
+  .pstats-group .pstats-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 900px) {
   .phead { flex-wrap: wrap; }
   .phead-actions { flex-direction: row; }
   .mrow-thumb, .mrow-stat { display: none; }
   .search { width: 170px; }
   .content.player-grid { grid-template-columns: 1fr; }
+}
+
+/* ── 窄窗口：顶栏一行放不下品牌 + 导航 + 右侧动作 ───────────────────────
+   390 px 时「← 返回」会被挤到视口外（issue #24）。把导航折到第二行，返回
+   链接留在第一行；品牌副标题和版本号在窄屏没有信息量，先收起来。两份玩家
+   页面都加载这一份样式，档案页和索引页一起受益。 */
+@media (max-width: 720px) {
+  .topbar { flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; }
+  .brand-sub, .brand-ver { display: none; }
+  .nav { order: 3; flex: 1 0 100%; margin-left: 0; }
+  .tb-actions { flex-wrap: wrap; justify-content: flex-end; }
 }

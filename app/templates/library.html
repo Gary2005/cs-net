@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.library">cs-net — Demo 库</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/lib-static/css/library.css?v=20261207e">
+<link rel="stylesheet" href="/lib-static/css/library.css?v=20261212f">
 </head>
 <body>
 
@@ -101,7 +101,7 @@
   </div>
 
   <input id="search" class="input search" type="search"
-         data-i18n-placeholder="lib.toolbar.search" placeholder="搜索文件名 / 展示名 / 备注 / 地图 / 玩家…">
+         data-i18n-placeholder="lib.toolbar.search" placeholder="搜索文件名 / 展示名 / 备注 / 标签 / 地图 / 玩家…">
 
   <select id="sort" class="input select">
     <option value="library" data-i18n="lib.sort.default">默认排序</option>
@@ -123,6 +123,9 @@
   </select>
   <select id="filter-map" class="input select">
     <option value="" data-i18n="lib.filter.allMap">全部地图</option>
+  </select>
+  <select id="filter-tag" class="input select">
+    <option value="" data-i18n="lib.filter.allTags">全部标签</option>
   </select>
 
   <label class="chk" data-i18n-title="lib.filter.watchedTitle" title="只显示命中「关注玩家」的 Demo">
@@ -337,6 +340,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/library.js?v=20261207c"></script>
+<script type="module" src="/lib-static/js/library.js?v=20261212f"></script>
 </body>
 </html>

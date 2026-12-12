@@ -1,0 +1,218 @@
+# aim_curve · 每次击杀的「死前 2 秒」对枪胜率曲线
+
+把一份 demo 库（`D:\cs-net-sgp-major-stage-3` 这种）里**每一次 CT↔T 击杀**变成
+一条 **129 个 tick** 的 `P(受害者赢)` 曲线，连同击杀者 / 被击杀者 / 地图 / 回合 /
+死亡时间一起写进 **SQLite**。曲线和回放页那条弧线是同一段窗口、同一批列。
+
+```
+python -m experiment.aim_curve.run --library D:\cs-net-sgp-major-stage-3
+python -m experiment.aim_curve.run --dry-run            # 只统计，不跑模型
+python -m experiment.aim_curve.run --demo '*inferno*' --limit 1   # 冒烟
+```
+
+> 环境：`conda activate cs-net-v5`。脚本在仓库根目录运行（`python -m ...`），
+> 也可以 `python experiment/aim_curve/run.py`。
+
+---
+
+## 1. 曲线到底是什么
+
+模型是 `models/aim/20261207-141313-calibrated.pt`（网页 `PINNED_WEIGHTS["aim"]`
+那份，带 calibration 的 T / bias）。推理窗口和回放页**完全一致**
+（`app/ai/features.py`）：
+
+```
+AIM_WINDOW = 193                     # 3 s × 64 Hz + 1
+窗口        [i1 - 192, i1]
+i1         受害者最后一个活帧（死亡事件前一 tick）
+列号        0 ................ 64 ............... 192
+相对 i1    -3 s .............. -2 s ............. 0 s
+曲线取      ↑ 从这一列开始（已看 64 帧 = 死前 3 s → 死前 2 s）
+            └────────── 129 个 tick ─────────────┘
+```
+
+* 第 0 个点：模型已经看完 `[死前 3 s, 死前 2 s]` 这一段，所以它就是
+  **死前 2 秒**那一列（`ARC_FROM_END = 128`，第 `193-1-128 = 64` 列）。
+* 最后一个点：受害者**最后一个活帧**，和回放页 `duel.t1` 是同一帧。
+* 值：**P(受害者赢)**，也就是回放页弧线的 `duel.p`（服务端把受害者放在
+  模型的 A 端）。击杀者的胜率是 `1 - p_victim`，模型 `antisym=true`，两者精确互补。
+* 采样率 64 Hz，所以相邻两个点差 `1/64 = 0.015625 s`；`CURVE_T = -2.0 … 0.0`。
+
+`kills.kill_seconds` 是 `player_death` 事件本身的回合内秒数；`window_end_seconds`
+是 `i1` 的秒数（通常比死亡事件早 `1/64 s`）。时间 0 点 = 本回合
+`round_freeze_end`（和 `.csz` 的 `round_seconds` 一致）。
+
+### 和回放页对拍（已验证）
+
+用库里那份 AI 缓存（`ai/2464f4783aea5a5f/2bcdc1403d52_s16_r0.json`）对同一杀
+`xelex -> Ax1Le`（kill 28.219 s）做了一次逐值对拍：
+
+| | 值 |
+|---|---|
+| 回放页 `kills.p`（死前 2 s，窗口第 65 列） | **0.7057** |
+| 本脚本 `p_victim[:, 1]`（第 65 列） | **0.7057** |
+| 本脚本 `p_victim[:, 0]`（第 64 列，死前 2 s 的起点） | 0.6990 |
+
+前两项完全一致 → 窗口、列号、A/B 方向、校准都对齐了；第 0 列比探针早一个 tick，
+所以值略有差异。回放页 `duel.t1 = 28.203` 也和本脚本的 `window_end_seconds`
+逐位相同。
+
+### 和回放页的三个区别（都是故意的）
+
+| | 回放页 | 这里 |
+|---|---|---|
+| 多场击杀挨得近 | `assign_duels()` 把每个采样点归给「死得最早」的一场，补枪时后一场前半段被前一场占掉 | **一杀一窗口，绝不共享**；每条击杀单独 `(i1, victim, killer)` 前向 |
+| 预测结果 | 读 `app/data/ai/<demo>/*.json` 磁盘缓存 | **完全不读预测缓存**，模型 / 特征 / 权重现算 |
+| 窗口里死过人 | `plan_duels()` 直接丢掉这场，不画弧线 | 记一条 `skips`（原因写清楚），不影响其他击杀 |
+
+唯一共用的是 `<csz>.obs/r<回合>.npz`（逐帧遮挡）。它是**模型输入**，不是预测
+结果，也不含「哪场对枪」的选择。本仓库地图 OBJ 的 mtime 和建库时不同，严格
+basis 对不上，所以脚本会先做结构检查 + **锚点抽检**（5 帧和当前几何逐格对拍），
+通过就直接复用，不通过才现算（默认不写回用户库）。抽检结果会打一行
+`[obs] de_inferno basis=...: 5/5 个锚点与当前几何一致 → 复用`。
+
+---
+
+## 2. 过滤规则
+
+* **只留敌人**：`team[killer] != team[victim]`，且两边都是 `CT` / `T`。
+* **去掉自杀**：`a == v`。
+* **去掉世界伤害**：`a < 0` / `v < 0`（摔死、无归属的 C4 等）。
+* **去掉 C4 爆炸**：`w` 的武器名是 `C4 Explosive`（无论击杀者是谁）。
+* **默认保留**手雷 / 火 / 闪 / 烟 / 诱饵 / 刀（回放页也保留，模型训练时也在
+  这些击杀上训过）。只想看枪械击杀加 `--exclude-utility`。
+* **死得太早的击杀**：`i1 < 192`（窗口不足 3 秒）或 `kill_seconds < 3.0`
+  → `reason='early_kill'`，**报告并过滤**。理论上职业局不该有；如果出现，
+  脚本会在结尾打印明细，并写进 `early_kills.csv`。
+
+每条被过滤的击杀都进 `skips` 表，`reason` 是机器可读标签：
+`suicide` / `world` / `team_kill` / `unknown_team` / `c4` / `utility` /
+`early_kill` / `window_dead_victim` / `window_dead_killer` /
+`victim_never_alive` / `bad_event` / `bad_slot` / `bad_time`。
+
+> **回合结束那一枪**（`t = ticks[-1] + 1`）保留，和
+> `app/ai/service.py::_round_kills` 一致：它的受害者最后一个活帧就是最后一帧，
+> 窗口仍然是 193 帧。
+
+---
+
+## 3. 输出
+
+```
+<out>/aim_curve.db       SQLite（默认 experiment/aim_curve/out/）
+<out>/summary.json       本次运行的汇总（模型指纹、跳过原因、磁盘）
+<out>/early_kills.csv    reason='early_kill' 的逐条明细
+```
+
+### 表
+
+| 表 | 一行是什么 | 关键列 |
+|---|---|---|
+| `meta` | 这次运行的定义 | `model`（权重路径 / 参数 / device / epoch）、`aim_window`、`curve_start_col`、`curve_owner='victim'` |
+| `demos` | 一份 `.csz` | `demo`（文件名 stem）、`map`、`n_rounds`、`n_kills`、`n_early`、`status`、`csz_bytes`、`csz_mtime_ns` |
+| `kills` | 一条击杀 | 见下 |
+| `skips` | 一条被过滤的击杀 | `reason`、`detail`、`kill_seconds` |
+
+`kills` 的列：
+
+```
+demo, map, round_idx, round_id,
+killer_slot, victim_slot,
+killer_name, killer_steamid, killer_team,
+victim_name, victim_steamid, victim_team,
+kill_tick, kill_seconds,
+window_end_tick, window_end_seconds,
+weapon, hs, dmg, late,
+p_victim BLOB,        -- 129 × float32，P(受害者赢)，列 64..192
+p_start, p_end        -- p_victim[0] / p_victim[-1]，方便直接排序
+```
+
+`p_victim` 用 `np.frombuffer(blob, dtype=np.float32)` 读；第 i 个点的时刻是
+`window_end_seconds - 2.0 + i/64`。
+
+### 读回 numpy
+
+```python
+from experiment.aim_curve.store import load_curves
+
+d = load_curves("experiment/aim_curve/out/aim_curve.db")
+d["p_victim"].shape       # (N, 129)
+d["p_killer"]             # 1 - p_victim
+d["t"]                    # (129,), -2.0 … 0.0（相对最后活帧）
+d["killer"], d["victim"], d["map"], d["round_id"], d["kill_seconds"]
+```
+
+也可以直接 SQL：
+
+```sql
+-- 每个击杀者的平均曲线（按 tick 平均太啰嗦，先看死前 2 s / 最后一帧）
+SELECT killer_name, COUNT(*) AS n,
+       AVG(p_start) AS p_victim_at_minus2s,
+       AVG(p_end)   AS p_victim_at_death_frame
+FROM kills GROUP BY killer_name ORDER BY n DESC;
+
+-- 某张图、某个选手的所有击杀
+SELECT * FROM kills WHERE map='de_inferno' AND killer_name='ZywOo';
+```
+
+---
+
+## 4. 断点续跑 / 重算
+
+默认**断点续跑**：`demos` 里 `status='done'` 且 `.csz` 的 `size + mtime_ns`
+没变就跳过。每份 demo 一个事务，Ctrl+C 只会丢掉当前这一份。
+
+* `--overwrite`：删掉整个 DB 重算。
+* `--no-resume`：不跳过已完成的 demo（保留其它 demo 的行）。
+* `--demo <glob>` / `--limit N`：只跑一部分。
+* `--dry-run`：只扫 csz，统计可算击杀 / 早杀 / 磁盘，不加载 torch、不写 DB
+  （只写 `<out>/dry_run.json`）。
+* `--no-obs-verify`：不抽检 `.obs`，直接复用（快，但换过地图 / 算法版本时
+  可能拿到旧几何）。
+* `--write-obs`：现算的遮挡写回 `<csz>.obs`（默认不往用户库里写）。
+
+---
+
+## 5. 成本 / 磁盘（实测）
+
+库：`D:\cs-net-sgp-major-stage-3`，**82 份 csz / 1808 回合**。`--dry-run` 实测
+**11 777 条**可算对枪、**0 条早杀**；跳过 `team_kill` 21 / `window_dead_killer` 16 /
+`suicide` 3（`window_dead_killer` 是投掷物在本人死后才生效的击杀：窗口里击杀者
+已经死了，回放页同样不给弧线）。
+
+单份 demo（`1win-vs-mouz-m1-inferno`，16 回合 / 89 杀）：
+
+| 项 | 数值 |
+|---|---|
+| 加载 `.csz` | ~7 s |
+| 单回合特征（`.obs` 命中） | ~0.2–0.6 s |
+| 单回合模型（4–7 个窗口，bf16/cuda） | ~0.15–0.5 s |
+| 单份 demo 总耗时 | **~16 s** |
+| 曲线本身 | 129 × 4 B = **516 B/杀** |
+| SQLite 实际 | **~1.2–1.6 KB/杀**（行 + 4 个索引 + 页开销） |
+
+全库：82 份 × ~15 s ≈ **20–30 分钟**（8 张图各多一次 ~10 s 的锚点抽检；
+第一张图还要付一次 numba 编译 ~7 s）。磁盘 **约 14–18 MB**
+（11 777 杀 × 1.2–1.6 KB；`--dry-run` 按 1.6 KB 估是 17.97 MiB）。
+遮挡缓存 `.obs` 是库自带的，不占本脚本的输出。
+
+> 如果地图 OBJ 的 mtime 和建库时不同（本仓库就是），严格 basis 会 miss。
+> 默认的锚点抽检会在第一份该地图的 demo 上花 ~5–10 s（numba 编译 + 地图 BVH），
+> 之后同一 `(map, basis)` 直接复用，不会每回合重算。
+
+---
+
+## 6. 实现结构
+
+```
+experiment/aim_curve/
+  run.py            CLI + 扫描 + 推理 + 写库
+  store.py          SQLite 建表 / 写行 / summary / load_curves
+  features.py       `build_round_tensors` 的镜像（显式传入遮挡，不读缓存）
+  obstruction.py    `.obs` 复用 + 锚点抽检（basis 对不上时现算）
+  out/              运行产物（gitignore 的目录，第一次跑时创建）
+```
+
+`run.py` 的扫描和推理是分开的：`scan_round()` 只读原始 `alive / teams /
+events`，先把自杀 / 队友 / C4 / 早杀挑掉，再为**有候选击杀的回合**建张量。
+所以一个 16 回合的 demo 不会为几百条无关击杀白算特征。

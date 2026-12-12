@@ -362,7 +362,9 @@ def match_date_from_file(path: Path) -> Optional[str]:
     Named ``match_date`` by the database column, but it is **not** the match
     date: a CS2 demo carries no wall-clock timestamp, so the best a fresh
     download offers is when it landed on disk.  The UI labels it 文件时间 for
-    that reason -- do not put a calendar icon or "比赛日期" back on it.
+    that reason.  Only the user's own edit changes that (it writes
+    ``match_date_source = "user"``), and only then does the card call it
+    比赛日期.
     """
     try:
         import time

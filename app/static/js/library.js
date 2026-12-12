@@ -10,6 +10,7 @@
 // 中英文案。四个页面共用 visualizer/static 下的那份（两边服务器都会挂
 // /static），顶栏的语言开关也是它插进去的。
 import { t } from '/static/js/i18n/index.js';
+import { chipHTML, mountTagEditor, seedTagColors } from './tags.js';
 
 // ── 小工具 ────────────────────────────────────────────────────────────────
 
@@ -99,7 +100,7 @@ const storageNote = (e) => (STORAGE_LABELS[e.key] ? t(STORAGE_LABELS[e.key][1]) 
 
 const S = {
   view: localStorage.getItem('csnet.view') || 'grid',
-  q: '', sort: 'library', status: '', source: '', map: '',
+  q: '', sort: 'library', status: '', source: '', map: '', tag: '',
   watchedOnly: false,
   limit: 60, offset: 0, total: 0,
   items: [],
@@ -118,6 +119,7 @@ function queryString() {
   if (S.status) p.set('status', S.status);
   if (S.source) p.set('source', S.source);
   if (S.map) p.set('map', S.map);
+  if (S.tag) p.set('tag', S.tag);
   if (S.watchedOnly) p.set('watched', '1');
   p.set('sort', S.sort);
   p.set('limit', S.limit);
@@ -183,6 +185,9 @@ function renderStats(stats) {
 }
 
 function renderFilterOptions(stats) {
+  // 先把库里所有标签的颜色排定（按字母序，和这次渲染出哪几张卡无关），
+  // 再画卡片：这样筛选 / 刷新都不会让同一个标签换颜色。
+  seedTagColors((stats.tags || []).map((entry) => entry.tag));
   const st = $('filter-status');
   if (st.options.length <= 1) {
     st.innerHTML = `<option value="">${t('lib.filter.allStatus')}</option>` +
@@ -201,6 +206,18 @@ function renderFilterOptions(stats) {
     mp.innerHTML = `<option value="">${t('lib.filter.allMap')}</option>` +
       maps.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
     mp.value = S.map;
+  }
+
+  // 标签是用户自己写的，所以下拉里只有库里真实出现过的那些，带场次。
+  // 签名里带上场次：同一个标签在多入库一场之后计数会变，下拉要跟着重建。
+  const tp = $('filter-tag');
+  const tags = stats.tags || [];
+  const sig = tags.map((x) => `${x.tag}:${x.count}`).join(',');
+  if (tp.dataset.sig !== sig) {
+    tp.dataset.sig = sig;
+    tp.innerHTML = `<option value="">${t('lib.filter.allTags')}</option>` +
+      tags.map((x) => `<option value="${esc(x.tag)}">${esc(x.tag)} (${x.count})</option>`).join('');
+    tp.value = S.tag;
   }
 }
 
@@ -268,6 +285,33 @@ function thumbHTML(d, cls) {
     : `<div class="no-thumb">NO RADAR</div>`;
 }
 
+/**
+ * 卡片上那一行日期。没改过时它确实是下载时间（「文件时间」），用户填过之后
+ * 才是真正的比赛日期。混成一句话就会让人以为 demo 自带日期。
+ */
+function dateHTML(d) {
+  const date = d.match_date || (d.added_at || '').slice(0, 10);
+  const source = d.match_date_source || 'file';
+  const label = source === 'file' ? 'lib.card.fileTime' : 'lib.card.matchDate';
+  const title = source === 'file' ? 'lib.card.fileTimeTitle' : 'lib.card.matchDateTitle';
+  return `<span class="editable" data-edit="match_date" data-id="${d.id}"
+    title="${esc(t(title))}">${t(label, { time: esc(date) })}</span>`;
+}
+
+/** 卡片上的标签行：每个标签是一颗 chip，点一下就是按它筛选。 */
+function tagsHTML(d) {
+  const tags = d.tags || [];
+  const chips = tags.map((tag) =>
+    chipHTML(tag, false, t('lib.filter.byTag', { tag }))).join('');
+  return `<div class="tag-row">
+    <span class="tag-edit" data-edit="tags" data-id="${d.id}"
+          title="${esc(t('lib.card.tagsTitle'))}">
+      ${chips || `<span class="tag-empty">${esc(t('lib.card.tagsEmpty'))}</span>`}
+      <span class="tag-plus" aria-hidden="true">＋</span>
+    </span>
+  </div>`;
+}
+
 function cardHTML(d) {
   const title = d.display_name || d.filename;
   const roster = rosterOf(d);
@@ -305,8 +349,10 @@ function cardHTML(d) {
         <span>${fmtDuration(d.duration_mins)}</span>
         <span>${t('lib.card.rounds', { n: d.total_rounds ?? '—' })}</span>
         <span>${fmtSize(d.file_size)}</span>
-        <span title="${t('lib.card.fileTimeTitle')}">${t('lib.card.fileTime', { time: esc(d.match_date || (d.added_at || '').slice(0, 10)) })}</span>
+        ${dateHTML(d)}
       </div>
+
+      ${tagsHTML(d)}
 
       <div class="remark ${d.remark ? '' : 'empty'}" data-edit="remark" data-id="${d.id}"
            title="${t('lib.card.remarkTitle')}">${d.remark ? esc(d.remark) : t('lib.card.remarkEmpty')}</div>
@@ -416,7 +462,7 @@ function renderPager() {
  * 重命名框进编辑。它们都吃点击，双击自然也该归它们，否则在复选框上双击会
  * 顺手把整个 demo 打开。
  */
-const SKIP_DBLCLICK = 'button, a, input, select, textarea, [data-act], [data-check], [data-edit]';
+const SKIP_DBLCLICK = 'button, a, input, select, textarea, [data-act], [data-check], [data-edit], .tag-editor';
 
 /**
  * 这一次双击要不要放行。
@@ -480,8 +526,22 @@ function bindContent() {
       return;
     }
 
+    // 点卡片上的标签 = 按这个标签筛选。编辑器里的 chip 不算：那时它是"删掉
+    // 这一个"的按钮，交给 mountTagEditor 自己的监听器处理。
+    const chip = ev.target.closest('.tag-chip');
+    if (chip && !chip.closest('.tag-editor')) {
+      S.tag = chip.dataset.tag || '';
+      S.offset = 0;
+      const sel = $('filter-tag');
+      if (sel) sel.value = S.tag;
+      load();
+      return;
+    }
+
     const edit = ev.target.closest('[data-edit]');
-    if (edit) return startEdit(edit);
+    if (!edit) return;
+    if (edit.dataset.edit === 'tags') return openTagEditor(edit);
+    return startEdit(edit);
   });
 
   // 双击卡片 / 行直接进分析模式，省掉「先选中、再点 ▶ 分析」两步。
@@ -517,34 +577,78 @@ function bindContent() {
   });
 }
 
-/** 行内编辑显示名 / 备注。回车或失焦提交，Esc 取消。 */
+/**
+ * 打开标签编辑器（回车加一个、退格删一个，见 `tags.js`）。
+ *
+ * 提交走和显示名 / 备注同一套 PATCH：服务端是唯一口径（去重、截断、大小写
+ * 合并），所以成功之后直接把它回来的整行抄进本地，卡片和筛选不会各说一套。
+ */
+function openTagEditor(el) {
+  const id = Number(el.dataset.id);
+  const item = S.items.find((d) => d.id === id);
+  if (!item) return;
+  const original = (item.tags || []).slice();
+
+  mountTagEditor(el, {
+    tags: original,
+    placeholder: t('lib.card.tagsPlaceholder'),
+    emptyText: t('lib.card.tagsEmpty'),
+    onDone: async ({ tags, cancelled }) => {
+      const same = tags.length === original.length
+        && tags.every((tag, i) => tag === original[i]);
+      if (!cancelled && !same) {
+        try {
+          const fresh = await patch(`/api/library/demo/${id}`, { tags });
+          if (fresh && typeof fresh === 'object') Object.assign(item, fresh);
+        } catch (err) {
+          toast(t('lib.toast.saveFail', { msg: err.message }), 'error');
+        }
+      }
+      render();
+    },
+  });
+}
+
+/**
+ * 行内编辑显示名 / 备注 / 日期。回车或失焦提交，Esc 取消。
+ *
+ * 标签不走这里：它是一组 chip，用 `openTagEditor`（回车加、退格删）。
+ * 日期是原生 date 控件（值就是 YYYY-MM-DD，和后端列里的格式一致）。
+ */
 function startEdit(el) {
   const id = Number(el.dataset.id);
   const field = el.dataset.edit;
   const item = S.items.find((d) => d.id === id);
   if (!item) return;
-  const current = field === 'display_name'
-    ? (item.display_name || '')
-    : (item.remark || '');
 
   const isRemark = field === 'remark';
+  const isDate = field === 'match_date';
+  const current = isDate ? (item.match_date || '')
+    : field === 'display_name' ? (item.display_name || '')
+    : (item.remark || '');
+
   const input = document.createElement(isRemark ? 'textarea' : 'input');
-  input.className = isRemark ? 'remark-input' : 'input';
+  input.className = isRemark ? 'remark-input' : (isDate ? 'input date-input' : 'input');
   if (isRemark) input.rows = 3;
+  if (isDate) input.type = 'date';
   input.value = current;
-  if (!isRemark) input.placeholder = item.filename;
+  if (!isRemark && !isDate) input.placeholder = item.filename;
   el.replaceWith(input);
   input.focus();
-  if (!isRemark) input.select();
+  if (!isRemark && !isDate) input.select();
 
   let done = false;
   const commit = async (save) => {
     if (done) return;
     done = true;
-    if (save && input.value.trim() !== current) {
+    if (save && input.value.trim() !== current.trim()) {
+      const body = isDate ? { match_date: input.value || null }
+        : { [field]: input.value };
       try {
-        await patch(`/api/library/demo/${id}`, { [field]: input.value });
-        item[field] = input.value.trim() || null;
+        const fresh = await patch(`/api/library/demo/${id}`, body);
+        // 服务端是唯一的口径（去重 / 截断 / 日期来源），所以别自己拼一份
+        // 乐观结果：直接把它的那一行抄回来，卡片和列表不会各说一套。
+        if (fresh && typeof fresh === 'object') Object.assign(item, fresh);
       } catch (err) {
         toast(t('lib.toast.saveFail', { msg: err.message }), 'error');
       }
@@ -1543,12 +1647,15 @@ function bindEvents() {
   $('filter-status').onchange = (e) => { S.status = e.target.value; S.offset = 0; load(); };
   $('filter-source').onchange = (e) => { S.source = e.target.value; S.offset = 0; load(); };
   $('filter-map').onchange = (e) => { S.map = e.target.value; S.offset = 0; load(); };
+  $('filter-tag').onchange = (e) => { S.tag = e.target.value; S.offset = 0; load(); };
   $('filter-watched').onchange = (e) => { S.watchedOnly = e.target.checked; S.offset = 0; load(); };
 
   $('btn-clear-filters').onclick = () => {
-    S.q = ''; S.status = ''; S.source = ''; S.map = ''; S.watchedOnly = false; S.offset = 0;
+    S.q = ''; S.status = ''; S.source = ''; S.map = ''; S.tag = '';
+    S.watchedOnly = false; S.offset = 0;
     $('search').value = ''; $('filter-status').value = '';
     $('filter-source').value = ''; $('filter-map').value = '';
+    $('filter-tag').value = '';
     $('filter-watched').checked = false;
     load();
   };

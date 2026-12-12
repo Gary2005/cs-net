@@ -56,7 +56,7 @@ export default {
     'lib.toolbar.view': '视图',
     'lib.toolbar.viewGrid': '网格视图',
     'lib.toolbar.viewList': '列表视图',
-    'lib.toolbar.search': '搜索文件名 / 展示名 / 备注 / 地图 / 玩家…',
+    'lib.toolbar.search': '搜索文件名 / 展示名 / 备注 / 标签 / 地图 / 玩家…',
     'lib.toolbar.clearFilters': '清空筛选',
 
     // ── 排序 ────────────────────────────────────────────────────────────
@@ -74,6 +74,8 @@ export default {
     'lib.filter.allStatus': '全部状态',
     'lib.filter.allSource': '全部来源',
     'lib.filter.allMap': '全部地图',
+    'lib.filter.allTags': '全部标签',
+    'lib.filter.byTag': '按「{tag}」筛选',
     'lib.filter.watchedTitle': '只显示命中「关注玩家」的 Demo',
     'lib.filter.watched': '只看关注',
 
@@ -110,6 +112,11 @@ export default {
     'lib.card.renameTitle': '点击改名，不改磁盘文件名',
     'lib.card.fileTime': '文件时间 {time}',
     'lib.card.fileTimeTitle': '文件在磁盘上的修改时间，不是比赛日期',
+    'lib.card.matchDate': '比赛日期 {time}',
+    'lib.card.matchDateTitle': '点击改比赛日期；清空就回到文件时间',
+    'lib.card.tagsTitle': '点击添加或删除标签',
+    'lib.card.tagsEmpty': '加标签',
+    'lib.card.tagsPlaceholder': '输入标签，回车添加',
     'lib.card.remarkTitle': '点击编辑备注',
     'lib.card.remarkEmpty': '点击添加备注…',
     'lib.card.watched': '{n} 关注',
@@ -368,7 +375,7 @@ export default {
     'lib.toolbar.view': 'View',
     'lib.toolbar.viewGrid': 'Grid view',
     'lib.toolbar.viewList': 'List view',
-    'lib.toolbar.search': 'Search demos, maps, players…',
+    'lib.toolbar.search': 'Search names, notes, tags, maps, players…',
     'lib.toolbar.clearFilters': 'Clear filters',
 
     // ── sort ────────────────────────────────────────────────────────────
@@ -386,6 +393,8 @@ export default {
     'lib.filter.allStatus': 'All statuses',
     'lib.filter.allSource': 'All sources',
     'lib.filter.allMap': 'All maps',
+    'lib.filter.allTags': 'All tags',
+    'lib.filter.byTag': 'Show only “{tag}”',
     'lib.filter.watchedTitle': 'Only show demos with a watched player',
     'lib.filter.watched': 'Watched only',
 
@@ -421,6 +430,11 @@ export default {
     'lib.card.renameTitle': 'Click to rename, the file name on disk stays as it is',
     'lib.card.fileTime': 'File time {time}',
     'lib.card.fileTimeTitle': 'File modification time on disk, not the match date',
+    'lib.card.matchDate': 'Match date {time}',
+    'lib.card.matchDateTitle': 'Click to change the date; clearing it falls back to the file time',
+    'lib.card.tagsTitle': 'Click to add or remove tags',
+    'lib.card.tagsEmpty': 'Add tags',
+    'lib.card.tagsPlaceholder': 'Type a tag, press Enter',
     'lib.card.remarkTitle': 'Click to edit the note',
     'lib.card.remarkEmpty': 'Click to add a note…',
     'lib.card.watched': '{n} watched',

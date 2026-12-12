@@ -63,7 +63,8 @@ export default {
     'player.index.toast.syncFailedPart': '，{n} 个失败',
     'player.index.toast.syncStarted': '已开始同步头像',
 
-    'player.profile.back': '玩家列表',
+    'player.profile.back': '返回',
+    'player.profile.back.title': '回到打开这份档案之前的页面；直接打开时去玩家列表',
     'player.profile.refreshAvatar': '刷新头像',
     'player.profile.refreshAvatar.title': '忽略缓存，重新从 Steam 取一次头像',
     'player.profile.names.title': '用过的名字',
@@ -115,6 +116,21 @@ export default {
     'player.stats.note': "{n} 场比赛 · 用时 {s} s",
     'player.stats.tradNote': "{n} 场比赛的合计；比例类为百分比，悬停看样本数。",
     'player.stats.aiNote': "{n} 场比赛 · {rounds} 个回合的平均值",
+    // 双边影响力 / 手枪局
+    'player.stats.sides.title': "双边影响力",
+    'player.stats.sides.rounds': "回合",
+    'player.stats.sides.winRate': "胜率",
+    'player.stats.sides.survival': "存活",
+    'player.stats.sides.ct': "CT",
+    'player.stats.sides.t': "T",
+    'player.stats.sides.pistol': "手枪局",
+    'player.stats.sides.tip': "K / D / 伤害按这一回合站的那一边分开算；手枪局 = 上半场第 1 回合 + 换边后的第 1 回合。",
+    'player.stats.map.all': "全部地图",
+    'player.stats.map.title': "只统计这张地图上的比赛",
+    // 版式分组
+    'player.stats.group.aim': "对枪与站位",
+    'player.stats.group.clutch': "关键局面",
+    'player.stats.perMatch': "每场明细",
   },
   en: {
     'player.common.unknown': 'Unknown player',
@@ -170,7 +186,8 @@ export default {
     'player.index.toast.syncFailedPart': ', {n} failed',
     'player.index.toast.syncStarted': 'Avatar sync started',
 
-    'player.profile.back': 'Player list',
+    'player.profile.back': 'Back',
+    'player.profile.back.title': 'Go back to the page you came from; the player list when the profile was opened directly',
     'player.profile.refreshAvatar': 'Refresh avatar',
     'player.profile.refreshAvatar.title': 'Ignore the cache and fetch the avatar from Steam again',
     'player.profile.names.title': 'Name history',
@@ -222,5 +239,20 @@ export default {
     'player.stats.note': "{n} matches · {s} s",
     'player.stats.tradNote': "Totals over {n} matches; rates are percentages, hover for the sample count.",
     'player.stats.aiNote': "Averages over {n} matches and {rounds} rounds",
+    // side effectiveness / pistol rounds
+    'player.stats.sides.title': "Side effectiveness",
+    'player.stats.sides.rounds': "Rounds",
+    'player.stats.sides.winRate': "Win rate",
+    'player.stats.sides.survival': "Survival",
+    'player.stats.sides.ct': "CT",
+    'player.stats.sides.t': "T",
+    'player.stats.sides.pistol': "Pistol rounds",
+    'player.stats.sides.tip': "K / D / damage are split by the side played that round; pistol rounds = round 1 of each half.",
+    'player.stats.map.all': "All maps",
+    'player.stats.map.title': "Only count matches on this map",
+    // layout groups
+    'player.stats.group.aim': "Aim & positioning",
+    'player.stats.group.clutch': "Clutch & trades",
+    'player.stats.perMatch': "Match by match",
   },
 };

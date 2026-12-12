@@ -283,8 +283,12 @@ def register_demo(
     fields: dict[str, Any] = {
         "filename": p.name,
         "file_size": size,
-        "match_date": metadata.match_date_from_file(p),
     }
+    # The date on the row is the *file's* mtime until the user corrects it.  A
+    # re-scan must not put the download time back over a date they typed.
+    if (existing or {}).get("match_date_source") in (None, "", "file"):
+        fields["match_date"] = metadata.match_date_from_file(p)
+        fields["match_date_source"] = "file"
     if watch_root:
         fields["watch_root"] = watch_root
 

@@ -321,20 +321,23 @@ function drawTile(ctx, x, y, w, h, value, label, accent = C.text) {
 // ── 单场卡片 ────────────────────────────────────────────────────────────────
 
 const TRAD_COLS = [
-  { key: 'kills', label: 'K', w: 66 },
-  { key: 'deaths', label: 'D', w: 66 },
-  { key: 'assists', label: 'A', w: 66 },
-  { key: 'kd', label: 'K/D', w: 92 },
-  { key: 'adr', label: 'ADR', w: 96 },
-  { key: 'hs', label: 'HS', w: 86 },
+  { key: 'kills', label: 'K', w: 62 },
+  { key: 'deaths', label: 'D', w: 62 },
+  { key: 'assists', label: 'A', w: 62 },
+  { key: 'kd', label: 'K/D', w: 84 },
+  { key: 'adr', label: 'ADR', w: 88 },
+  { key: 'hs', label: 'HS', w: 74 },
+  // 评分 / KAST 用和页面同一个文案键：图上和界面里必须是同一个词。
+  { key: 'rating', labelKey: 'replay.stats.col.rating', w: 94 },
+  { key: 'kast', labelKey: 'replay.stats.col.kast', w: 100, suffix: '%' },
 ];
 
 const AI_COLS = [
-  { key: 'kill_impact', w: 128, ai: true },
-  { key: 'round_impact', w: 128, ai: true },
-  { key: 'death_risk', w: 118, ai: true },
-  { key: 'kill_rate', w: 112, ai: true },
-  { key: 'duel_score', w: 124, ai: true },
+  { key: 'kill_impact', w: 116, ai: true },
+  { key: 'round_impact', w: 116, ai: true },
+  { key: 'death_risk', w: 106, ai: true },
+  { key: 'kill_rate', w: 100, ai: true },
+  { key: 'duel_score', w: 112, ai: true },
 ];
 
 /**
@@ -524,7 +527,7 @@ function drawMatchTable(ctx, spec, y, t, w) {
       let cx = PAD + nameW;
       text(ctx, t('common.share.col.player'), PAD + 18, cy + 26, { size: 18, color: C.faint });
       for (const col of cols) {
-        const label = col.ai ? aiLabel(t, col.key) : col.label;
+        const label = col.labelKey ? t(col.labelKey) : col.ai ? aiLabel(t, col.key) : col.label;
         text(ctx, label, cx + col.w - 16, cy + 26, {
           size: 17, color: col.ai ? C.cyan : C.faint, align: 'right',
           maxW: col.w - 8,
@@ -546,10 +549,18 @@ function drawMatchTable(ctx, spec, y, t, w) {
           value = pct(p.headshots, p.kills);
         } else if (col.key === 'kd') {
           value = p.kd == null ? '—' : String(p.kd);
+        } else if (col.key === 'rating') {
+          value = p.rating == null ? '—' : String(p.rating);
+        } else if (col.key === 'kast') {
+          value = p.kast_pct == null ? '—' : `${p.kast_pct}${col.suffix || ''}`;
         } else {
           value = p[col.key] == null ? '—' : String(p[col.key]);
         }
-        const accent = col.ai ? C.cyanBright : C.text;
+        // 评分按好坏上色（和页面同一套阈值），AI 列保持青色。
+        const accent = col.ai ? C.cyanBright
+          : col.key === 'rating'
+            ? (p.rating >= 1.05 ? C.green : p.rating < 0.9 ? C.red : C.text)
+            : C.text;
         text(ctx, value, cx + col.w - 16, cy + 30, { size: 21, color: accent, align: 'right' });
         cx += col.w;
       }
@@ -657,7 +668,13 @@ function tradTiles(spec, t) {
   const tot = spec.totals || {};
   const win = tot.win_pct == null ? 0 : tot.win_pct;
   const kd = tot.kd == null ? 0 : tot.kd;
+  const rating = tot.rating == null ? null : tot.rating;
   return [
+    // 评分是这张卡片上的头条数字（下面几个是它的输入），所以放第一个。
+    { label: t('replay.stats.col.rating'), value: String(rating ?? '—'),
+      accent: rating == null ? C.text : (rating >= 1.05 ? C.green : rating < 0.9 ? C.red : C.text) },
+    { label: t('replay.stats.col.kast'),
+      value: tot.kast_pct == null ? '—' : `${tot.kast_pct}%` },
     { label: t('common.share.tile.matches'), value: String(tot.matches ?? 0) },
     { label: t('player.common.winRate'), value: `${win}%`, accent: win >= 50 ? C.green : C.red },
     { label: 'K/D', value: String(kd), accent: kd >= 1 ? C.green : C.red },
@@ -682,13 +699,15 @@ function drawRecent(ctx, spec, y, t, w) {
   let cy = y + P.recentHead - 18;
 
   const cols = [
-    { key: 'kills', label: 'K', w: 110 },
-    { key: 'deaths', label: 'D', w: 110 },
-    { key: 'assists', label: 'A', w: 110 },
-    { key: 'kd', label: 'K/D', w: 140 },
-    { key: 'adr', label: 'ADR', w: 140 },
+    { key: 'kills', label: 'K', w: 96 },
+    { key: 'deaths', label: 'D', w: 96 },
+    { key: 'assists', label: 'A', w: 96 },
+    { key: 'kd', label: 'K/D', w: 116 },
+    { key: 'adr', label: 'ADR', w: 120 },
+    { key: 'rating', labelKey: 'replay.stats.col.rating', w: 116 },
+    { key: 'kast', labelKey: 'replay.stats.col.kast', w: 116, suffix: '%' },
   ];
-  const roundsW = 130;
+  const roundsW = 116;
   const width = w - PAD * 2;
   const fixed = cols.reduce((a, c) => a + c.w, 0) + roundsW;
   const mapW = width - fixed;
@@ -699,7 +718,8 @@ function drawRecent(ctx, spec, y, t, w) {
   text(ctx, t('common.share.col.rounds'), roundsX, cy + 24, { size: 17, color: C.faint, align: 'right' });
   let cx = PAD + mapW + roundsW;
   for (const col of cols) {
-    text(ctx, col.label, cx + col.w - 14, cy + 24, { size: 17, color: C.faint, align: 'right' });
+    const label = col.labelKey ? t(col.labelKey) : col.label;
+    text(ctx, label, cx + col.w - 14, cy + 24, { size: 17, color: C.faint, align: 'right' });
     cx += col.w;
   }
   cy += 34;
@@ -711,8 +731,13 @@ function drawRecent(ctx, spec, y, t, w) {
     });
     let x = PAD + mapW + roundsW;
     for (const col of cols) {
-      text(ctx, m[col.key] == null ? '—' : String(m[col.key]), x + col.w - 14, cy + 28, {
-        size: 21, color: C.text, align: 'right',
+      const raw = m[col.key];
+      const value = raw == null ? '—' : `${raw}${col.suffix || ''}`;
+      const accent = col.key === 'rating' && raw != null
+        ? (raw >= 1.05 ? C.green : raw < 0.9 ? C.red : C.text)
+        : C.text;
+      text(ctx, value, x + col.w - 14, cy + 28, {
+        size: 21, color: accent, align: 'right',
       });
       x += col.w;
     }
