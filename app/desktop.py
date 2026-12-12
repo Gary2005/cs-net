@@ -788,6 +788,17 @@ def serve(host: str, port: int, maps_dir: Optional[Path] = None):
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+
+    # Internal worker mode: the job queue re-enters this exe to parse a demo in
+    # a separate process (see app/ingest.py::run_extraction).  Handle it before
+    # argparse, the single-instance mutex and the server, or a frozen build
+    # would either reject the flag or try to start a second instance.
+    if "--extract-worker" in argv:
+        from .extract_child import worker_main
+
+        return worker_main(argv)
+
     ap = argparse.ArgumentParser(
         prog="cs-net",
         description=f"cs-net v{__version__} · Demo 库 + 3D 回放（默认控制台模式，和 python -m app.server 一样）",

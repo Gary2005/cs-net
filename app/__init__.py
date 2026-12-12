@@ -16,6 +16,7 @@ Module map::
     metadata.py  scoreboard / roster / watched players from an extracted demo
     radar.py     map OBJ -> radar thumbnail
     ingest.py    discovery, dedup, extraction pipeline
+    extract_child.py  one extraction in a child process (parser holds the GIL)
     uploads.py   browser uploads: stage in imports, content dedup
     watcher.py   polling directory watcher
     jobs.py      background job queue
