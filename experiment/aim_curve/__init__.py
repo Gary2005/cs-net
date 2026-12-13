@@ -2,6 +2,9 @@
 
 入口：``python -m experiment.aim_curve.run --library <库目录>``
 输出：``experiment/aim_curve/out/aim_curve.db``（SQLite）+ summary / early CSV。
+
+按选手聚合：``python -m experiment.aim_curve.players``
+输出：``experiment/aim_curve/out/players/``（NPZ / CSV / 逐人图）。
 """
 
 from __future__ import annotations
