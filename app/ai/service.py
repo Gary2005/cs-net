@@ -97,7 +97,13 @@ from .cache import (
     read_round_cache as _read_cache,
     write_round_cache as _write_cache,
 )
-from .features import AIM_WINDOW, AiFeaturesError, RoundTensors, build_round_tensors
+from .features import (
+    AIM_WINDOW,
+    AiFeaturesError,
+    RoundTensors,
+    build_round_tensors,
+    require_model_roster,
+)
 from .models import ModelUnavailable
 
 _PKG_ROOT = Path(__file__).resolve().parents[2]
@@ -139,6 +145,58 @@ def _sub(span: tuple[float, float], frac: float) -> float:
     """`span` 区间里的 `frac`（0..1）位置。"""
     lo, hi = span
     return lo + (hi - lo) * min(1.0, max(0.0, frac))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# GPU context 中毒
+#
+# CUDA 的 device-side assert 是 **sticky** 的：某个 kernel 断言失败之后，这个
+# 进程的 context 就被标记成不可用，之后**任何** kernel 都返回同一个错，哪怕输入
+# 完全合法（实测：一次越界 index 之后，`torch.zeros(4, device="cuda") + 1` 也报
+# 同一个错）。PyTorch 没有 reset API，唯一的恢复办法是重启进程。
+#
+# Python 能 catch 异常，但 catch 不了"context 已经坏了"这件事，所以这里记一个
+# 进程级标记：之后所有 AI 请求直接给一条人话（"重启应用"），而不是让整库分析
+# 一场接一场地报同一个 CUDA 错（那看起来像"每场都坏了"，其实只有第一场是源头）。
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: 命中这些串就是"context 已损坏"，而不是"这一次算错了"。
+_POISON_MARKS = (
+    "device-side assert",
+    "CUDA error",
+    "illegal memory access",
+    "misaligned address",
+    "unspecified launch failure",
+)
+
+#: 第一份失败的原因（`None` = context 还健康）。
+_POISONED: Optional[str] = None
+
+
+def gpu_poisoned() -> Optional[str]:
+    """`None` = 正常；否则是"为什么这个进程的 GPU 不能再用"的一句话。"""
+    return _POISONED
+
+
+def _note_cuda_failure(exc: BaseException) -> None:
+    """记下（只记第一次）一次 GPU 级失败，之后的请求直接失败。"""
+    global _POISONED
+    text = f"{type(exc).__name__}: {exc}"
+    poisoned = (
+        type(exc).__name__ in ("AcceleratorError", "CudaError")
+        or any(mark in text for mark in _POISON_MARKS)
+    )
+    if poisoned and _POISONED is None:
+        _POISONED = " ".join(str(exc).split())[:300] or type(exc).__name__
+        _log(f"GPU context 已损坏（{_POISONED}）：重启应用才能恢复 AI")
+
+
+class GpuUnavailable(ModelUnavailable):
+    """GPU context 被一次 device-side assert 弄坏了，只能重启进程。
+
+    继承 `ModelUnavailable`：对界面来说这和"没有权重"是同一类（AI 不可用、
+    需要人工处理），`kind == "models"` 会让 AI 面板停掉并显示这句话。
+    """
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -268,6 +326,11 @@ class Predictor:
                ) -> model_lib.Bundle:
         """加载（幂等）。慢：两个 checkpoint 加起来 ~1.5 GB。"""
         with self._lock:
+            if _POISONED is not None:
+                raise GpuUnavailable(
+                    "GPU 上下文已损坏（上一次推理越界触发 device-side assert），"
+                    f"需要重启应用才能继续用 AI。原始错误：{_POISONED}"
+                )
             if self._bundle is not None:
                 return self._bundle
             aim_ref, spatial_ref = self.refs()
@@ -296,6 +359,8 @@ class Predictor:
             "aim_window": AIM_WINDOW,
             "duel_lead": DUEL_LEAD,
             "loaded": self._bundle is not None,
+            "poisoned": _POISONED is not None,
+            "poison_reason": _POISONED,
             "runs": {
                 "aim": {**aim_ref.signature(), "path": str(aim_ref.weights)},
                 "spatial": {
@@ -342,23 +407,27 @@ class Predictor:
         nd = np.zeros((idx.size, 11), dtype=np.float32)
         nk = np.zeros((idx.size, 11), dtype=np.float32)
         with torch.inference_mode():
-            for start in range(0, idx.size, chunk):
-                part = idx[start:start + chunk]
-                arrays = tensors.spatial_arrays(part)
-                batch = {
-                    k: torch.from_numpy(np.ascontiguousarray(v)).to(bundle.device)
-                    for k, v in arrays.items()
-                }
-                with self._autocast():
-                    probs = bundle.spatial.probs(batch)
-                b = part.size
-                win[start:start + b] = probs["win"].float().cpu().numpy()
-                alive[start:start + b] = probs["alive"].float().cpu().numpy()
-                cankill[start:start + b] = probs["can_kill"].float().cpu().numpy()
-                nd[start:start + b] = probs["next_death"].float().cpu().numpy()
-                nk[start:start + b] = probs["next_kill"].float().cpu().numpy()
-                if progress is not None:
-                    progress(min(idx.size, start + b), int(idx.size))
+            try:
+                for start in range(0, idx.size, chunk):
+                    part = idx[start:start + chunk]
+                    arrays = tensors.spatial_arrays(part)
+                    batch = {
+                        k: torch.from_numpy(np.ascontiguousarray(v)).to(bundle.device)
+                        for k, v in arrays.items()
+                    }
+                    with self._autocast():
+                        probs = bundle.spatial.probs(batch)
+                    b = part.size
+                    win[start:start + b] = probs["win"].float().cpu().numpy()
+                    alive[start:start + b] = probs["alive"].float().cpu().numpy()
+                    cankill[start:start + b] = probs["can_kill"].float().cpu().numpy()
+                    nd[start:start + b] = probs["next_death"].float().cpu().numpy()
+                    nk[start:start + b] = probs["next_kill"].float().cpu().numpy()
+                    if progress is not None:
+                        progress(min(idx.size, start + b), int(idx.size))
+            except BaseException as exc:
+                _note_cuda_failure(exc)
+                raise
         return {"win": win, "alive": alive, "can_kill": cankill,
                 "next_death": nd, "next_kill": nk}
 
@@ -382,18 +451,22 @@ class Predictor:
         torch = bundle.torch
         out = np.zeros((len(windows), AIM_WINDOW), dtype=np.float32)
         with torch.inference_mode():
-            for start in range(0, len(windows), chunk):
-                part = windows[start:start + chunk]
-                arrays, _starts, _lengths = tensors.aim_arrays(part)
-                batch = {
-                    k: torch.from_numpy(np.ascontiguousarray(v)).to(bundle.device)
-                    for k, v in arrays.items()
-                }
-                with self._autocast():
-                    probs = bundle.aim.probs(batch)
-                out[start:start + len(part)] = probs.float().cpu().numpy()
-                if progress is not None:
-                    progress(min(len(windows), start + len(part)), len(windows))
+            try:
+                for start in range(0, len(windows), chunk):
+                    part = windows[start:start + chunk]
+                    arrays, _starts, _lengths = tensors.aim_arrays(part)
+                    batch = {
+                        k: torch.from_numpy(np.ascontiguousarray(v)).to(bundle.device)
+                        for k, v in arrays.items()
+                    }
+                    with self._autocast():
+                        probs = bundle.aim.probs(batch)
+                    out[start:start + len(part)] = probs.float().cpu().numpy()
+                    if progress is not None:
+                        progress(min(len(windows), start + len(part)), len(windows))
+            except BaseException as exc:
+                _note_cuda_failure(exc)
+                raise
         return out
 
 
@@ -707,6 +780,9 @@ def predict_round(
         AiFeaturesError: 数据不满足模型前提（地图不认识、不是逐 tick 抽样）
     """
     say = progress or (lambda _pct, _msg: None)
+    # 人数不对整场拒掉，**在读缓存之前**：老版本曾经给 11 人的 demo 写出过缓存，
+    # 那份结果里有一个永远死着的幽灵槽位、还少了一个真实选手，不能命中。
+    require_model_roster(data)
     predictor = Predictor.instance()
     aim_ref, spatial_ref = predictor.refs()
     model_key = predictor.model_key

@@ -89,6 +89,27 @@ class AiFeaturesError(RuntimeError):
     kind = "features"
 
 
+def require_model_roster(data: dict) -> list[dict]:
+    """模型只吃固定 10 人（5v5）。人数不对就整场拒绝 —— 不截断，也不猜。
+
+    `.csz` 的槽位是**文件级**的（每个回合的 `players[]` 都按同一套槽位铺满），
+    所以判定放在文件上就够，不用逐回合判：这份文件不是 10 人，就是"这场不做
+    AI"。提取时已经把"多出来但从没上过场"的人去掉了（见
+    `demo_extract.extract._model_roster`），走到这里还不是 10 人，说明是替补 /
+    换人 / 少于 10 人的残局，模型没有对应的输入形状。
+
+    Raises:
+        AiFeaturesError: 人数不是 `N_PLAYERS`。
+    """
+    players = list(data.get("players") or [])
+    if len(players) != N_PLAYERS:
+        raise AiFeaturesError(
+            f"这场是 {len(players)} 人的阵容（模型只支持 {N_PLAYERS} 人固定 5v5）："
+            "有替补 / 换人 / 没上场的 Demo 不做 AI 分析，只能看传统统计"
+        )
+    return players
+
+
 @dataclass(frozen=True)
 class RoundTensors:
     """一个回合的整份输入（同一个回合的多个窗口/多帧共用，只算一次）。"""
@@ -245,6 +266,7 @@ def build_round_tensors(
     `progress(分数, 说明)` 报的是**本函数内部**的进度（0..1）。
     """
     say = progress or (lambda _frac, _msg: None)
+    require_model_roster(data)
     rounds = data.get("rounds") or []
     if not 0 <= round_idx < len(rounds):
         raise AiFeaturesError(f"回合越界：{round_idx}（共 {len(rounds)} 个）")

@@ -162,6 +162,16 @@ SELECT * FROM kills WHERE map='de_inferno' AND killer_name='ZywOo';
 默认**断点续跑**：`demos` 里 `status='done'` 且 `.csz` 的 `size + mtime_ns`
 没变就跳过。每份 demo 一个事务，Ctrl+C 只会丢掉当前这一份。
 
+批量默认**按批起子进程**（`--batch-demos`，默认 8 份一批）：一份 demo 把
+CUDA context 弄坏（`device-side assert` 是 sticky 的，同一进程里之后每一份都会
+报同一个错）时，父进程只丢掉那一份、换一个新进程接着跑剩下的，不会连坐整批。
+跑完 `demos` 里会出现三种 `status`：
+
+* `done`：算完了；
+* `skipped`：阵容不是 10 人（替补 / 换人 / 少于 10 人），模型没有对应的输入
+  形状 —— **不进 AI 数据**，也不重试（重新提取后 `size + mtime_ns` 变了自己会重跑）；
+* `error`：真的失败了，下次运行会再试一次。
+
 * `--overwrite`：删掉整个 DB 重算。
 * `--no-resume`：不跳过已完成的 demo（保留其它 demo 的行）。
 * `--demo <glob>` / `--limit N`：只跑一部分。
@@ -170,6 +180,8 @@ SELECT * FROM kills WHERE map='de_inferno' AND killer_name='ZywOo';
 * `--no-obs-verify`：不抽检 `.obs`，直接复用（快，但换过地图 / 算法版本时
   可能拿到旧几何）。
 * `--write-obs`：现算的遮挡写回 `<csz>.obs`（默认不往用户库里写）。
+* `--no-supervisor`：不开子进程、全在本进程里跑（调试用；一份坏了会连坐后面
+  所有份，和以前的 `--fail-fast` 是两种不同的止血方式）。
 
 ---
 
@@ -207,6 +219,7 @@ SELECT * FROM kills WHERE map='de_inferno' AND killer_name='ZywOo';
 ```
 experiment/aim_curve/
   run.py            CLI + 扫描 + 推理 + 写库
+  players.py        按选手聚合曲线 + 逐人 CSV / 图
   store.py          SQLite 建表 / 写行 / summary / load_curves
   features.py       `build_round_tensors` 的镜像（显式传入遮挡，不读缓存）
   obstruction.py    `.obs` 复用 + 锚点抽检（basis 对不上时现算）
@@ -216,3 +229,33 @@ experiment/aim_curve/
 `run.py` 的扫描和推理是分开的：`scan_round()` 只读原始 `alive / teams /
 events`，先把自杀 / 队友 / C4 / 早杀挑掉，再为**有候选击杀的回合**建张量。
 所以一个 16 回合的 demo 不会为几百条无关击杀白算特征。
+
+---
+
+## 7. 按选手聚合
+
+`players.py` 把每条击杀变成两个选手视角的曲线：
+
+```
+击杀者: [1 - p_victim, 1.0]     # 末点 = 实际击杀
+被击杀者: [p_victim, 0.0]       # 100% 经 1-x 变换后为 0
+```
+
+按选手收集两类曲线，逐 tick 取算术平均，得到该选手的对枪胜率曲线。
+补点 x 是 `+1/64 s`（`player_death` 比最后活帧晚一个 tick）；端点因此等于
+该选手的击杀占比，`mean_as_killer` / `mean_as_victim` 是分角色均值。
+
+```bash
+python -m experiment.aim_curve.players
+```
+
+输出到 `out/players/`：
+
+```
+players.npz            所有选手的均值 / 标准差 / 标准误 / 分位数 / 计数
+duels.npz              逐杀原始曲线 + 双方选手下标
+players_summary.csv    一人一行（关键时刻、时间平均、趋势）
+curves/<player>.csv    一人一个 130 行明细
+plots/<player>.png     一人一张图
+_overview.png          全部选手总览
+```

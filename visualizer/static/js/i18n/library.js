@@ -273,6 +273,7 @@ export default {
 
     // ── 设置弹窗 ────────────────────────────────────────────────────────
     'lib.settings.title': '设置',
+    'lib.settings.loading': '正在读取设置…',
     'lib.settings.watchRoots': 'Demo 监听目录',
     'lib.settings.watchRootsHint': '放新 demo 进去会自动入库',
     'lib.settings.watchRootsNote': '来源按 demo 的服务器名和文件名判断，一个目录里混放几个平台也能分对。',
@@ -589,6 +590,7 @@ export default {
 
     // ── settings ────────────────────────────────────────────────────────
     'lib.settings.title': 'Settings',
+    'lib.settings.loading': 'Loading settings…',
     'lib.settings.watchRoots': 'Demo watch folders',
     'lib.settings.watchRootsHint': 'New demos are ingested automatically',
     'lib.settings.watchRootsNote': 'The source comes from the demo server name and file name, so several platforms can share one folder.',

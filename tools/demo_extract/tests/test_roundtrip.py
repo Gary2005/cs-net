@@ -811,6 +811,51 @@ def test_crouch() -> None:
 # ── full pipeline (opt-in) ──────────────────────────────────────────────────
 
 
+# ── roster: drop people who never spawned ───────────────────────────────────
+
+
+def test_model_roster() -> None:
+    """>10 人时只丢"一次都没活过"的人；其余情况一律不猜。
+
+    实测的触发场景：Spirit-vs-Nemiga m1 的 userinfo 里有 11 个 steamid，排第 10
+    的 `torzsi` 在全部 21 个回合里 0 个存活采样（也从没杀 / 死过），而真正打满
+    全场的 `tN1R` 排在最后 —— 按顺序截断会丢掉正常选手、留下幽灵。
+    """
+    import pandas as pd
+
+    def frame(steamids, alive: dict[str, list[int]]):
+        rows = []
+        for sid in steamids:
+            for t, a in enumerate(alive.get(sid, [])):
+                rows.append({"steamid": sid, "tick": 1000 + t, "is_alive": a})
+        return pd.DataFrame(rows)
+
+    ten = [f"76561190000000{i:02d}" for i in range(10)]
+    ghost = "76561190000000099"
+
+    kept, dropped = extract_mod._model_roster(frame(ten, {}), ten)
+    check("10 人：不动", kept == ten and dropped == [])
+
+    steamids = ten[:9] + [ghost] + ten[9:]
+    alive = {sid: [1, 1, 0] for sid in ten}
+    kept, dropped = extract_mod._model_roster(frame(steamids, alive), steamids)
+    check("11 人里有 0 存活帧的：丢掉那一个", dropped == [ghost], str(dropped))
+    check("其余 10 人保持原顺序", kept == ten, str(kept))
+
+    all_played = {sid: [1, 0] for sid in steamids}
+    kept, dropped = extract_mod._model_roster(frame(steamids, all_played), steamids)
+    check("11 人都上过场：原样返回（AI 那边按人数拒整场）",
+          kept == steamids and dropped == [])
+
+    plain = pd.DataFrame([{"steamid": sid, "tick": 1} for sid in steamids])
+    kept, dropped = extract_mod._model_roster(plain, steamids)
+    check("没有 is_alive 列：不猜，原样返回", kept == steamids and dropped == [])
+
+    nine = ten[:9]
+    kept, dropped = extract_mod._model_roster(frame(nine, {}), nine)
+    check("少于 10 人：不动（缺的槽位由模型侧留空）", kept == nine and dropped == [])
+
+
 def test_full_pipeline() -> None:
     demo = os.environ.get("CS2_TEST_DEMO")
     if not demo:

@@ -444,8 +444,13 @@ def predict_match(
     不让整场统计变成 500。
     """
     from . import service
+    from .features import require_model_roster
+    from .models import ModelUnavailable
 
     say = progress or (lambda _pct, _msg: None)
+    # 不是 10 人就整场拒掉：`predict_round` 逐个回合都会报同一句，21 条一样的
+    # 错不如一条。这里抛的是 `AiFeaturesError`（`kind == "features"`）。
+    require_model_roster(data)
     stride = int(stride or service.DEFAULT_STRIDE)
     n_round = len(data.get("rounds") or [])
 
@@ -470,6 +475,9 @@ def predict_match(
             )
             payloads.append(payload)
             kills[ri] = list(payload.get("kills") or [])
+        except ModelUnavailable:
+            # GPU / 权重层面不可用：剩下 20 个回合也一样跑不了，别演 20 遍。
+            raise
         except Exception as exc:                      # noqa: BLE001
             errors.append({"round": ri,
                            "error": f"{type(exc).__name__}: {exc}"})

@@ -66,6 +66,9 @@ function Step($name, $script) {
 Step 'paths (dev / frozen / %LOCALAPPDATA%)'          'app/tests/test_paths.py'
 Step 'library folders (marker / lock / move / copy)'  'app/tests/test_library_profiles.py'
 Step 'library units (config / metadata / db / probe)' 'app/tests/test_library.py'
+# 提取现在跑在子进程里（demoparser2 的 Rust 调用会长时间占着 GIL，线程里跑会把
+# Web 请求一起冻住）。这里只验协议、错误映射和开关，用假子进程，不解析真 demo。
+Step 'extraction process boundary (protocol / errors)' 'app/tests/test_extract_worker.py'
 Step 'radar transform + sampling'                     'app/tests/test_radar.py'
 Step 'player aggregation + steam avatars'             'app/tests/test_players.py'
 Step 'HTTP API'                                       'app/tests/test_api.py'

@@ -20,18 +20,20 @@ unlinks a file when no other row still references it.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import avatars, config, db, jobs, metadata, probe, radar
+from . import avatars, config, db, jobs, metadata, paths, probe, radar
 
 #: Exceptions that mean "the process is going away", not "this demo is bad".
 _FATAL = (KeyboardInterrupt, SystemExit, GeneratorExit)
@@ -565,8 +567,22 @@ def _ticker(job: jobs.Job, base: str):
     return _cm()
 
 
-def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
-    """Extract one demo to ``.csz`` and fill in everything derived from it."""
+def run_extraction_here(demo_id: int, job: jobs.Job, *,
+                        followups: bool = True) -> dict[str, Any]:
+    """Extract one demo to ``.csz`` **inside this process**.
+
+    This is the implementation the child process runs.  Nothing in the web
+    server calls it directly: :func:`run_extraction` decides whether the work
+    has to leave the process first (see :func:`_isolation_enabled`).
+
+    Args:
+        followups: queue avatars / the automatic AI analysis after a successful
+            extraction.  The child passes ``False`` because those are
+            **in-process** queues: a job submitted from a short-lived child
+            would start a worker thread there and be gone before it ran.
+            :func:`_run_extraction_in_child` queues them in the server process
+            instead, after the child reported success.
+    """
     row = db.get_demo(demo_id)
     if row is None:
         raise ValueError(f"demo {demo_id} 不在库里")
@@ -618,6 +634,13 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
     job.set_step(f"解析完成（{parse_s:.0f}s），写出 .csz…", 0.7)
     md5 = row.get("content_md5") or file_md5(src)
     csz = csz_path_for(src, md5)
+    # 重新解析 = 换了一份 csz，槽位可能整体挪了位（比如 11 人去掉一个从没上场的
+    # 人之后，后面所有人往前移一格）。旧的 `<csz>.obs` 是按旧文件算的，而 `ensure()`
+    # 的命中条件只看地图 / 步长 / 帧数 —— 不先删掉就会静默复用到错球员的几何上。
+    if csz.is_file():
+        from . import obstruction as _obstruction
+
+        _obstruction.discard(csz)
     codec.save(data, csz)
 
     # 逐帧遮挡缓存：跟着 csz 一起落盘。放在这里而不是"第一次点 AI 的时候"，
@@ -687,6 +710,33 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
         )
     db.update_demo(demo_id, **updates)
 
+    if followups:
+        _after_extraction(demo_id, job, cfg)
+    # 上传暂存的 .dem 用完就删：默认只把派生物留在库里，用户的 demo 不归库管。
+    discard_staging(row, cfg)
+
+    job.set_step("完成", 1.0)
+    return {
+        "demo_id": demo_id,
+        "csz": str(csz),
+        "map": md.get("map_name"),
+        "rounds": md.get("total_rounds"),
+        "score": [md.get("team_a_score"), md.get("team_b_score")],
+        "parse_seconds": round(parse_s, 1),
+        "csz_mb": round(csz.stat().st_size / 1e6, 1) if csz.is_file() else None,
+    }
+
+
+def _after_extraction(demo_id: int, job: jobs.Job,
+                      cfg: Optional[config.Config] = None) -> None:
+    """Queue the work that follows a successful extraction.
+
+    Deliberately split from :func:`run_extraction_here`: when the extraction
+    ran in a child process, **this** process owns the job queues, so the
+    follow-ups have to be submitted here.  A queue started in the child would
+    die with it.
+    """
+    cfg = cfg or config.Config()
     # Steam avatars for the roster that just became known.  Deliberately not
     # part of this job: it is network-bound, and one job that both parses and
     # fetches would hold the extraction queue for the duration of ten HTTP
@@ -701,19 +751,174 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
     # 排队而不是在这里算：一整场要几分钟，而提取队列还要收下一个 demo；推理在
     # 另一个队列里跑（见 app/ai/queue.py）。
     _queue_auto_ai(demo_id, job, cfg)
-    # 上传暂存的 .dem 用完就删：默认只把派生物留在库里，用户的 demo 不归库管。
-    discard_staging(row, cfg)
 
-    job.set_step("完成", 1.0)
-    return {
-        "demo_id": demo_id,
-        "csz": str(csz),
-        "map": md.get("map_name"),
-        "rounds": md.get("total_rounds"),
-        "score": [md.get("team_a_score"), md.get("team_b_score")],
-        "parse_seconds": round(parse_s, 1),
-        "csz_mb": round(csz.stat().st_size / 1e6, 1) if csz.is_file() else None,
-    }
+
+# ── extraction process boundary ─────────────────────────────────────────────
+#
+# Why the parse is not a thread
+# -----------------------------
+# The web server and the job queue share one Python process, so a CPU-bound job
+# on a worker thread competes for the GIL with every HTTP handler.  That is
+# normally fine -- Python switches threads every switch interval -- but
+# demoparser2 is a Rust extension whose `parse_ticks` calls do not release the
+# GIL.  Measured on a 207 MB / 16-round demo: one `_bomb_carrier` pass over
+# every tick blocked all other threads for **4.3 s** straight, and the main
+# 26-column parse blocked for another 1.5 s.  While that happens `/library` can
+# still be painted (it is already in the browser) but every request behind a
+# click -- 设置 reads `/api/library/config` before it opens, 玩家 is a full
+# navigation -- waits for the parse to end.  Users report exactly that as the
+# UI "lagging" during an upload/analysis job.
+#
+# So the extraction runs here, in a short-lived child interpreter, and reports
+# progress over stdout.  The HTTP process only does the cheap bookkeeping.
+
+#: Environment switch for embedding / debugging: set to anything non-empty to
+#: run the parse on the queue thread again (the old, UI-freezing behaviour).
+IN_PROCESS_ENV = "CSNET_EXTRACT_IN_PROCESS"
+
+_ACTIVE_CHILDREN: set[subprocess.Popen] = set()
+
+
+def _terminate_children() -> None:
+    """Do not leave an extracting child behind when the server exits."""
+    for proc in list(_ACTIVE_CHILDREN):
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+        except OSError:
+            pass
+
+
+atexit.register(_terminate_children)
+
+
+def _isolation_enabled() -> bool:
+    return not os.environ.get(IN_PROCESS_ENV)
+
+
+def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
+    """Extract one demo, in a child process unless explicitly disabled.
+
+    Kept as the single entry point the job queue submits, so tests and
+    embedders that replace ``ingest.run_extraction`` keep working.
+    """
+    if _isolation_enabled():
+        return _run_extraction_in_child(demo_id, job)
+    return run_extraction_here(demo_id, job)
+
+
+def _child_argv(demo_id: int) -> list[str]:
+    """How to start this very installation as an extraction worker.
+
+    A frozen (PyInstaller) build has no ``-m``; it re-enters the same exe with
+    ``--extract-worker``, which :func:`app.desktop.main` handles before it
+    touches the single-instance mutex or the server.  Split out as a function
+    so a test can substitute a fake child script.
+    """
+    args = ["--demo-id", str(int(demo_id)), "--data-dir", str(config.DATA_DIR)]
+    if paths.is_frozen():
+        return [sys.executable, "--extract-worker", *args]
+    return [sys.executable, "-m", "app.extract_child", *args]
+
+
+def _child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    # The worker reports Chinese step text; force UTF-8 on both ends instead of
+    # depending on the console code page (cp936 would mangle every line).
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    env["CSNET_DATA_DIR"] = str(config.DATA_DIR)
+    # The server process may be preloading torch; the worker does not need it and
+    # paying that import inside a 30-second job is pure waste.
+    env["CSNET_NO_PRELOAD"] = "1"
+    root = str(config.ROOT)
+    existing = env.get("PYTHONPATH") or ""
+    env["PYTHONPATH"] = root + (os.pathsep + existing if existing else "")
+    return env
+
+
+def _run_extraction_in_child(demo_id: int, job: jobs.Job) -> dict[str, Any]:
+    """Run :func:`run_extraction_here` in a child process and mirror progress."""
+    from .extract_child import REPORT_PREFIX
+
+    argv = _child_argv(demo_id)
+    result: Optional[dict[str, Any]] = None
+    error: Optional[str] = None
+    tail: list[str] = []
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(config.ROOT),
+            env=_child_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        # The interpreter/exe itself could not be started.  The row must not be
+        # left reading 提取中 until the next restart.
+        message = f"启动提取进程失败：{exc}"
+        _mark_extraction_failed(demo_id, message)
+        raise RuntimeError(message) from exc
+    _ACTIVE_CHILDREN.add(proc)
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.rstrip("\r\n")
+            if line.startswith(REPORT_PREFIX):
+                try:
+                    msg = json.loads(line[len(REPORT_PREFIX):])
+                except ValueError:
+                    continue
+                kind = msg.get("type")
+                if kind == "progress":
+                    job.set_step(str(msg.get("step") or job.step),
+                                 msg.get("progress"))
+                elif kind == "result":
+                    result = msg.get("result")
+                elif kind == "error":
+                    error = str(msg.get("error") or "提取失败")
+                    job.error_kind = msg.get("error_kind")
+                continue
+            # Anything else is a log line from the parser / thumbnail code.  Keep
+            # it visible (that is how a bad demo is diagnosed) but bounded.
+            print(f"[extract {demo_id}] {line}", flush=True)
+            tail.append(line)
+            if len(tail) > 40:
+                del tail[0]
+    finally:
+        _ACTIVE_CHILDREN.discard(proc)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        code = proc.wait()
+
+    if code != 0 or result is None:
+        message = error or (tail[-1] if tail else f"提取进程退出（code {code}）")
+        _mark_extraction_failed(demo_id, message)
+        raise RuntimeError(message)
+
+    _after_extraction(demo_id, job)
+    return result
+
+
+def _mark_extraction_failed(demo_id: int, message: str) -> None:
+    """A child that died without touching the row must not leave 提取中 forever.
+
+    Normally the child's own ``run_extraction_here`` writes the error first; this
+    is the crash-before-that case (import error, killed process, no output).
+    """
+    try:
+        row = db.get_demo(demo_id)
+        if row is not None and row.get("status") != db.STATUS_ERROR:
+            db.update_demo(demo_id, status=db.STATUS_ERROR,
+                           error_msg=message[:400])
+    except Exception as exc:  # noqa: BLE001 - the job error already says what happened
+        print(f"[extract] 标记失败状态出错：{type(exc).__name__}: {exc}")
 
 
 def _json_list(raw: Optional[str]) -> list:

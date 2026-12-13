@@ -1485,34 +1485,50 @@ async function analyzeAll() {
 let CFG = null;
 
 async function openSettings() {
+  // Paint the modal first.  It used to await /api/library/config before the
+  // first pixel, so a click made while an extraction was parsing looked like a
+  // dead button.  The form fills in when the (now cheap) request comes back.
+  $('settings-msg').textContent = t('lib.settings.loading');
+  $('btn-save-settings').disabled = true;
+  $('settings-modal').classList.remove('hidden');
+  loadStorage();
+  await fillSettings();
+}
+
+async function fillSettings() {
   try {
     CFG = await loadConfig();
   } catch (err) {
+    $('settings-modal').classList.add('hidden');
+    $('btn-save-settings').disabled = false;
     return toast(t('lib.toast.settingsFail', { msg: err.message }), 'error');
   }
-  renderRoots();
-  $('watched-players').value = (CFG.watched_players || []).join('\n');
-  $('watch-enabled').checked = CFG.watch_enabled !== false;
-  $('watch-interval').value = CFG.watch_interval_sec ?? 5;
-  const s = CFG.sampling || {};
-  $('sampling-mode').value = s.mode || 'tick';
-  $('sampling-interval').value = s.interval ?? 0.25;
-  $('sampling-stride').value = s.stride ?? 8;
-  $('auto-extract').checked = CFG.auto_extract !== false;
-  $('auto-ai').checked = CFG.auto_ai !== false;
-  $('copy-demo').checked = CFG.copy_demo === true;
-  $('make-thumbnails').checked = CFG.make_thumbnails !== false;
-  $('fetch-avatars').checked = CFG.fetch_avatars !== false;
-  $('avatar-ttl').value = CFG.avatar_ttl_days ?? 7;
-  renderAvatarStat(CFG.avatars || {});
-  if (CFG.library) {
-    $('library-hint').textContent = CFG.library.name;
-    $('library-hint').title = CFG.library.root;
-  }  syncSamplingRows();
-  $('settings-msg').textContent = '';
-  $('settings-modal').classList.remove('hidden');
-  loadSuggestions();
-  loadStorage();
+  try {
+    renderRoots();
+    $('watched-players').value = (CFG.watched_players || []).join('\n');
+    $('watch-enabled').checked = CFG.watch_enabled !== false;
+    $('watch-interval').value = CFG.watch_interval_sec ?? 5;
+    const s = CFG.sampling || {};
+    $('sampling-mode').value = s.mode || 'tick';
+    $('sampling-interval').value = s.interval ?? 0.25;
+    $('sampling-stride').value = s.stride ?? 8;
+    $('auto-extract').checked = CFG.auto_extract !== false;
+    $('auto-ai').checked = CFG.auto_ai !== false;
+    $('copy-demo').checked = CFG.copy_demo === true;
+    $('make-thumbnails').checked = CFG.make_thumbnails !== false;
+    $('fetch-avatars').checked = CFG.fetch_avatars !== false;
+    $('avatar-ttl').value = CFG.avatar_ttl_days ?? 7;
+    renderAvatarStat(CFG.avatars || {});
+    if (CFG.library) {
+      $('library-hint').textContent = CFG.library.name;
+      $('library-hint').title = CFG.library.root;
+    }
+    syncSamplingRows();
+    $('settings-msg').textContent = '';
+    loadSuggestions();
+  } finally {
+    $('btn-save-settings').disabled = false;
+  }
 }
 
 function renderRoots() {

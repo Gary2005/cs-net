@@ -621,6 +621,8 @@ app/
   avatars.py    Steam 头像：公开 mini-profile 接口、CDN 白名单、本地缓存、合并同步任务
   storage.py    app/data 下各类缓存的体积统计与整类清理
   ingest.py     发现、去重、提取流水线
+  extract_child.py  子进程里跑一次提取：把 demoparser2 持有多秒的 GIL 挡在
+                Web 进程之外（协议和原因见下面「提取为什么跑在子进程里」）
   watcher.py    轮询式目录监听
   jobs.py       后台任务队列
   api.py        /api/library/*
@@ -643,6 +645,21 @@ visualizer/           3D 回放。本应用加了 /replay 路由和批次下拉�
                       和库页面共用一份（static/css/topbar.css），上传页删了
 packaging/            PyInstaller spec + 组包脚本 + 打包说明
 ```
+
+### 提取为什么跑在子进程里
+
+Web 服务和任务队列在同一个 Python 进程里。提取是 CPU 密集的，而且 demoparser2
+是 Rust 扩展，`parse_ticks` 这类调用**不释放 GIL** —— 实测一个 207 MB / 16 回合
+的 demo，`_bomb_carrier` 那一趟逐 tick 解析让其他线程整整停 **4.3 秒**，主解析
+再停 1.5 秒。这期间浏览器里已经画好的页面还在，但点「设置」（打开前要读
+`/api/library/config`）或点「玩家」（整页导航）都要等解析结束，表现就是后台一跑
+任务 UI 就卡。
+
+所以 `ingest.run_extraction` 不再直接解析：它用 `subprocess` 起一个短命的子进程
+（源码态 `python -m app.extract_child`，打包态 `cs-net.exe --extract-worker`），
+子进程通过 stdout 上的 `@@CSNET@@ {...}` 行报进度 / 结果 / 错误，父进程只做镜像
+和收尾。头像和「自动 AI 分析」必须在父进程里排 —— 它们是在进程内的队列，排在会
+退出的子进程里等于没排。`CSNET_EXTRACT_IN_PROCESS=1` 可以退回旧行为（调试用）。
 
 ### 状态机
 
