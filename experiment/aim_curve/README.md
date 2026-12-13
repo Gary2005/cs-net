@@ -220,6 +220,7 @@ CUDA context 弄坏（`device-side assert` 是 sticky 的，同一进程里之�
 experiment/aim_curve/
   run.py            CLI + 扫描 + 推理 + 写库
   players.py        按选手聚合曲线 + 逐人 CSV / 图
+  roles.py          从 HLTV 本地镜像抽 狙击手 / IGL / 步枪手
   store.py          SQLite 建表 / 写行 / summary / load_curves
   features.py       `build_round_tensors` 的镜像（显式传入遮挡，不读缓存）
   obstruction.py    `.obs` 复用 + 锚点抽检（basis 对不上时现算）
@@ -258,4 +259,21 @@ players_summary.csv    一人一行（关键时刻、时间平均、趋势）
 curves/<player>.csv    一人一个 130 行明细
 plots/<player>.png     一人一张图
 _overview.png          全部选手总览
+players_roles.csv      角色映射（roles.py，可选）
 ```
+
+### 角色映射
+
+HLTV 的选手统计页会写 `Main AWPer for <队>` / `In-game leader for <队>`，
+`roles.py` 从本地镜像里把这两行抽出来，归成 `sniper` / `igl` / `rifleman`：
+
+```bash
+python -m experiment.aim_curve.roles ^
+  --site "F:\视频素材\AI video\player-statistics\web_download\sgp-major-stage3\sgp-major-stage3" ^
+  --players experiment/aim_curve/out/players/players.npz ^
+  --out experiment/aim_curve/out/players/players_roles.csv
+```
+
+输出 `players_roles.csv`：`player`（和曲线数据同名，可直接 join）、`hltv_name`、
+`role`、`team`、`is_awper`、`is_igl`。demo 昵称与 HLTV 写法不同时（如
+`dev1ce` / `device`）会保留 `hltv_name` 做对照。

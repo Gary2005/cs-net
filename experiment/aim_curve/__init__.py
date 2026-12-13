@@ -5,6 +5,9 @@
 
 按选手聚合：``python -m experiment.aim_curve.players``
 输出：``experiment/aim_curve/out/players/``（NPZ / CSV / 逐人图）。
+
+角色映射：``python -m experiment.aim_curve.roles``
+输出：``experiment/aim_curve/out/players/players_roles.csv``。
 """
 
 from __future__ import annotations
