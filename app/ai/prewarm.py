@@ -27,11 +27,17 @@ AI 队列时是睡着的：不能占提取队列（新 demo 还要入库），�
 from __future__ import annotations
 
 import importlib.util
+import json
 import threading
 from pathlib import Path
 from typing import Any, Optional
 
 from .. import db, jobs
+
+#: 模型只吃固定 10 人（5v5）。和 `scripts.training_data.constants.N_PLAYERS`、
+#: `demo_extract.recipes.MODEL_PLAYERS` 是同一个数 —— 这里不 import 它们，因为
+#: 那两个包会把训练栈（numpy / demoparser2，~1 s）拖进"打开库页面"的路径。
+MODEL_PLAYERS = 10
 
 #: 等 AI 队列时多久看一次进度。比一帧慢、比人的耐心快得多。
 _WAIT = 0.25
@@ -47,6 +53,28 @@ _model_cache: Optional[tuple[bool, Optional[str], Optional[str]]] = None
 # ═══════════════════════════════════════════════════════════════════════════
 # 模型 / 缓存状态（只碰文件，不加载权重）
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+def roster_ok(row: dict[str, Any]) -> bool:
+    """这一场的阵容能不能喂模型：`players_json` 正好 10 人。
+
+    只读数据库里的球员名单，不解码 `.csz`、不加载权重 —— 「还有几场没分析」
+    那个查询每打开一次库页面都会跑。不是 10 人的场（替补 / 换人 / 残局）AI 整场
+    不做，`app.analysis` 把它们数进 `ai_unavailable` 并点名，不排注定失败的任务。
+
+    **名单缺失 / 读不出来时返回 True（"看不出来，别在这里拦"）**：真正的判据
+    永远是 `.csz` 里的人数（`features.require_model_roster`），这里只是一个不
+    解码文件的快速预筛。老记录（提取早期没有 `players_json`）不该因此永远排不
+    上 AI。
+    """
+    raw = row.get("players_json")
+    if not raw:
+        return True
+    try:
+        players = json.loads(raw)
+    except (TypeError, ValueError):
+        return True
+    return isinstance(players, list) and len(players) == MODEL_PLAYERS
 
 
 def model_status() -> tuple[bool, Optional[str], Optional[str]]:
@@ -119,6 +147,8 @@ def queue_demo(demo_id: int, *, stride: Optional[int] = None) -> Optional[str]:
     row = db.get_demo(int(demo_id))
     if row is None or not row.get("csz_path"):
         return None
+    if not roster_ok(row):
+        return None                     # 人数不对：AI 整场不做，别排一个注定失败的任务
     csz = Path(row["csz_path"])
     if not csz.is_file() or demo_cached(row, model_key, stride=stride):
         return None

@@ -50,6 +50,7 @@ import numpy as np
 from demoparser2 import DemoParser
 
 from . import sidechannel as sc
+from .recipes import MODEL_PLAYERS
 
 FORMAT_VERSION = "cs2.demo.v7"
 
@@ -85,6 +86,50 @@ def _failure_note(exc: BaseException) -> str:
         return (f"{kind} in demoparser2 (upstream bug, not a corrupt file): "
                 f"{detail}")
     return f"{kind}: {detail}"
+
+
+def _alive_frames(df) -> dict[str, int]:
+    """How many *sampled* ticks each steamid was alive (`is_alive` column)."""
+    if "is_alive" not in df.columns:
+        return {}
+    mask = df["is_alive"].fillna(False).astype(bool)
+    counts = df.loc[mask, "steamid"].value_counts()
+    return {sid: int(n) for sid, n in counts.items()}
+
+
+def _model_roster(df, steamids: list[str]) -> tuple[list[str], list[str]]:
+    """Trim a >10 player roster down to the people who actually played.
+
+    The model side only ever consumes 10 slots (5v5), and the roster order here
+    is "first time we saw the steamid", which has nothing to do with who played:
+    a demo can list an 11th steamid that never spawns a single frame (measured
+    on Spirit-vs-Nemiga m1: `torzsi` had 0 alive samples in all 21 rounds while
+    the real stand-in `tN1R` — 95k alive frames — was the one that got cut).
+
+    So when there are more than 10 steamids, drop the ones with **zero alive
+    samples** and keep the rest in their original order.  That is the only
+    correction made here: they are renumbered by the caller's `player_map`, so
+    every per-round array and every event slot follows automatically.
+
+    If the remaining count is not 10 either (a real mid-match substitution, or
+    a demo that starts after someone left) nothing is guessed: the roster is
+    written as-is and the AI side refuses the demo outright, because the model
+    cannot represent a roster other than 10.
+
+    Returns `(kept, dropped)`; `kept is steamids` when nothing was dropped.
+    """
+    if len(steamids) <= MODEL_PLAYERS:
+        return steamids, []
+    alive = _alive_frames(df)
+    if not alive:
+        # No is_alive column: do not guess.  The AI gate will reject the file
+        # by its player count instead of silently dropping the wrong people.
+        return steamids, []
+    kept = [sid for sid in steamids if alive.get(sid, 0) > 0]
+    if not kept or len(kept) == len(steamids):
+        return steamids, []
+    keep = set(kept)
+    return kept, [sid for sid in steamids if sid not in keep]
 
 
 EVENTS_ALWAYS = [
@@ -518,15 +563,21 @@ def extract(
     # ─ identity: 10 players, stable index order ────────────────────────────
     first_tick_rows = df[df["tick"] == sampled[0]]
     steamids = list(dict.fromkeys(first_tick_rows["steamid"].tolist()))
-    if len(steamids) != 10:
+    if len(steamids) != MODEL_PLAYERS:
         # fall back to every steamid seen, still deterministic
         steamids = list(dict.fromkeys(df["steamid"].tolist()))
-    player_map = {sid: i for i, sid in enumerate(steamids)}
     name_by_sid: dict[str, str] = {}
     for sid, nm in zip(first_tick_rows["steamid"], first_tick_rows["name"]):
         name_by_sid.setdefault(sid, str(nm))
     for sid, nm in zip(df["steamid"], df["name"]):
         name_by_sid.setdefault(sid, str(nm))
+    steamids, dropped = _model_roster(df, steamids)
+    if dropped and verbose:
+        print(
+            f"roster     : {len(steamids)} 人（去掉 {len(dropped)} 个 0 存活帧的："
+            f"{', '.join(name_by_sid.get(sid) or sid for sid in dropped)}）"
+        )
+    player_map = {sid: i for i, sid in enumerate(steamids)}
     player_metas = [{"steamid": sid, "name": name_by_sid.get(sid, "")} for sid in steamids]
 
     weapon_lookup, place_lookup = _build_lookups(df, events, include_inventory)

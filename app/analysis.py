@@ -74,24 +74,32 @@ def _one_line(exc: BaseException, limit: int = 200) -> str:
 
 
 def _pending(rows: list[dict[str, Any]], *, stride: int, ok: bool,
-             model_key: Optional[str]) -> tuple[list[int], int, int]:
-    """``(待办 id, 缺传统几场, 缺 AI 几场)``；顺序就是 `ai_analysis_rows()` 的顺序（新→旧）。"""
+             model_key: Optional[str]) -> tuple[list[int], int, int, int]:
+    """``(待办 id, 缺传统几场, 缺 AI 几场, AI 不可用几场)``。
+
+    顺序就是 `ai_analysis_rows()` 的顺序（新→旧）。阵容不是 10 人的场不计进
+    "缺 AI"（它们的 AI 永远算不出来），单独数在第四项里，界面上说明原因。
+    """
     from .ai import prewarm
     from .stats_api import trad_cached
 
-    trad_n = ai_n = 0
+    trad_n = ai_n = unavailable_n = 0
     ids: list[int] = []
     for row in rows:
         need_trad = not trad_cached(row.get("csz_path"))
+        roster_ok = prewarm.roster_ok(row)
+        usable = bool(ok and model_key and roster_ok)
         need_ai = bool(
-            ok and model_key
+            usable
             and not prewarm.demo_cached(row, model_key, stride=stride)
         )
+        if not roster_ok:
+            unavailable_n += 1
         trad_n += need_trad
         ai_n += need_ai
         if need_trad or need_ai:
             ids.append(int(row["id"]))
-    return ids, trad_n, ai_n
+    return ids, trad_n, ai_n, unavailable_n
 
 
 def status(*, stride: Optional[int] = None) -> dict[str, Any]:
@@ -107,7 +115,9 @@ def status(*, stride: Optional[int] = None) -> dict[str, Any]:
     stride = int(stride or DEFAULT_STRIDE)
     rows = db.ai_analysis_rows()
     ok, reason, model_key = prewarm.model_status()
-    ids, trad_n, ai_n = _pending(rows, stride=stride, ok=ok, model_key=model_key)
+    ids, trad_n, ai_n, unavailable_n = _pending(
+        rows, stride=stride, ok=ok, model_key=model_key
+    )
     return {
         "ok": True,
         "ai_ok": bool(ok),
@@ -117,6 +127,8 @@ def status(*, stride: Optional[int] = None) -> dict[str, Any]:
         "pending": len(ids),
         "trad_pending": trad_n,
         "ai_pending": ai_n,
+        #: 阵容不是 10 人（替补 / 换人 / 残局）所以 AI 永远不可用的场数。
+        "ai_unavailable": unavailable_n,
         "trad_cached": len(rows) - trad_n,
         "ai_cached": (len(rows) - ai_n) if ok else None,
         "job": _active_job(),
@@ -147,7 +159,9 @@ def queue_batch(*, stride: Optional[int] = None) -> dict[str, Any]:
     stride = int(stride or DEFAULT_STRIDE)
     rows = db.ai_analysis_rows()
     ok, reason, model_key = prewarm.model_status()
-    ids, _trad_n, _ai_n = _pending(rows, stride=stride, ok=ok, model_key=model_key)
+    ids, _trad_n, _ai_n, _unavailable = _pending(
+        rows, stride=stride, ok=ok, model_key=model_key
+    )
 
     active = _active_job()
     if active is not None:
@@ -184,11 +198,14 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
                ai_ok: bool, model_key: Optional[str], reason: Optional[str] = None
                ) -> dict[str, Any]:
     from .ai import prewarm
+    from .ai.models import ModelUnavailable
     from .stats_api import demo_trad_stats, trad_cached
 
     total = len(ids)
     ok = failed = skipped = 0
     built_trad = cached_trad = built_ai = cached_ai = skipped_ai = 0
+    #: 阵容不是 10 人、AI 整场不做的场（不是失败，原因直接给用户）。
+    unavailable: list[str] = []
     errors: list[str] = []
 
     for i, demo_id in enumerate(ids):
@@ -226,6 +243,11 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
         try:
             if not ai_ok:
                 pass
+            elif not prewarm.roster_ok(row):
+                # 不是 10 人（替补 / 换人 / 残局）：模型没有对应的输入形状。
+                # 不排任务、不算失败，名字进 `ai_unavailable` 让界面说清楚。
+                skipped_ai += 1
+                unavailable.append(name)
             elif model_key and not prewarm.demo_cached(row, model_key, stride=stride):
                 outcome = prewarm.analyze_one(
                     demo_id, stride=stride, job=job, index=i, total=total,
@@ -238,6 +260,10 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
             else:
                 cached_ai += 1
         except _FATAL:
+            raise
+        except ModelUnavailable:
+            # 模型 / GPU 不可用（没权重、或 context 已经烧了）：剩下的场一样跑不了，
+            # 直接把这条人话交给任务，不演 N 遍"某某场失败"。
             raise
         except BaseException as exc:  # noqa: BLE001 - 一场失败不该停掉整批
             bad = True
@@ -255,6 +281,8 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
         parts.append(f"{failed} 失败")
     if skipped:
         parts.append(f"{skipped} 跳过")
+    if unavailable:
+        parts.append(f"{len(unavailable)} 场 AI 不可用（不是 10 人）")
     job.set_step("完成：" + " / ".join(parts), 1.0)
     _log(
         f"一键分析结束：{' / '.join(parts)}；"
@@ -273,6 +301,8 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
         "ai_built": built_ai,
         "ai_cached": cached_ai,
         "ai_skipped": skipped_ai,
+        #: 阵容不是 10 人、AI 不做的场（名字直接给人看）。
+        "ai_unavailable": unavailable,
         #: 模型不可用时给界面的一句话（原因来自 `prewarm.model_status`）；可用时 None。
         "ai_off": None if ai_ok else (reason or "AI 模型不可用"),
     }

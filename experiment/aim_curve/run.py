@@ -67,6 +67,8 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -106,7 +108,7 @@ except ImportError:  # 直接 `python experiment/aim_curve/run.py` 时
 from app.ai.features import AIM_WINDOW, RoundTensors  # noqa: E402
 from app.ai.models import pinned_run  # noqa: E402
 from demo_extract import codec  # noqa: E402
-from scripts.training_data.constants import MAP_TO_IDX  # noqa: E402
+from scripts.training_data.constants import MAP_TO_IDX, N_PLAYERS  # noqa: E402
 from scripts.training_data.features import round_events  # noqa: E402
 from scripts.training_data.tasks._util import late_kills, last_alive  # noqa: E402
 
@@ -286,7 +288,10 @@ def scan_round(
         return [], []
 
     raw_players = rnd.get("players") or []
-    n_pl = len(raw_players)
+    # 模型的槽位恒是 `N_PLAYERS` 个（张量形状固定），所以越界的击杀**永远**不能
+    # 进 batch：曾经这里用的是文件里的球员数（11），于是 10 号槽被放进了
+    # `pair`，在 GPU 的 index kernel 里断言失败、把整个进程的 CUDA context 弄坏。
+    n_pl = min(len(raw_players), N_PLAYERS)
     alive = [np.asarray(p.get("alive") or [], dtype=bool) for p in raw_players]
     teams = [str(t or "").upper() for t in (rnd.get("teams") or [])]
     inv_weapons = weapon_names or {}
@@ -694,6 +699,41 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     )
 
 
+class _RosterUnsupported(RuntimeError):
+    """阵容不是 10 人：这场不做 AI（不是错误 —— 模型没有对应的输入形状）。"""
+
+
+class _Poisoned(RuntimeError):
+    """GPU context 已经坏了（device-side assert）：这个进程不能再算任何一份。"""
+
+
+#: 子进程退出码：CUDA context 中毒。父进程要从下一份 demo 重开一个干净进程。
+EXIT_POISON = 3
+
+#: 命中这些串 = 整个进程的 GPU 都废了，不是一个回合算错了。
+_POISON_MARKS = (
+    "device-side assert",
+    "CUDA error",
+    "illegal memory access",
+    "misaligned address",
+    "unspecified launch failure",
+)
+
+
+def _is_cuda_poison(exc: BaseException) -> bool:
+    """这个异常是不是"这个进程的 CUDA context 已经不可用"那种。
+
+    device-side assert 是 **sticky** 的：断言之后同一进程里任何 kernel 都返回
+    同一个错（实测连 `torch.zeros(4, device='cuda')+1` 都会），PyTorch 没有
+    reset API。所以只能记住它、退出进程，由父进程换一个干净的。
+    """
+    text = f"{type(exc).__name__}: {exc}"
+    return (
+        type(exc).__name__ in ("AcceleratorError", "CudaError")
+        or any(mark in text for mark in _POISON_MARKS)
+    )
+
+
 def run_demo(
     store: CurveStore,
     runner: AimRunner,
@@ -708,6 +748,8 @@ def run_demo(
     st = path.stat()
     demo = path.stem
     store.clear_demo(demo)
+    map_name = ""
+    n_rounds = 0
 
     try:
         data = codec.load(path)
@@ -717,6 +759,14 @@ def run_demo(
         map_name = str((data.get("meta") or {}).get("map") or "")
         if map_name not in MAP_TO_IDX:
             raise ValueError(f"地图 {map_name!r} 不在训练的 8 张图里（{sorted(MAP_TO_IDX)}）")
+        n_rounds = len(data.get("rounds") or [])
+        # 模型只支持固定 10 人（5v5）：不是 10 人的场直接跳过，不碰 GPU。
+        roster = len(data.get("players") or [])
+        if roster != N_PLAYERS:
+            raise _RosterUnsupported(
+                f"阵容 {roster} 人（模型只支持 {N_PLAYERS} 人固定 5v5，"
+                "有替补 / 换人 / 没上场的 demo 不做 AI）"
+            )
 
         scan = scan_demo(data, path, exclude_utility=exclude_utility)
         rows: list[dict[str, Any]] = []
@@ -769,14 +819,35 @@ def run_demo(
             "demo": demo, "map": map_name, "kills": n,
             "early": scan.early, "skips": len(scan.skips), "elapsed_s": elapsed,
         }
+    except _RosterUnsupported as exc:
+        elapsed = time.perf_counter() - t0
+        store.clear_demo(demo)
+        store.finish_demo(
+            demo=demo,
+            csz_path=str(path),
+            map_name=map_name,
+            n_rounds=n_rounds,
+            n_rounds_used=0,
+            n_candidates=0,
+            n_kills=0,
+            n_early=0,
+            n_skips=0,
+            csz_bytes=st.st_size,
+            csz_mtime_ns=st.st_mtime_ns,
+            status="skipped",
+            error=str(exc),
+            elapsed_s=elapsed,
+        )
+        print(f"skip（{exc}）", flush=True)
+        return {"demo": demo, "skipped": str(exc)}
     except Exception as exc:
         elapsed = time.perf_counter() - t0
         store.clear_demo(demo)
         store.finish_demo(
             demo=demo,
             csz_path=str(path),
-            map_name="",
-            n_rounds=0,
+            map_name=map_name,
+            n_rounds=n_rounds,
             n_rounds_used=0,
             n_candidates=0,
             n_kills=0,
@@ -789,23 +860,18 @@ def run_demo(
             elapsed_s=elapsed,
         )
         print(f"    FAILED: {type(exc).__name__}: {exc}", flush=True)
+        if _is_cuda_poison(exc):
+            # 已经记进 DB 了，但这个进程的 GPU 不能再用了：交给父进程重开。
+            raise _Poisoned(
+                f"{demo}: {type(exc).__name__}: {str(exc).splitlines()[0]}"
+            ) from exc
         if fail_fast:
             raise
         return {"demo": demo, "error": f"{type(exc).__name__}: {exc}"}
 
 
-def run_all(files: list[Path], args: argparse.Namespace) -> int:
-    out_dir = Path(args.out).expanduser()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    db_path = out_dir / "aim_curve.db"
-
-    if args.overwrite:
-        for suffix in ("", "-wal", "-shm"):
-            p = db_path.with_name(db_path.name + suffix)
-            if p.exists():
-                p.unlink()
-
-    # 权重：默认用网页写死的那份 calibration 后权重。
+def _open_runner(args: argparse.Namespace) -> tuple[AimRunner, dict[str, Any]]:
+    """加载 aim 权重（父进程不加载 —— 只有干活的子进程才占显存）。"""
     try:
         if args.weights:
             weights = Path(args.weights).expanduser()
@@ -815,11 +881,9 @@ def run_all(files: list[Path], args: argparse.Namespace) -> int:
             ref = pinned_run("aim")
             weights, config, name = ref.weights, ref.config, ref.name
     except Exception as exc:  # noqa: BLE001
-        print(f"[error] 找不到 aim 权重：{exc}", flush=True)
-        return 2
+        raise RuntimeError(f"找不到 aim 权重：{exc}") from exc
     if not weights.is_file():
-        print(f"[error] 权重不存在：{weights}", flush=True)
-        return 2
+        raise RuntimeError(f"权重不存在：{weights}")
 
     print(f"[model] 加载 {name}（{weights.name}）…", flush=True)
     try:
@@ -828,10 +892,28 @@ def run_all(files: list[Path], args: argparse.Namespace) -> int:
             chunk=args.batch,
         )
     except Exception as exc:  # noqa: BLE001
-        print(f"[error] 模型加载失败：{type(exc).__name__}: {exc}", flush=True)
-        return 2
+        raise RuntimeError(f"模型加载失败：{type(exc).__name__}: {exc}") from exc
     info = runner.info()
     print(f"[model] device={info['device']} params={info['params'] / 1e6:.1f}M", flush=True)
+    return runner, info
+
+
+def _run_child(files: list[Path], args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    """一个进程里跑完 `files`：加载模型 → 逐份算 → 写 DB。中毒时返回 `EXIT_POISON`。
+
+    这是**唯一**碰 GPU 的地方。父进程（`:func:`run_all`）从不加载模型，所以
+    "一份 demo 把 CUDA context 弄坏"只会结束这一个子进程，剩下的 demo 由父进程
+    换一个新进程接着跑 —— 一份出错不再连坐整批。
+    """
+    out_dir = Path(args.out).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    db_path = out_dir / "aim_curve.db"
+
+    try:
+        runner, info = _open_runner(args)
+    except RuntimeError as exc:
+        print(f"[error] {exc}", flush=True)
+        return 2, {"results": [], "obstruction": None, "elapsed": 0.0}
 
     store = CurveStore(db_path)
     store.set_meta({
@@ -855,6 +937,7 @@ def run_all(files: list[Path], args: argparse.Namespace) -> int:
     )
     t0 = time.perf_counter()
     results: list[dict[str, Any]] = []
+    code = 0
 
     for i, path in enumerate(files, 1):
         st = path.stat()
@@ -866,50 +949,167 @@ def run_all(files: list[Path], args: argparse.Namespace) -> int:
             continue
 
         print(f"[{i:>3}/{len(files)}] {demo} …", end=" ", flush=True)
-        res = run_demo(
-            store, runner, obs, path,
-            exclude_utility=args.exclude_utility,
-            fail_fast=args.fail_fast,
-        )
+        try:
+            res = run_demo(
+                store, runner, obs, path,
+                exclude_utility=args.exclude_utility,
+                fail_fast=args.fail_fast,
+            )
+        except _Poisoned as exc:
+            # `run_demo` 已经把这一份记成 error 了；这个进程的 GPU 不能再算。
+            store.conn.commit()
+            print(
+                f"\n[poison] {exc}\n"
+                f"[poison] 这个进程的 CUDA context 已损坏，接下来换一个新进程",
+                flush=True,
+            )
+            code = EXIT_POISON
+            break
         results.append(res)
-        if "error" not in res:
+        if "skipped" in res or "error" in res:
+            pass                    # `run_demo` 已经把那句话打出来了
+        else:
             print(
                 f"{res['kills']} kills  early={res['early']}  "
                 f"skips={res['skips']}  {res['elapsed_s']:.1f}s  "
                 f"({time.perf_counter() - t0:.0f}s total)",
                 flush=True,
             )
-        # 每个 demo 结束都刷新一次：中途 Ctrl+C 也能留下已完成的回合。
+        # 每个 demo 结束都刷新一次：中途 Ctrl+C / 崩溃也能留下已完成的回合。
         store.conn.commit()
 
-    # 汇总
-    store.checkpoint()
-    summary = store.summary()
-    summary.update({
-        "mode": "run",
-        "library": str(args.library),
-        "out": str(out_dir),
-        "model": info,
-        "curve_owner": "victim",
-        "curve_start_col": CURVE_START,
-        "run_elapsed_s": round(time.perf_counter() - t0, 1),
-        "failed_demos": [r for r in results if "error" in r],
-        "obstruction": obs.stats(),
-    })
-    early = store.early_kills()
-    summary["early_kills"] = len(early)
-    summary["estimated_bytes_per_kill"] = (
-        round(summary["db_bytes"] / summary["kills"], 1) if summary["kills"] else None
-    )
-
-    # 早杀也算进 skip_reasons（store.summary 已经按表统计了）
-    write_json(out_dir / "summary.json", summary)
-    n_early_csv = write_early_kills_csv(store, out_dir / "early_kills.csv")
+    store.conn.commit()
+    elapsed = time.perf_counter() - t0
     store.close()
+    return code, {
+        "results": results,
+        "obstruction": obs.stats(),
+        "elapsed": elapsed,
+    }
+
+
+def _child_env() -> dict[str, str]:
+    """子进程的 `PYTHONPATH`（`-m experiment.aim_curve.run` 要能找到这个仓库）。"""
+    env = dict(os.environ)
+    paths = [str(_REPO_ROOT), str(_REPO_ROOT / "tools")]
+    if env.get("PYTHONPATH"):
+        paths.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(paths)
+    return env
+
+
+def _child_cmd(files: list[Path], args: argparse.Namespace) -> list[str]:
+    """父进程派给子进程的命令行。`--overwrite` 不转发（只有父进程删库）。"""
+    # 路径都解析成绝对路径：子进程的 cwd 是仓库根目录，父进程可能在别处。
+    out_dir = Path(args.out).expanduser().resolve()
+    library = Path(args.library).expanduser().resolve()
+    cmd = [
+        sys.executable, "-m", "experiment.aim_curve.run", "--worker",
+        "--library", str(library),
+        "--out", str(out_dir),
+        "--device", args.device,
+        "--batch", str(args.batch),
+    ]
+    for flag, value in (("--weights", args.weights), ("--config", args.config)):
+        if value:
+            cmd += [flag, str(Path(value).expanduser().resolve())]
+    for flag, on in (
+        ("--exclude-utility", args.exclude_utility),
+        ("--no-obs-verify", args.no_obs_verify),
+        ("--write-obs", args.write_obs),
+        ("--fail-fast", args.fail_fast),
+        ("--no-resume", args.no_resume),
+    ):
+        if on:
+            cmd.append(flag)
+    for path in files:
+        cmd += ["--demo", path.stem]
+    return cmd
+
+
+def _pending(files: list[Path], args: argparse.Namespace, db_path: Path) -> list[Path]:
+    """还没算过的 demo（`done` / `skipped` 算有结论；csz 变了要重算）。"""
+    if args.no_resume or args.overwrite:
+        return list(files)
+    store = CurveStore(db_path)
+    try:
+        done = store.done_demos()
+    finally:
+        store.close()
+    out: list[Path] = []
+    for path in files:
+        st = path.stat()
+        if done.get(path.stem) != (st.st_size, st.st_mtime_ns):
+            out.append(path)
+    return out
+
+
+def _settled(db_path: Path) -> dict[str, str]:
+    """`demo -> status`（done / skipped / error）：本次运行里"已经有结论"的。"""
+    store = CurveStore(db_path)
+    try:
+        return store.settled_demos()
+    finally:
+        store.close()
+
+
+def _write_summary(
+    out_dir: Path,
+    args: argparse.Namespace,
+    *,
+    elapsed: float,
+    obstruction: Optional[dict[str, Any]] = None,
+    supervised: bool = True,
+    child_runs: int = 1,
+) -> dict[str, Any]:
+    """从 DB 重建 `summary.json`（父进程不加载模型，不持有逐份结果）。"""
+    db_path = out_dir / "aim_curve.db"
+    store = CurveStore(db_path)
+    try:
+        meta = store.get_meta()
+        summary = store.summary()
+        failed = [dict(r) for r in store.conn.execute(
+            "SELECT demo, error FROM demos WHERE status='error'"
+        )]
+        skipped = [dict(r) for r in store.conn.execute(
+            "SELECT demo, error FROM demos WHERE status='skipped'"
+        )]
+        early = store.early_kills()
+        summary["early_kills"] = len(early)
+        summary["estimated_bytes_per_kill"] = (
+            round(summary["db_bytes"] / summary["kills"], 1)
+            if summary["kills"] else None
+        )
+        summary.update({
+            "mode": "run",
+            "library": str(args.library),
+            "out": str(out_dir),
+            "model": meta.get("model"),
+            "curve_owner": "victim",
+            "curve_start_col": CURVE_START,
+            "run_elapsed_s": round(elapsed, 1),
+            #: 失败的（真的没算出来）；**不是** `skipped` —— 那是"阵容不是 10 人"。
+            "failed_demos": failed,
+            #: 阵容不是 10 人、AI 整场不做的 demo（模型只支持固定 5v5）。
+            "skipped_demos": skipped,
+            "supervised": supervised,
+            "child_runs": child_runs,
+            "obstruction": obstruction,
+        })
+        # 早杀也算进 skip_reasons（store.summary 已经按表统计了）
+        write_json(out_dir / "summary.json", summary)
+        n_early_csv = write_early_kills_csv(store, out_dir / "early_kills.csv")
+    finally:
+        store.close()
 
     print("\n" + "=" * 72, flush=True)
     print(f"完成：{summary['demos']} 份 demo / {summary['rounds']} 回合 / "
           f"{summary['kills']} 条对枪曲线", flush=True)
+    if summary["demo_status"]:
+        print(f"各场状态：{summary['demo_status']}", flush=True)
+    if skipped:
+        print(f"AI 不做（不是 10 人）：{len(skipped)} 份 -> "
+              f"{', '.join(str(r['demo']) for r in skipped)}", flush=True)
     print(f"过滤：{summary['skips']} 条，原因 {summary['skip_reasons']}", flush=True)
     print(f"磁盘：DB {summary['db_bytes'] / 1024 / 1024:.2f} MiB，"
           f"平均 {summary['bytes_per_kill']} B/杀（曲线本身 {CURVE_FRAMES * 4} B）", flush=True)
@@ -918,6 +1118,89 @@ def run_all(files: list[Path], args: argparse.Namespace) -> int:
     print(f"      {out_dir / 'early_kills.csv'}（{n_early_csv} 条）", flush=True)
     print("=" * 72, flush=True)
     print_early(early)
+    return summary
+
+
+def run_all(files: list[Path], args: argparse.Namespace) -> int:
+    """按批起子进程；一批里有一份把 GPU 弄坏，就换新进程接着跑剩下的。
+
+    为什么不是"一份错就整批退出"：CUDA 的 device-side assert 是 sticky 的，同一个
+    进程里之后**每一份**都会失败（实测第一份 11 人 demo 断言后，后面 6 份 10 人
+    demo 全报同一个错，看起来像"每场都坏了"）。子进程隔离之后，一份坏数据只丢
+    它自己。
+    """
+    out_dir = Path(args.out).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    db_path = out_dir / "aim_curve.db"
+
+    if args.overwrite:
+        for suffix in ("", "-wal", "-shm"):
+            p = db_path.with_name(db_path.name + suffix)
+            if p.exists():
+                p.unlink()
+
+    if args.worker:
+        # 子进程：只干活、只写 DB，汇总交给父进程。
+        return _run_child(files, args)[0]
+
+    if args.no_supervisor:
+        code, info = _run_child(files, args)
+        if code in (0, EXIT_POISON):
+            _write_summary(
+                out_dir, args,
+                elapsed=float(info.get("elapsed") or 0.0),
+                obstruction=info.get("obstruction"),
+                supervised=False,
+            )
+        if code == EXIT_POISON:
+            print("[poison] 这一份已记成 error；不加 --no-supervisor 时"
+                  "父进程会自动换进程继续剩下的 demo", flush=True)
+        return code
+
+    pending = _pending(files, args, db_path)
+    if not pending:
+        print("[skip] 全部已算完（要从头重算：--overwrite / --no-resume）", flush=True)
+        _write_summary(out_dir, args, elapsed=0.0)
+        return 0
+
+    chunk = max(1, int(args.batch_demos))
+    t0 = time.perf_counter()
+    runs = 0
+    while pending:
+        part, rest = pending[:chunk], pending[chunk:]
+        runs += 1
+        print(
+            f"\n[batch {runs}] {len(part)} 份：{part[0].stem}"
+            + ("" if len(part) == 1 else f" … {part[-1].stem}"),
+            flush=True,
+        )
+        before = _settled(db_path)
+        code = subprocess.call(
+            _child_cmd(part, args), cwd=str(_REPO_ROOT), env=_child_env()
+        )
+        after = _settled(db_path)
+        if code == EXIT_POISON:
+            print("[poison] 上一批的 GPU context 已损坏：换新进程继续", flush=True)
+        elif code != 0:
+            print(f"[error] 子进程退出码 {code}：从下一份没结论的 demo 继续", flush=True)
+        # 这一批里有结论的（done / skipped / error）不再试；子进程中途退出时**没跑到**
+        # 的那几份必须放回队首 —— 它们没出错，只是没轮到。
+        pending = [p for p in part if p.stem not in after] + rest
+        if code != 0 and len(after) <= len(before):
+            print(
+                "[error] 子进程没留下任何结论就退出了，停止（避免死循环）。"
+                "用 --no-supervisor 跑一遍看完整堆栈", flush=True,
+            )
+            _write_summary(out_dir, args, elapsed=time.perf_counter() - t0,
+                           supervised=True, child_runs=runs)
+            return 2
+
+    _write_summary(
+        out_dir, args,
+        elapsed=time.perf_counter() - t0,
+        supervised=True,
+        child_runs=runs,
+    )
     return 0
 
 
@@ -950,6 +1233,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--write-obs", action="store_true",
                    help="现算的遮挡写回 <csz>.obs（默认不往用户库里写）")
     p.add_argument("--fail-fast", action="store_true", help="第一份失败就退出")
+    p.add_argument("--batch-demos", type=int, default=8,
+                   help="一个子进程一次跑几份 demo（GPU context 坏了只影响这一批）")
+    p.add_argument("--no-supervisor", action="store_true",
+                   help="不开子进程，全在本进程里跑（调试用；一份坏了会连坐后面所有份）")
+    p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     return p
 
 

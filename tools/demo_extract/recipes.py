@@ -56,6 +56,14 @@ from . import voxel
 
 HU_TO_METERS = 0.0254  # cs-net's SCALE: 1 Hammer unit in metres
 
+# The model side only ever consumes a fixed 10-slot roster (`N_PLAYERS` in
+# scripts/training_data/constants.py, which imports this constant).  The
+# extractor uses it for the one place a roster can be *corrected*: demos whose
+# userinfo lists more than 10 steamids but where some of them never appear
+# alive in any sampled tick (see `extract._model_roster`).  Keep this and
+# `N_PLAYERS` the same number -- the app refuses AI for any other roster size.
+MODEL_PLAYERS = 10
+
 # The F axis of player_tensor(), in order.  These are exactly the 16 columns
 # cs-net v2 consumes, so a v6 file still feeds the old pipeline unchanged.
 PLAYER_FEATURES = (

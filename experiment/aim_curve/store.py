@@ -196,11 +196,30 @@ class CurveStore:
     # ── 断点续跑 ──────────────────────────────────────────────────────────
 
     def done_demos(self) -> dict[str, tuple[int, int]]:
-        """`demo -> (csz_bytes, csz_mtime_ns)`，只含 `status == 'done'` 的。"""
+        """`demo -> (csz_bytes, csz_mtime_ns)`，含 `done` **和** `skipped`。
+
+        `skipped` 是"阵容不是 10 人、AI 不做"那种：它也是一份有结论的记录，
+        断点续跑不该每次重扫。`error` 不在里面 —— 下次运行应该再试一次。
+        """
         return {
             r["demo"]: (int(r["csz_bytes"]), int(r["csz_mtime_ns"]))
             for r in self.conn.execute(
-                "SELECT demo, csz_bytes, csz_mtime_ns FROM demos WHERE status='done'"
+                "SELECT demo, csz_bytes, csz_mtime_ns FROM demos "
+                "WHERE status IN ('done', 'skipped')"
+            )
+        }
+
+    def settled_demos(self) -> dict[str, str]:
+        """`demo -> status`：本次运行里"已经有结论"的所有 demo（含 error）。
+
+        父进程用它决定"这一批里还有谁没跑"：一份 demo 一旦落过任何状态就不要再
+        送进子进程 —— 否则一个必错的 demo 会在每一批里重新把 GPU 弄坏一次。
+        """
+        return {
+            r["demo"]: r["status"]
+            for r in self.conn.execute(
+                "SELECT demo, status FROM demos "
+                "WHERE status IN ('done', 'skipped', 'error')"
             )
         }
 

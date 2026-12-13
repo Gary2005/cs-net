@@ -634,6 +634,13 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
     job.set_step(f"解析完成（{parse_s:.0f}s），写出 .csz…", 0.7)
     md5 = row.get("content_md5") or file_md5(src)
     csz = csz_path_for(src, md5)
+    # 重新解析 = 换了一份 csz，槽位可能整体挪了位（比如 11 人去掉一个从没上场的
+    # 人之后，后面所有人往前移一格）。旧的 `<csz>.obs` 是按旧文件算的，而 `ensure()`
+    # 的命中条件只看地图 / 步长 / 帧数 —— 不先删掉就会静默复用到错球员的几何上。
+    if csz.is_file():
+        from . import obstruction as _obstruction
+
+        _obstruction.discard(csz)
     codec.save(data, csz)
 
     # 逐帧遮挡缓存：跟着 csz 一起落盘。放在这里而不是"第一次点 AI 的时候"，

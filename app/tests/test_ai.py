@@ -1017,6 +1017,103 @@ def test_obstruction_cache() -> None:
         obst.load_map = saved_map
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# 阵容闸门 / GPU context 中毒
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _roster(n: int) -> dict:
+    """一个空壳 demo：只有球员名单，没有回合（闸门在任何重活之前就该拦住）。"""
+    return {
+        "format": "cs2.demo.v7",
+        "meta": {"map": "de_mirage"},
+        "players": [
+            {"steamid": str(76561190000000000 + i), "name": f"p{i}"}
+            for i in range(n)
+        ],
+        "rounds": [],
+    }
+
+
+def test_roster_gate() -> None:
+    """不是 10 人就整场拒掉：不截断、不猜，也绝不进 GPU / 读旧缓存。"""
+    from app.ai import service
+    from app.ai import stats as stats_mod
+    from app.ai.features import AiFeaturesError, build_round_tensors, require_model_roster
+
+    eq("10 人：放行", len(require_model_roster(_roster(10))), 10)
+
+    for n in (11, 9, 0):
+        try:
+            require_model_roster(_roster(n))
+            check(f"{n} 人：应该拒绝", False)
+        except AiFeaturesError as exc:
+            check(f"{n} 人：拒绝", str(n) in str(exc), str(exc))
+            check(f"{n} 人：kind 是 features", exc.kind == "features")
+
+    eleven = _roster(11)
+    for name, fn in (
+        ("build_round_tensors", lambda: build_round_tensors(eleven, 0)),
+        ("predict_round", lambda: service.predict_round(eleven, 0)),
+        ("predict_match", lambda: stats_mod.predict_match(eleven, None)),
+    ):
+        try:
+            fn()
+            check(f"{name}：11 人应该拒绝", False)
+        except AiFeaturesError:
+            check(f"{name}：11 人在干活之前就拒绝", True)
+
+
+def test_roster_db_gate() -> None:
+    """列表 / 一键分析只读 `players_json` 就能判"这场做不做 AI"。"""
+    from app.ai import prewarm
+    from scripts.training_data.constants import N_PLAYERS
+
+    eq("prewarm 的 10 和训练侧一致", prewarm.MODEL_PLAYERS, N_PLAYERS)
+    ok_row = {"players_json": json.dumps([{"name": f"p{i}"} for i in range(10)])}
+    bad_row = {"players_json": json.dumps([{"name": f"p{i}"} for i in range(11)])}
+    check("10 人 → 可以做 AI", prewarm.roster_ok(ok_row))
+    check("11 人 → 不做 AI", not prewarm.roster_ok(bad_row))
+    check("没有名单 → 不在这里拦（AI 那边按 csz 判）",
+          prewarm.roster_ok({"players_json": ""}))
+    check("坏 JSON → 同样交给 AI 那边",
+          prewarm.roster_ok({"players_json": "{"}))
+
+
+def test_gpu_poison() -> None:
+    """device-side assert 之后整个进程的 AI 立刻失败，而不是接着报 21 遍。"""
+    from app.ai import service
+    from app.ai.models import ModelUnavailable
+
+    saved = service._POISONED
+    try:
+        service._POISONED = None
+        service._note_cuda_failure(
+            RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        )
+        eq("OOM 不算中毒（还能继续算）", service.gpu_poisoned(), None)
+
+        service._note_cuda_failure(RuntimeError(
+            "CUDA error: device-side assert triggered ... index out of bounds"
+        ))
+        check("device-side assert → 记下原因", bool(service.gpu_poisoned()),
+              str(service.gpu_poisoned()))
+
+        predictor = service.Predictor()
+        try:
+            predictor.bundle()
+            check("中毒后 bundle() 直接失败", False)
+        except service.GpuUnavailable as exc:
+            check("中毒后 bundle() 直接失败", "重启" in str(exc), str(exc))
+            check("算 ModelUnavailable（界面会停用 AI）",
+                  isinstance(exc, ModelUnavailable))
+
+        status = predictor.status()
+        check("status 里带 poisoned", status.get("poisoned") is True, str(status))
+    finally:
+        service._POISONED = saved
+
+
 def main() -> int:
     print("app/ai 单元测试")
     for name, fn in [
@@ -1032,6 +1129,9 @@ def main() -> int:
         ("predictor refs", test_predictor_refs),
         ("routes", test_routes),
         ("stream_work jobs", test_stream_work_shares_one_job),
+        ("roster gate", test_roster_gate),
+        ("roster db gate", test_roster_db_gate),
+        ("gpu poison", test_gpu_poison),
         ("build_round sparse", test_build_round_sparse),
         ("smoke volumes cache", test_smoke_volumes_cache),
         ("obstruction cache", test_obstruction_cache),

@@ -315,6 +315,7 @@ def api_ai_stats():
     from visualizer.server import session_snapshot
 
     from . import service, stats as stats_mod
+    from .features import AiFeaturesError
     from .models import ModelUnavailable
 
     snap = session_snapshot()
@@ -325,6 +326,13 @@ def api_ai_stats():
     stride = request.args.get("stride", type=int) or service.DEFAULT_STRIDE
     data = snap["data"]
     source = snap.get("source")
+
+    # 整场的 AI 统计在**读汇总缓存之前**就要问人数：老版本给 11 人的 demo 写出过
+    # 一份"10 个槽位 + 一个永远死着的幽灵"的汇总，命中它比报错更糟。
+    try:
+        service.require_model_roster(data)
+    except AiFeaturesError as exc:
+        return jsonify({"error": str(exc), "kind": "features"}), 400
 
     try:
         model_key = service.Predictor.instance().model_key

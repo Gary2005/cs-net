@@ -11,7 +11,9 @@ from demo_extract import recipes  # noqa: E402
 
 # ── 特征列 ─────────────────────────────────────────────────────────────────
 
-N_PLAYERS = 10
+#: 模型只吃固定 10 人的阵容（5v5）。改这里要同时改 `demo_extract.recipes`：
+#: 那边提取时用同一个数决定"多于 10 人时先丢谁"，见 `extract._model_roster`。
+N_PLAYERS = recipes.MODEL_PLAYERS
 
 #: 要求的文件格式。**只认 v7**——手上 4 个文件全是 v7。
 #: 老格式缺 on_ground/jump/land/crouch 这几列，加载时直接报错，不静默补 0
