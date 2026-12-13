@@ -221,6 +221,8 @@ experiment/aim_curve/
   run.py            CLI + 扫描 + 推理 + 写库
   players.py        按选手聚合曲线 + 逐人 CSV / 图
   roles.py          从 HLTV 本地镜像抽 狙击手 / IGL / 步枪手
+  plot_all_players.py  80 人总览 + 左右排名
+  plot_teams.py     每队 5 人一张（同样版式）
   store.py          SQLite 建表 / 写行 / summary / load_curves
   features.py       `build_round_tensors` 的镜像（显式传入遮挡，不读缓存）
   obstruction.py    `.obs` 复用 + 锚点抽检（basis 对不上时现算）
@@ -277,3 +279,21 @@ python -m experiment.aim_curve.roles ^
 输出 `players_roles.csv`：`player`（和曲线数据同名，可直接 join）、`hltv_name`、
 `role`、`team`、`is_awper`、`is_igl`。demo 昵称与 HLTV 写法不同时（如
 `dev1ce` / `device`）会保留 `hltv_name` 做对照。
+
+### 全部选手总览图
+
+```bash
+python -m experiment.aim_curve.plot_all_players
+```
+
+输出 `out/players/all_players_ranked.png`：中间 80 条胜率曲线，左侧按
+`t=-2s` 胜率排名，右侧按实际击杀占比排名，颜色区分狙击手 / IGL / 步枪手。
+同时写 `players_rankings.csv`（两套排名、`rank_change`）。
+
+每队一张同样版式的图：
+
+```bash
+python -m experiment.aim_curve.plot_teams
+```
+
+输出 `out/players/teams/<team>.png`（16 支队伍）+ `teams/README.md`。
