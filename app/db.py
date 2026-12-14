@@ -57,7 +57,7 @@ STATUS_LABELS = {
 
 _write_lock = threading.Lock()
 
-SCHEMA = """
+SCHEMA_TABLES = """
 CREATE TABLE IF NOT EXISTS demo_files (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     path            TEXT    NOT NULL UNIQUE,
@@ -96,13 +96,6 @@ CREATE TABLE IF NOT EXISTS demo_files (
     thumb_key       TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_demo_md5      ON demo_files(content_md5);
-CREATE INDEX IF NOT EXISTS idx_demo_status   ON demo_files(status);
-CREATE INDEX IF NOT EXISTS idx_demo_map      ON demo_files(map_name);
-CREATE INDEX IF NOT EXISTS idx_demo_added    ON demo_files(added_at DESC);
-CREATE INDEX IF NOT EXISTS idx_demo_csz      ON demo_files(csz_path);
-CREATE INDEX IF NOT EXISTS idx_demo_source   ON demo_files(source_path);
-
 CREATE TABLE IF NOT EXISTS zip_extract_state (
     zip_path   TEXT PRIMARY KEY,
     mtime_ns   INTEGER,
@@ -123,9 +116,26 @@ CREATE TABLE IF NOT EXISTS player_avatars (
     attempts     INTEGER NOT NULL DEFAULT 0,
     fetched_at   TEXT
 );
+"""
 
+#: Indexes are a separate script on purpose.  ``CREATE TABLE IF NOT EXISTS``
+#: leaves an older table exactly as it was, so an index over a column that only
+#: arrived later fails with "no such column" -- and because the whole schema used
+#: to run as one script, that failure happened *before* :func:`_migrate` could
+#: add the column, which made every library created by an older build die at
+#: startup instead of upgrading itself.
+SCHEMA_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_demo_md5      ON demo_files(content_md5);
+CREATE INDEX IF NOT EXISTS idx_demo_status   ON demo_files(status);
+CREATE INDEX IF NOT EXISTS idx_demo_map      ON demo_files(map_name);
+CREATE INDEX IF NOT EXISTS idx_demo_added    ON demo_files(added_at DESC);
+CREATE INDEX IF NOT EXISTS idx_demo_csz      ON demo_files(csz_path);
+CREATE INDEX IF NOT EXISTS idx_demo_source   ON demo_files(source_path);
 CREATE INDEX IF NOT EXISTS idx_avatar_status ON player_avatars(status);
 """
+
+#: Kept for callers that want the whole schema in one string.
+SCHEMA = SCHEMA_TABLES + SCHEMA_INDEXES
 
 #: Columns that arrived after the first release.  ``CREATE TABLE IF NOT EXISTS``
 #: leaves an existing table exactly as it was, so a library created by an older
@@ -133,6 +143,7 @@ CREATE INDEX IF NOT EXISTS idx_avatar_status ON player_avatars(status);
 #: such column" -- a library that has been in use for months is exactly the one
 #: that must keep opening.  Added on open, once each, and never dropped.
 _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("source_path", "TEXT"),
     ("tags_json", "TEXT"),
     ("match_date_source", "TEXT"),
 )
@@ -208,8 +219,11 @@ def resolve_path(value: Any) -> Any:
 
 def init_db(db_path: Optional[Path] = None) -> None:
     with _write_lock, connect(db_path) as conn:
-        conn.executescript(SCHEMA)
+        # Tables, then the columns an older library is missing, then the indexes
+        # that may reference those columns.  See :data:`SCHEMA_INDEXES`.
+        conn.executescript(SCHEMA_TABLES)
         _migrate(conn)
+        conn.executescript(SCHEMA_INDEXES)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

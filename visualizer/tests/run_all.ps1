@@ -79,6 +79,10 @@ Step 'index.html <-> main.js element ids' {
     node visualizer/tests/check_dom_ids.mjs
 }
 
+Step 'replay batch state machine (issue 19)' {
+    node visualizer/tests/test_batch_state.mjs
+}
+
 Step 'geometric visibility (brute-force parity + perf)' {
     node visualizer/tests/test_visibility.mjs
 }

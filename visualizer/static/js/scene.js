@@ -58,6 +58,15 @@ export let focusedPlayerIdx = -1;
 /** @type {THREE.Vector3} third-person camera offset behind player */
 const thirdPersonOffset = new THREE.Vector3(0, 2.5, 6);
 
+/**
+ * 视口底色（含雾色）。
+ *
+ * 地图几何体本身是浅灰的，暗底把它读成一张蓝图；以前这里是 0xbcd6ee 的亮蓝
+ * 天空，中间那块比两侧面板亮三个档，等于把页面切成两个界面。
+ * 改这一处要和 visualizer/static/css/theme.css 的 --ink-0 一起看。
+ */
+const VIEWPORT_BG = 0x14171c;
+
 // Fly-mode state
 const keys = {};
 let flyYaw = 0;
@@ -241,12 +250,12 @@ export function initScene(canvas) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;   // 更清晰的阴影（PCFSoft 边缘发糊）
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.95;
+  renderer.toneMappingExposure = 0.82;
 
   // Scene — 清新明亮风格
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xbcd6ee);
-  scene.fog = new THREE.Fog(0xbcd6ee, 120, 480);
+  scene.background = new THREE.Color(VIEWPORT_BG);
+  scene.fog = new THREE.Fog(VIEWPORT_BG, 120, 480);
 
   // Camera（FOV 稍大，容纳扁平地图）
   camera = new THREE.PerspectiveCamera(68, 2, 0.1, 600);
@@ -268,12 +277,13 @@ export function initScene(canvas) {
   };
   controls.update();
 
-  // ── 明亮但克制的光照（避免把材质冲白）──────────────────────────
-  // 环境光：柔和白光
-  scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+  // ── 光照：暗底下的"蓝图"读数 ──────────────────────────────────
+  // 以前是给亮蓝天空配的白天光照：环境光 + 半球光加起来 1.0，几何体被冲成
+  // 一片白，只剩轮廓没有体积。暗底之后要的是明暗差，所以把这两盏压下去，
+  // 留主光（带阴影）和两盏补光塑形。
+  scene.add(new THREE.AmbientLight(0xffffff, 0.18));
 
-  // 半球光：天空淡蓝 → 地面浅灰
-  scene.add(new THREE.HemisphereLight(0xcfdff2, 0xf2f5f9, 0.65));
+  scene.add(new THREE.HemisphereLight(0xcfdff2, 0x2a2f36, 0.30));
 
   // 主光：暖白阳光
   const sun = new THREE.DirectionalLight(0xfff2dd, 0.85);
@@ -301,7 +311,7 @@ export function initScene(canvas) {
   // ── 浅色网格地面（半透明，仅视觉辅助）──────────────────────────
   // 小地图铺雷达贴图时要把它藏掉：雷达图四角是透明的，网格会从底下透出来，
   // 在雷达底图上盖一层没意义的格线。主视图照常显示。
-  const grid = new THREE.GridHelper(180, 72, 0x9db8d8, 0xbfd0e4);
+  const grid = new THREE.GridHelper(180, 72, 0x39414c, 0x2b3138);
   grid.material.transparent = true;
   grid.material.opacity = 0.3;
   grid.position.y = -2.2;

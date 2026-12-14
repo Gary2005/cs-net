@@ -1,0 +1,494 @@
+/* ══════════════════════════════════════════════════════════════════════════
+   cs-net 设计系统 · 3D 回放页
+
+   和库页面同一套 token（/static/css/theme-base.css），但这一页有自己的问题：
+   页面主体是 Three.js 视口，所以这里只改"外壳"—— 顶栏、两侧面板、时间轴、
+   浮层、统计弹窗 —— 不碰 canvas 的尺寸与布局，避免把 3D 视口挤变形。
+
+   加载顺序：topbar.css → style.css → 本文件（覆盖）。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+@import url("/static/css/theme-base.css");
+
+/* 背景粒子与光斑是上一版"AI 生成暗色仪表盘"的标志物。回放页的视觉重心是
+   地图本身，装饰层只会和它抢注意力。 */
+#bg-particles, .bg-glow { display: none !important; }
+
+body { background: var(--ink-0); }
+
+/* ── 两侧面板 ──────────────────────────────────────────────────────────── */
+
+.panel, .side-panel {
+  background: var(--ink-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-1);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--t3);
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+/* 标题前那根渐变竖条降级成 2px 实色刻度：分区靠发丝线，不靠发光。 */
+.panel-title-bar,
+.panel-title-bar.accent {
+  width: 2px;
+  height: 11px;
+  border-radius: 0;
+  background: var(--t3);
+  box-shadow: none;
+}
+
+.section-title {
+  font-size: var(--fs-1);
+  color: var(--t3);
+  letter-spacing: 0;
+}
+.section-title::before { background: var(--rule-strong); }
+
+/* ── 玩家列表 ──────────────────────────────────────────────────────────── */
+
+.team-header { font-size: var(--fs-1); color: var(--t3); letter-spacing: 0; }
+.team-group.ct .team-name { color: var(--ct); }
+.team-group.t .team-name { color: var(--tt); }
+.team-count { color: var(--t3); }
+
+.player-card {
+  background: var(--ink-1);
+  border: 1px solid var(--rule);
+  border-left-width: 2px;
+  border-radius: var(--r-chip);
+  transition: background 0.12s, border-color 0.12s;
+}
+.player-card:hover { background: var(--ink-2); border-color: var(--rule-strong); }
+.player-card.ct { border-left-color: var(--ct); }
+.player-card.t { border-left-color: var(--tt); }
+.player-card.expanded { background: var(--ink-2); border-color: var(--rule-strong); }
+
+.pc-idx {
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  border-radius: 2px;
+  background: var(--ink-2);
+  color: var(--t2);
+}
+.player-card.ct .pc-idx { background: rgba(90, 165, 255, 0.16); color: var(--ct); }
+.player-card.t .pc-idx { background: rgba(232, 145, 60, 0.16); color: var(--tt); }
+.pc-name { font-size: var(--fs-2); }
+.pc-hp { font-family: var(--mono); font-size: var(--fs-1); }
+.player-card.ct .pc-hp { color: var(--t2); }
+.player-card.t .pc-hp { color: var(--t2); }
+.pc-hp.low { color: var(--bad) !important; }
+.pc-hpbar { background: rgba(255, 255, 255, 0.10); border-radius: 2px; }
+.pc-hpfill { border-radius: 2px; }
+.player-card.ct .pc-hpfill { background: var(--ct); }
+.player-card.t .pc-hpfill { background: var(--tt); }
+.pc-chevron { color: var(--t3); }
+
+.player-detail { border-top: 1px solid var(--rule); }
+.pd-row { font-size: var(--fs-1); }
+.pd-label { color: var(--t3); }
+.pd-row b { color: var(--t1); font-weight: 500; font-family: var(--mono); }
+.pd-inv { color: var(--t2); font-size: var(--fs-1); }
+.pd-cam {
+  background: var(--ink-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  color: var(--t2);
+  font-size: var(--fs-1);
+}
+.pd-cam:focus { border-color: var(--rule-strong); box-shadow: none; }
+.pd-cam option { background: var(--ink-1); color: var(--t1); }
+
+.round-stats { border-top: 1px solid var(--rule); }
+.stat-row { font-size: var(--fs-1); }
+.stat-row span { color: var(--t3); }
+.stat-row b { color: var(--t1); font-family: var(--mono); font-weight: 500; }
+
+/* ── 视口浮层 ──────────────────────────────────────────────────────────── */
+
+.minimap-container {
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  background: var(--ink-1);
+}
+.minimap-container:hover { border-color: var(--t2); }
+.minimap-container:focus-visible { outline: 2px solid var(--t1); }
+.minimap-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--t2);
+  background: rgba(12, 14, 17, 0.86);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+.minimap-close {
+  background: rgba(12, 14, 17, 0.9);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  color: var(--t2);
+}
+.minimap-zoom-hint {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--t3);
+  background: rgba(12, 14, 17, 0.8);
+  border-radius: 2px;
+}
+
+.kill-item {
+  background: rgba(12, 14, 17, 0.82);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  font-size: var(--fs-1);
+  backdrop-filter: blur(4px);
+}
+.kill-item .killer { color: var(--bad); font-weight: 600; }
+.kill-item .victim { color: var(--t1); }
+.kill-item .kweap { color: var(--t3); }
+.kill-item .kweap-icon { filter: none; opacity: 0.85; }
+
+.round-overlay-text {
+  font-size: var(--fs-6);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--t1);
+  background: rgba(12, 14, 17, 0.82);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-panel);
+  padding: 10px 18px;
+  text-shadow: none;
+}
+
+.camera-hint {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--t2);
+  /* 这行提示压在浅灰地图上：半透明底不够，得给一块实底才读得清。 */
+  background: rgba(12, 14, 17, 0.88);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  padding: 3px 7px;
+}
+
+/* ── AI 面板与表格 ─────────────────────────────────────────────────────── */
+
+.ai-panel {
+  background: rgba(12, 14, 17, 0.92);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-panel);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.ai-head { border-bottom: 1px solid var(--rule); }
+.ai-tag {
+  background: var(--ink-2);
+  color: var(--t3);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+.ai-title { font-size: var(--fs-2); color: var(--t1); }
+.ai-model { color: var(--t3); font-family: var(--mono); font-size: var(--fs-1); }
+.ai-state { color: var(--t3); font-size: var(--fs-1); }
+.ai-state.error { color: var(--bad); }
+
+.ai-side-tag { color: var(--t3); font-size: var(--fs-1); }
+.ai-pct { font-family: var(--mono); }
+.ai-pct.ct { color: var(--ct); }
+.ai-pct.t { color: var(--tt); }
+.ai-pct:hover { color: var(--t1); }
+.ai-bar { background: rgba(255, 255, 255, 0.08); border-radius: 2px; }
+.ai-bar-ct { background: var(--ct); }
+.ai-bar-mid { background: var(--ink-2); }
+
+.ai-progress-track { background: rgba(255, 255, 255, 0.08); border-radius: 2px; }
+.ai-progress-track > i { background: var(--t2); }
+.ai-progress-meta, .ai-progress-stage, .ai-progress-time {
+  color: var(--t3);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+}
+
+.ai-table { font-size: var(--fs-1); }
+.ai-table-head { border-bottom: 1px solid var(--rule); }
+.ai-table-title { font-size: var(--fs-2); color: var(--t1); }
+.ai-table-sub { color: var(--t3); font-size: 10px; }
+.ai-table-cols, .ai-row { border-bottom: 1px solid var(--rule); }
+.ai-table-cols > span { color: var(--t3); }
+.ai-row-name { color: var(--t2); }
+.ai-row-name .ai-row-role { color: var(--t3); }
+.ai-row.ct .ai-row-team { background: var(--ct); }
+.ai-row.t .ai-row-team { background: var(--tt); }
+/* 四个概率是四种不同的量，所以保留颜色，但只留在数字上。 */
+.ai-cell[data-metric="alive"] { color: var(--t2); }
+.ai-cell[data-metric="can_kill"] { color: var(--tt); }
+.ai-cell[data-metric="next_kill"] { color: var(--ok); }
+.ai-cell[data-metric="next_death"] { color: var(--bad); }
+.ai-cell.duel { color: var(--t2); }
+.ai-cell.empty > b { color: var(--t3); }
+.ai-cell:hover { background: var(--ink-2); }
+.ai-row.selected { background: var(--ink-2); }
+.ai-col:hover, .ai-col-name:hover { color: var(--t1); }
+.ai-col-duel { color: var(--t3); }
+
+.ai-tip {
+  background: var(--ink-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  font-size: var(--fs-1);
+}
+.ai-tip-title { color: var(--t1); }
+.ai-tip-src { color: var(--t3); }
+.ai-tip-body { color: var(--t2); }
+.ai-tip-hint { color: var(--t3); }
+.ai-tip-dot { background: var(--t3); }
+
+.ai-chart {
+  background: var(--ink-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-panel);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+}
+.ai-chart-head { border-bottom: 1px solid var(--rule); }
+.ai-chart-title { color: var(--t2); font-size: var(--fs-1); }
+.ai-chart-now { color: var(--t1); font-family: var(--mono); }
+.ai-chart-close { color: var(--t3); }
+.ai-chart-close:hover { color: var(--t1); background: var(--ink-2); }
+.ai-chart-foot { color: var(--t3); font-size: var(--fs-1); }
+
+/* ── 时间轴 ────────────────────────────────────────────────────────────── */
+
+.timeline {
+  background: var(--ink-0);
+  border-top: 1px solid var(--rule);
+  backdrop-filter: none;
+  padding: 8px 16px 10px;
+}
+.tl-controls { margin-bottom: 6px; gap: 8px; }
+
+.btn-icon {
+  width: 30px;
+  height: 26px;
+  background: none;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  color: var(--t2);
+  font-size: 12px;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.btn-icon:hover { background: var(--ink-2); border-color: var(--rule-strong); color: var(--t1); }
+/* 播放键是这一条里唯一的主动作，用反色而不是发光。 */
+.btn-icon.play {
+  width: 38px;
+  height: 26px;
+  background: var(--t1);
+  border-color: var(--t1);
+  color: var(--ink-0);
+}
+.btn-icon.play:hover { background: #FFF; box-shadow: none; }
+
+.speed-select, .round-select {
+  background: var(--ink-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  color: var(--t2);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  padding: 3px 7px;
+}
+.speed-select:focus, .round-select:focus { border-color: var(--rule-strong); outline: none; }
+.speed-select option, .round-select option { background: var(--ink-1); color: var(--t1); }
+
+.time-display {
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  color: var(--t2);
+  letter-spacing: 0;
+}
+.tl-progress {
+  background: var(--t1);
+  box-shadow: none;
+  height: 2px;
+}
+#timeline-canvas { border-radius: 2px; }
+
+/* 开关：从两行大号勾选框收成一排 chip。id 与顺序都不动（main.js 按 id 绑）。 */
+.tl-toggles { gap: 4px; margin-top: 6px; }
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-1);
+  color: var(--t3);
+  padding: 2px 7px 2px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-chip);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.toggle:hover { background: var(--ink-2); color: var(--t2); }
+.toggle:has(input:checked) { color: var(--t1); border-color: var(--rule); }
+/* `:has()` 是主判据，但老一点的 WebView 上它整条规则会被丢掉；这条相邻兄弟
+   选择器不需要 :has，至少保证"勾上的开关是亮的"。 */
+.toggle input:checked + span { color: var(--t1); }
+.toggle input[type="checkbox"] { accent-color: var(--t1); width: 12px; height: 12px; }
+.toggle-ai:has(input:checked) { color: var(--tt); border-color: rgba(232, 145, 60, 0.4); }
+
+#btn-reset-cam {
+  margin-left: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--t2);
+  font-size: var(--fs-1);
+  padding: 2px 8px;
+}
+#btn-reset-cam:hover { background: var(--ink-2); color: var(--t1); border-color: var(--rule-strong); }
+
+/* ── 顶栏里的比赛信息 ──────────────────────────────────────────────────── */
+
+.map-name {
+  font-size: var(--fs-3);
+  font-weight: 600;
+  color: var(--t1);
+  letter-spacing: 0;
+}
+.source-name { color: var(--t3); font-size: var(--fs-1); }
+.sampling-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--t3);
+  background: none;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  padding: 1px 5px;
+}
+
+/* ── 空状态 ────────────────────────────────────────────────────────────── */
+
+.empty-card {
+  background: var(--ink-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.empty-card img { filter: none; opacity: 0.9; }
+.empty-card h1 { font-size: var(--fs-5); font-weight: 600; letter-spacing: -0.01em; }
+.empty-card p { font-size: var(--fs-3); color: var(--t2); }
+/* 批次链接失效 / 全部提取失败：原因要留在这一屏上，不做成会消失的 toast */
+.empty-card .empty-error { color: var(--bad); }
+.maps-note { color: var(--t3); font-family: var(--mono); font-size: var(--fs-1); }
+
+/* ── 统计弹窗 ──────────────────────────────────────────────────────────── */
+
+.stats-overlay { background: rgba(6, 7, 9, 0.72); backdrop-filter: blur(2px); }
+.stats-card {
+  background: var(--ink-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-panel);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+}
+.stats-head { border-bottom: 1px solid var(--rule); }
+.stats-title { font-size: var(--fs-4); font-weight: 600; }
+.stats-sub { font-size: var(--fs-1); color: var(--t3); }
+.stats-close { color: var(--t3); border-radius: var(--r-chip); }
+.stats-close:hover { color: var(--t1); background: var(--ink-2); }
+.stats-share {
+  background: none;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  color: var(--t2);
+  font-size: var(--fs-1);
+}
+.stats-share:hover { background: var(--ink-2); color: var(--t1); border-color: var(--rule-strong); }
+
+.stats-tabs { border-bottom: 1px solid var(--rule); gap: 2px; }
+.stats-tab {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--t3);
+  font-size: var(--fs-2);
+  padding: 6px 10px;
+}
+.stats-tab:hover { background: var(--ink-2); color: var(--t1); }
+.stats-tab.active {
+  background: none;
+  color: var(--t1);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--t1);
+}
+
+.stats-table { font-size: var(--fs-1); }
+.stats-table th {
+  color: var(--t3);
+  font-weight: 500;
+  border-bottom: 1px solid var(--rule-strong);
+}
+.stats-table td { border-bottom: 1px solid var(--rule); }
+.stats-table tbody tr:not(.team-row):nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+.stats-table tbody tr:not(.team-row):hover td { background: var(--ink-2); }
+.stats-table .pname.ct, .stats-table tr.team-row.ct td { color: var(--ct); }
+.stats-table .pname.t, .stats-table tr.team-row.t td { color: var(--tt); }
+.stats-table .sum, .stats-table th.key, .stats-table td.key { color: var(--t1); }
+.stats-table .good, .stats-table td.rating.good { color: var(--ok); }
+.stats-table .bad, .stats-table td.rating.bad { color: var(--bad); }
+.stats-table .zero { color: var(--t3); }
+.stats-note { color: var(--t3); font-size: var(--fs-1); }
+
+.stats-matrix { font-size: 10px; }
+.stats-matrix th, .stats-matrix td { border-color: var(--rule); }
+.stats-matrix th.round-col { color: var(--t3); }
+.stats-matrix th.round-col:hover { color: var(--t1); background: var(--ink-2); }
+.stats-matrix th.round-col.active { color: var(--ink-0); background: var(--t1); }
+.stats-matrix td.rname.ct { color: var(--ct); }
+.stats-matrix td.rname.t { color: var(--tt); }
+.stats-matrix td.sum { color: var(--t1); }
+
+.round-chip {
+  background: var(--ink-1);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  color: var(--t2);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.round-chip:hover { color: var(--t1); background: var(--ink-2); }
+.round-chip.active { color: var(--ink-0); background: var(--t1); border-color: var(--t1); }
+.round-chip:focus-visible { outline: 2px solid var(--t1); }
+
+.stats-progress { background: rgba(255, 255, 255, 0.08); border-radius: 2px; }
+.stats-progress-fill { background: var(--t2); }
+.stats-progress-text { color: var(--t3); font-family: var(--mono); font-size: var(--fs-1); }
+.stats-empty { color: var(--t3); font-size: var(--fs-2); }
+.stats-block > .section-title { color: var(--t3); }
+
+/* ── toast ─────────────────────────────────────────────────────────────── */
+
+.toast {
+  background: var(--ink-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-chip);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  color: var(--t1);
+  font-size: var(--fs-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
