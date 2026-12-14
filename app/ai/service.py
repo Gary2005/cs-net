@@ -351,7 +351,13 @@ class Predictor:
         try:
             aim_ref, spatial_ref = self.refs()
         except ModelUnavailable as exc:
-            return {"ok": False, "reason": str(exc), "stride": DEFAULT_STRIDE}
+            # 权重不在也要把"GPU 上下文已经坏了"带出去：那是进程级状态，和权重
+            # 在不在无关，而 `bundle()` 会**先**报它（重启应用才可能恢复）。
+            # 少这两个字段时，没有权重包的机器（CI、玩家第一次启动）会把
+            # "poisoned" 读成 false —— v5.2.4 的打包测试就是这么挂的。
+            return {"ok": False, "reason": str(exc), "stride": DEFAULT_STRIDE,
+                    "poisoned": _POISONED is not None,
+                    "poison_reason": _POISONED}
         out: dict[str, Any] = {
             "ok": True,
             "reason": None,
