@@ -738,6 +738,8 @@
 .pstats-table td.rating.good, .pstats-table .good { color: var(--ok); }
 .pstats-table td.rating.bad, .pstats-table .bad { color: var(--bad); }
 .pstats-note { font-size: var(--fs-1); color: var(--t3); }
+/* 失败的那一行只有一条原因、跨了整行：贴着名字读，别被数值列的右对齐推到最右边 */
+.pstats-table td.err { text-align: left; color: var(--t3); }
 
 .side-card { background: var(--ink-1); border: 1px solid var(--rule); border-radius: var(--r-panel); }
 .side-card::before { background: var(--accent, var(--rule)); }

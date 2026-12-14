@@ -273,6 +273,28 @@ def _match_label(demo: dict) -> str:
     return str(demo.get("display_name") or demo.get("filename") or f"#{demo['id']}")
 
 
+def _no_extract_msg(demo: dict) -> str:
+    """缺少提取文件时的原因；库里记过失败原因的，一起带上。
+
+    `.csz` 是内部格式，页面上写「没有提取文件」就够了；`error_msg` 里有
+    「源文件不存在」/「已中断」这类更具体的原因，有就接在括号里。
+    """
+    msg = "这场比赛没有提取文件"
+    detail = str(demo.get("error_msg") or "").strip()
+    return f"{msg}（{detail}）" if detail else msg
+
+
+def _fail(matches: list[dict], errors: list[dict], base: dict, msg: str) -> None:
+    """一场算不出来：原因写进**这一场**那一条，同时留一份在 `errors` 里。
+
+    两处都要写。页面上的每场明细读的是 `matches[i].error` —— 只放进 `errors`
+    的话，那一行只能落到「这一场没有这位选手的数据」的兜底文案（#25 就是
+    这么来的）。`errors` 那份是给调用方按 demo_id 索引的扁平清单。
+    """
+    errors.append({**base, "error": msg})
+    matches.append({**base, "error": msg, "stats": None})
+
+
 def _player_label(demos: list[dict], steamid: str) -> str:
     """选手名（库里第一场就带着）+ SteamID 尾巴，给任务抽屉当标题用。"""
     for demo in demos:
@@ -366,22 +388,20 @@ def api_player_stats(steamid: str):
                     "date": demo.get("match_date"), "label": label,
                     "rounds": int(demo.get("total_rounds") or 0)}
             if not csz or not Path(csz).is_file():
-                errors.append({**base, "error": "这场比赛没有 .csz 文件"})
-                matches.append({**base, "stats": None})
+                _fail(matches, errors, base, _no_extract_msg(demo))
                 continue
             try:
                 st = demo_trad_stats(csz, refresh=refresh, progress=sub)
             except Exception as exc:                  # noqa: BLE001
                 _log(f"{label} 统计失败：{type(exc).__name__}: {exc}")
-                errors.append({**base, "error": f"{type(exc).__name__}: {exc}"})
-                matches.append({**base, "stats": None})
+                _fail(matches, errors, base,
+                      f"统计失败：{type(exc).__name__}: {exc}")
                 continue
             row = next((p for p in st.get("players") or []
                         if str(p.get("steamid")) == str(steamid)), None)
             smoke_ok = smoke_ok and bool(st.get("smoke_ok"))
             if row is None:
-                errors.append({**base, "error": "这场比赛里没有这位选手"})
-                matches.append({**base, "stats": None})
+                _fail(matches, errors, base, "这场比赛里没有这位选手")
                 continue
             rows.append(row)
             matches.append({**base, "cached": bool(st.get("cached")),
@@ -455,8 +475,7 @@ def api_player_ai(steamid: str):
             base = {"demo_id": demo.get("id"), "map": demo.get("map_name"),
                     "date": demo.get("match_date"), "label": label}
             if not csz or not Path(csz).is_file():
-                errors.append({**base, "error": "这场比赛没有 .csz 文件"})
-                matches.append({**base, "stats": None})
+                _fail(matches, errors, base, _no_extract_msg(demo))
                 continue
             key = _demo_key(csz)
             path = ai_cache.match_cache_path(key, model_key, stride)
@@ -474,8 +493,7 @@ def api_player_ai(steamid: str):
             row = next((p for p in hit.get("players") or []
                         if str(p.get("steamid")) == str(steamid)), None)
             if row is None:
-                errors.append({**base, "error": "这场比赛里没有这位选手"})
-                matches.append({**base, "stats": None})
+                _fail(matches, errors, base, "这场比赛里没有这位选手")
                 continue
             entries.append({"totals": row.get("totals") or {},
                             "rounds": int(row.get("rounds") or 0)})

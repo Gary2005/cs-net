@@ -540,7 +540,8 @@ def test_routes() -> None:
             {"id": 1, "map_name": "de_test", "match_date": "2026-01-01",
              "filename": "a.dem", "total_rounds": 2, "csz_path": __file__},
             {"id": 2, "map_name": "de_test", "match_date": "2026-01-02",
-             "filename": "b.dem", "total_rounds": 2, "csz_path": ""},
+             "filename": "b.dem", "total_rounds": 2, "csz_path": "",
+             "error_msg": "源文件不存在"},
         ]
         stats_api.demo_trad_stats = lambda csz, refresh=False, progress=None: fake_stats
         try:
@@ -551,6 +552,13 @@ def test_routes() -> None:
                   str(pl["totals"].get("kills")))
             check("没有 .csz 的那一场记为错误", len(pl["errors"]) == 1
                   and pl["errors"][0]["error"], str(pl["errors"]))
+            failed = [m for m in pl["matches"] if not m["stats"]]
+            done = [m for m in pl["matches"] if m["stats"]]
+            check("失败那一行自己也带着原因（页面读的是 m.error）",
+                  len(failed) == 1 and "没有提取文件" in (failed[0].get("error") or "")
+                  and "源文件不存在" in failed[0]["error"], str(failed))
+            check("成功那一行没有 error",
+                  len(done) == 1 and "error" not in done[0], str(done))
             check("比例字段是重算的（先加再除）",
                   pl["totals"]["opener_pct"] == 50.0, str(pl["totals"]["opener_pct"]))
             check("K/D 也对", pl["totals"]["kd"] == 3.0, str(pl["totals"]["kd"]))
@@ -571,6 +579,8 @@ def test_routes() -> None:
         stats_api._player_demos = lambda sid, limit=200: [
             {"id": 1, "map_name": "de_test", "match_date": "2026-01-01",
              "filename": "a.dem", "csz_path": __file__},
+            {"id": 2, "map_name": "de_test", "match_date": "2026-01-02",
+             "filename": "b.dem", "csz_path": ""},
         ]
         saved_key = stats_api._demo_key
         saved_read = ai_cache.read_match_cache
@@ -584,8 +594,11 @@ def test_routes() -> None:
             r = client.get("/api/library/players/id0/ai")
             check("玩家 AI 统计 → 200", r.status_code == 200, str(r.status_code))
             ai = r.get_json()
-            check("每个选手每场一行", len(ai["matches"]) == 1
+            check("每个选手每场一行", len(ai["matches"]) == 2
                   and ai["matches"][0]["stats"]["rounds"] == 2)
+            bad = [m for m in ai["matches"] if not m["stats"]]
+            check("AI：失败那一行也带着原因", len(bad) == 1
+                  and "没有提取文件" in (bad[0].get("error") or ""), str(bad))
             check("跨场汇总是从 totals 加出来的",
                   ai["totals"]["round_impact"] == 0.3,
                   str(ai["totals"]))

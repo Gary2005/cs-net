@@ -612,10 +612,23 @@ function sidesHTML(tot) {
   </div>`;
 }
 
+/**
+ * 成功算出几场 / 一共几场。
+ *
+ * 合计（`totals`）只累加有数据的那些行，所以提示里的场数也必须用同一个
+ * 口径；否则 2 场里 1 场失败时，数字是 1 场的、文案写「2 场比赛的合计」。
+ */
+function statsCounts(d) {
+  const ms = (d && d.matches) || [];
+  return { ok: ms.filter((m) => m && m.stats).length, n: ms.length };
+}
+
 function tradHTML(d) {
   const tot = d.totals || {};
   const noSmoke = d.smoke_ok === false;
   const rating = Number(tot.rating) || 0;
+  const ms = d.matches || [];
+  const { ok: okN } = statsCounts(d);
 
   // 版式上分三层：头条（评分 + 量程条）、整体（KAST / Impact）、行为（对枪、
   // 关键局面）。数字小的指标不再和评分一样大，一眼能看出主次。
@@ -678,12 +691,12 @@ function tradHTML(d) {
   // 表格一共 16 列；出错的那些行只写前 3 列，剩下的必须一次跨完，否则列会错位。
   const REST_COLS = 13;
 
-  const rows = (d.matches || []).map((m) => {
+  const rows = ms.map((m) => {
     const s = m.stats;
     const rounds = m.rounds || (s && s.rounds) || 0;
     if (!s) {
       return `<tr><td class="name">${esc(m.label)}</td><td>${esc(m.map || '—')}</td>
-        <td>${rounds}</td><td colspan="${REST_COLS}" class="dim">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
+        <td>${rounds}</td><td colspan="${REST_COLS}" class="dim err">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
     }
     // 评分和回放页一样按好坏上色，KAST 用"关键指标"的青色。
     const rcls = s.rating >= 1.05 ? ' good' : s.rating < 0.9 ? ' bad' : '';
@@ -739,12 +752,14 @@ function tradHTML(d) {
     </div>
     ${warm}
     <div class="pstats-note">${t('player.stats.tradNote', {
-      n: (d.matches || []).length, s: (d.elapsed || 0).toFixed(1),
+      ok: okN, n: ms.length, s: (d.elapsed || 0).toFixed(1),
     })}</div>`;
 }
 
 function aiHTML(d) {
   const tot = d.totals || {};
+  const ms = d.matches || [];
+  const { ok: okN } = statsCounts(d);
   // 影响力 / 对枪评分是 -1~1 的相对量，和概率一样按百分比显示。
   const pct = (x, sign, n) => {
     if (x == null || n === 0) return '—';
@@ -777,11 +792,11 @@ function aiHTML(d) {
     tipTh(t('replay.stats.ai.duelScore'), 'replay.stats.tip.duelScore'),
   ].join('');
 
-  const rows = (d.matches || []).map((m) => {
+  const rows = ms.map((m) => {
     const s = m.stats;
     if (!s) {
       return `<tr><td class="name">${esc(m.label)}</td><td>${esc(m.map || '—')}</td>
-        <td>${m.rounds || 0}</td><td colspan="5" class="dim">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
+        <td>${m.rounds || 0}</td><td colspan="5" class="dim err">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
     }
     const dcls = (v) => (v > 0.0005 ? 'good' : v < -0.0005 ? 'bad' : '');
     return `<tr>
@@ -805,7 +820,7 @@ function aiHTML(d) {
       </table>
     </div>
     <div class="pstats-note">${t('player.stats.aiNote', {
-      n: (d.matches || []).length, rounds: tot.rounds || 0,
+      ok: okN, n: ms.length, rounds: tot.rounds || 0,
     })}</div>`;
 }
 
@@ -826,8 +841,9 @@ function renderStatsSection() {
     if (!PS.trad) { host.innerHTML = `<div class="dim">${t('player.stats.idle')}</div>`; return; }
     host.innerHTML = tradHTML(PS.trad);
     if (note) {
+      const c = statsCounts(PS.trad);
       note.textContent = t('player.stats.note', {
-        n: (PS.trad.matches || []).length, s: (PS.trad.elapsed || 0).toFixed(1),
+        ok: c.ok, n: c.n, s: (PS.trad.elapsed || 0).toFixed(1),
       });
     }
   } else {
@@ -842,9 +858,12 @@ function renderStatsSection() {
     }
     if (!PS.ai) { host.innerHTML = `<div class="dim">${t('player.stats.idle')}</div>`; return; }
     host.innerHTML = aiHTML(PS.ai);
-    if (note) note.textContent = t('player.stats.note', {
-      n: (PS.ai.matches || []).length, s: (PS.ai.elapsed || 0).toFixed(1),
-    });
+    if (note) {
+      const c = statsCounts(PS.ai);
+      note.textContent = t('player.stats.note', {
+        ok: c.ok, n: c.n, s: (PS.ai.elapsed || 0).toFixed(1),
+      });
+    }
   }
   mountTips();
 }
