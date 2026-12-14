@@ -29,6 +29,26 @@ _VS_RE = re.compile(r"^(?P<a>[A-Za-z0-9_.]+?)[\s_-]+vs[\s_-]+(?P<b>[A-Za-z0-9_.]
 #: Trailing noise in downloaded filenames we should not treat as a team name.
 _TEAM_NOISE = {"m1", "m2", "m3", "m4", "m5", "map1", "map2", "map3", "map4", "map5"}
 
+#: Text the parser hands back for "the demo has no value here".  A missing
+#: string field arrives as the float ``nan``, whose ``str()`` is ``"nan"``; a
+#: library showing ``nan 3 : 13 nan`` is a blank that was stored as a name, not
+#: two teams called nan.
+_PARSER_NOISE = {"nan", "none", "null", "nil", "undefined", "<na>", "-"}
+
+
+def _text(value: Any) -> Optional[str]:
+    """One parsed text field, trimmed. Parser noise and blanks become ``None``.
+
+    ``None`` is the honest answer for "the demo did not say", and every caller
+    downstream already renders that as a placeholder ("Team A", "队名未解析").
+    Storing ``"nan"`` instead leaks the parser's vocabulary into the UI.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in _PARSER_NOISE:
+        return None
+    return text
 
 def _title(name: str) -> str:
     """`vitality` -> `Vitality`, `aurora` -> `Aurora`, leaving odd casing alone."""
@@ -291,7 +311,7 @@ def build_metadata(
 
     team_a, team_b = _team_labels(groups, roster, clans, filename)
     return {
-        "map_name": meta.get("map"),
+        "map_name": _text(meta.get("map")),
         "total_rounds": len(rounds),
         "duration_mins": duration_mins,
         "players_json": json.dumps(players_out, ensure_ascii=False),
@@ -301,7 +321,7 @@ def build_metadata(
         "team_b_name": team_b,
         "team_a_score": scores[0] if len(scores) > 0 else None,
         "team_b_score": scores[1] if len(scores) > 1 else None,
-        "server_name": meta.get("server_name"),
+        "server_name": _text(meta.get("server_name")),
     }
 
 
@@ -331,7 +351,7 @@ def _team_labels(
             for idx in group:
                 if idx >= len(roster):
                     continue
-                clan = clans.get(str(roster[idx].get("steamid") or ""))
+                clan = _text(clans.get(str(roster[idx].get("steamid") or "")))
                 if clan:
                     tally[clan] = tally.get(clan, 0) + 1
             if tally:
@@ -341,7 +361,7 @@ def _team_labels(
         fa, fb = teams_from_filename(filename)
         labels = [fa, fb]
 
-    return labels[0] or "Team A", labels[1] or "Team B"
+    return _text(labels[0]) or "Team A", _text(labels[1]) or "Team B"
 
 
 def _groups_by_first_round(rounds: list[dict], n: int) -> list[list[int]]:

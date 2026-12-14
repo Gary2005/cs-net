@@ -99,13 +99,15 @@ const storageLabel = (e) => (STORAGE_LABELS[e.key] ? t(STORAGE_LABELS[e.key][0])
 const storageNote = (e) => (STORAGE_LABELS[e.key] ? t(STORAGE_LABELS[e.key][1]) : e.note);
 
 const S = {
-  view: localStorage.getItem('csnet.view') || 'grid',
+  view: localStorage.getItem('csnet.view') || 'list',
   q: '', sort: 'library', status: '', source: '', map: '', tag: '',
   watchedOnly: false,
   limit: 60, offset: 0, total: 0,
   items: [],
   avatars: {},
   selected: new Set(),
+  // 右侧检查器当前看的是哪一场；null = 收起来。
+  inspect: null,
   sources: [], sourceLabels: {},
   jobPoll: null, lastJobSig: '',
   analysisJob: null,
@@ -246,6 +248,19 @@ function rosterOf(d) {
 }
 
 /**
+ * 一个可能缺失的文本字段。
+ *
+ * 老库里队名落过字符串 "nan"（解析器把"没有这个值"写成了 nan），直接渲染
+ * 就是 `nan 3 : 13 nan`。空值和解析器噪声都当成"没有"，让调用方去挑占位文案。
+ */
+function cleanText(value) {
+  if (value == null) return '';
+  const text = String(value).trim();
+  if (!text) return '';
+  return ['nan', 'none', 'null', 'undefined'].includes(text.toLowerCase()) ? '' : text;
+}
+
+/**
  * 头像优先，没有就退回原来那个队色小圆点。
  *
  * 这里只出现游戏内名字：一场比赛记的就是当场用的名字，Steam 昵称属于账号，
@@ -264,7 +279,9 @@ function playerChipHTML(p, cls) {
 
 function scoreHTML(d) {
   const a = d.team_a_score, b = d.team_b_score;
-  const an = d.team_a_name || 'Team A', bn = d.team_b_name || 'Team B';
+  // `|| 'Team A'` 会把落库的历史脏值 "nan" 一起放过去，所以先过 cleanText。
+  const an = cleanText(d.team_a_name) || t('lib.insp.teamA');
+  const bn = cleanText(d.team_b_name) || t('lib.insp.teamB');
   if (a == null || b == null) {
     return `<div class="score-line"><span class="tn">${esc(an)}</span>
       <span class="sc" style="font-size:12px;color:#8fa3c4">vs</span>
@@ -354,7 +371,7 @@ function cardHTML(d) {
 
       ${tagsHTML(d)}
 
-      <div class="remark ${d.remark ? '' : 'empty'}" data-edit="remark" data-id="${d.id}"
+      <div class="remark ${d.remark ? '' : 'is-empty'}" data-edit="remark" data-id="${d.id}"
            title="${t('lib.card.remarkTitle')}">${d.remark ? esc(d.remark) : t('lib.card.remarkEmpty')}</div>
 
       <div class="card-foot">
@@ -369,45 +386,87 @@ function cardHTML(d) {
   </article>`;
 }
 
+/**
+ * 一场比赛 = 一行。
+ *
+ * 五列的顺序是**读的顺序**：地图 → 比赛（谁打谁、多少比多少）→ 选手 →
+ * 时间体积 → 状态与操作。前四列都是"看"，第五列才是"点"，所以操作收进 ⋯。
+ *
+ * 选手两列不是随手排的：左列是 a 队、右列是 b 队，第 i 行就是两队的第 i 个人。
+ * 这样 K/D 落在同一列上，扫一眼就能比出谁打得好 ；卡片布局做不到这件事，
+ * 因为每张卡宽度不同、列位置也对不齐。
+ */
 function rowHTML(d) {
-  const title = d.display_name || d.filename;
-  const a = d.team_a_score, b = d.team_b_score;
-  const roster = rosterOf(d);
-  const playersHTML = roster.map((p) =>
-    p.steamid
-      ? `<a class="w-link ${p.watched ? 'w' : ''}" href="/players/${esc(p.steamid)}">${esc(p.name)}</a>`
-      : (p.watched ? `<span class="w">${esc(p.name)}</span>` : esc(p.name))).join(t('lib.row.playerSep'));
   const sel = S.selected.has(d.id);
+  const active = S.inspect === d.id;
+  const roster = rosterOf(d);
+  const teamA = roster.filter((p) => p.team === 0);
+  const teamB = roster.filter((p) => p.team !== 0);
+  const a = d.team_a_score, b = d.team_b_score;
+  const nameA = cleanText(d.team_a_name);
+  const nameB = cleanText(d.team_b_name);
+  const map = cleanText(d.map_name);
+  const hasScore = a != null && b != null;
+
+  const scoreHTML2 = hasScore
+    ? `<span class="sc"><span class="${a > b ? '' : 'l'}">${a}</span><span class="l">:</span><span class="${b > a ? '' : 'l'}">${b}</span></span>`
+    : '';
+  const namesHTML = (nameA || nameB)
+    ? `<span class="tn ${hasScore && a > b ? 'win' : ''}">${esc(nameA || t('lib.insp.teamA'))}</span>
+       <span class="tn ${hasScore && b > a ? 'win' : ''}">${esc(nameB || t('lib.insp.teamB'))}</span>`
+    : `<span class="tn none">${t('lib.insp.noTeams')}</span>`;
+
+  // 两列配对：第 i 行左边是 A 队第 i 人，右边是 B 队第 i 人。
+  const pairs = Math.max(teamA.length, teamB.length);
+  let playersHTML = '';
+  for (let i = 0; i < pairs; i += 1) {
+    playersHTML += playerSlotHTML(teamA[i], 't');
+    playersHTML += playerSlotHTML(teamB[i], 'ct');
+  }
+  if (!playersHTML) playersHTML = `<span class="none-players">${t('lib.card.noRoster')}</span>`;
 
   return `
-  <div class="row ${sel ? 'selected' : ''}" data-id="${d.id}">
-    <input type="checkbox" class="card-check" data-check="${d.id}" ${sel ? 'checked' : ''}>
+  <div class="row ${sel ? 'selected' : ''} ${active ? 'active' : ''}" data-id="${d.id}">
+    <input type="checkbox" class="card-check" data-check="${d.id}" ${sel ? 'checked' : ''}
+           aria-label="${esc(d.display_name || d.filename)}">
     <div class="row-thumb">${thumbHTML(d)}</div>
     <div class="row-main">
-      <div class="row-name">${esc(title)}</div>
+      <div class="line1">
+        <span class="map">${map ? esc(map) : '—'}</span>
+        ${scoreHTML2}
+      </div>
+      <div class="line2">${namesHTML}</div>
       <div class="row-sub">${esc(d.filename)}</div>
     </div>
-    <div class="row-score">
-      ${a == null ? `<span class="tn">${esc(d.team_a_name || 'Team A')}</span>
-        <span class="sc" style="font-size:11px;color:#8fa3c4">vs</span>
-        <span class="tn">${esc(d.team_b_name || 'Team B')}</span>`
-      : `<span class="tn ${a > b ? 'win' : ''}">${esc(d.team_a_name || 'Team A')}</span>
-        <span class="sc">${a}:${b}</span>
-        <span class="tn ${b > a ? 'win' : ''}">${esc(d.team_b_name || 'Team B')}</span>`}
-    </div>
-    <div class="row-players" title="${esc(roster.map((p) => p.name).join(t('lib.row.playerSep')))}">${playersHTML || '—'}</div>
+    <div class="row-players">${playersHTML}</div>
     <div class="row-meta">
-      <span class="status-dot st-${d.status}">${esc(statusText(d))}</span>
-      <span>${d.map_name ? esc(d.map_name) : '—'}</span>
-      <span>${t('lib.card.rounds', { n: d.total_rounds ?? '—' })}</span>
-      <span>${fmtSize(d.file_size)}</span>
+      <span class="num">${fmtDuration(d.duration_mins)}</span> · ${t('lib.card.rounds', { n: d.total_rounds ?? '—' })}<br>
+      <span class="num">${fmtSize(d.file_size)}</span>
     </div>
     <div class="row-actions">
-      <button class="btn-mini" data-act="open" data-id="${d.id}">▶</button>
-      <button class="btn-mini" data-act="extract" data-id="${d.id}">${d.status === 'ready' ? '↻' : '⬇'}</button>
-      <button class="btn-mini" data-act="delete" data-id="${d.id}" title="${t('lib.card.deleteTitle')}">✕</button>
+      <span class="status-dot st-${d.status}">${esc(statusText(d))}</span>
+      <button class="row-more" data-menu="${d.id}"
+              aria-label="${t('lib.row.more')}" title="${t('lib.row.more')}">⋯</button>
     </div>
   </div>`;
+}
+
+/** 一名选手在行里的那一格。左列（t）与右列（ct）只是两支队伍，不是 T/CT 阵营。 */
+function playerSlotHTML(p, side) {
+  if (!p) return '<span class="pl"></span>';
+  const mark = p.avatar
+    ? `<img class="pav" src="${esc(p.avatar)}" alt="" loading="lazy">`
+    : `<i class="dot ${side}"></i>`;
+  const cls = `pl ${side} ${p.watched ? 'watched' : ''} ${p.kd ? kdClass(p.kd) : ''}`;
+  const inner = `${mark}<span class="n">${esc(p.name)}</span>${p.kd ? `<span class="kda">${esc(p.kd)}</span>` : ''}`;
+  if (!p.steamid) return `<div class="${cls}" title="${esc(p.name)}">${inner}</div>`;
+  return `<a class="${cls}" href="/players/${esc(p.steamid)}" title="${esc(p.name)}">${inner}</a>`;
+}
+
+/** 击杀不少于死亡就当成"这场打得还行"，只影响 K/D 的深浅，不加颜色。 */
+function kdClass(kd) {
+  const [k, d] = String(kd).split('/').map(Number);
+  return (Number.isFinite(k) && Number.isFinite(d) && k >= d) ? 'hi' : '';
 }
 
 function render() {
@@ -426,11 +485,22 @@ function render() {
       <span class="dim">${t('lib.empty.dropHint')}</span>
     </div>`;
   } else {
-    content.innerHTML = S.items.map(S.view === 'grid' ? cardHTML : rowHTML).join('');
+    // 列表视图有一行列头：五列的含义不靠猜。卡片视图不需要，每张卡自带标题。
+    const head = S.view === 'list'
+      ? `<div class="list-head">
+           <span>${t('lib.row.colMap')}</span>
+           <span>${t('lib.row.colMatch')}</span>
+           <span>${t('lib.row.colPlayers')}</span>
+           <span style="text-align:right">${t('lib.row.colMeta')}</span>
+           <span style="text-align:right">${t('lib.row.colState')}</span>
+         </div>`
+      : '';
+    content.innerHTML = head + S.items.map(S.view === 'grid' ? cardHTML : rowHTML).join('');
   }
 
   renderSelectionBar();
   renderPager();
+  renderInspector();
 }
 
 function renderSelectionBar() {
@@ -452,6 +522,160 @@ function renderPager() {
     <button ${page >= pages ? 'disabled' : ''} data-page="last">${t('lib.pager.last')} »</button>
     <span class="dim">${t('lib.pager.total', { n: S.total })}</span>`;
 }
+
+// ── 右侧检查器 ────────────────────────────────────────────────────────────
+
+/**
+ * 检查器：一行的"详情"。
+ *
+ * 行里只放能横向比较的东西（比分、选手、时长），放不下的（备注、标签、
+ * 全名单、逐项元数据）收进这里。它和列表面板是**两个节点**：编辑备注不
+ * 会触发列表重绘，列表重绘也不会把正在输入的框冲掉 ：两条渲染各自成立。
+ */
+function inspectorHTML(d) {
+  const roster = rosterOf(d);
+  const teamA = roster.filter((p) => p.team === 0);
+  const teamB = roster.filter((p) => p.team !== 0);
+  const a = d.team_a_score, b = d.team_b_score;
+  const nameA = cleanText(d.team_a_name);
+  const nameB = cleanText(d.team_b_name);
+  const map = cleanText(d.map_name);
+
+  const rosterBlock = (label, list, side) => {
+    if (!list.length) return '';
+    const rows = list.map((p) => {
+      const inner = `<i class="dot ${side}"></i><span class="n">${esc(p.name)}</span>${p.kd ? `<span class="kda">${esc(p.kd)}</span>` : ''}`;
+      return p.steamid
+        ? `<a class="tp" href="/players/${esc(p.steamid)}">${inner}</a>`
+        : `<div class="tp">${inner}</div>`;
+    }).join('');
+    return `<div class="team-label">${esc(label)}</div>${rows}`;
+  };
+
+  return `
+  <div class="insp-head">
+    <div class="insp-title editable" data-edit="display_name" data-id="${d.id}"
+         title="${t('lib.card.renameTitle')}">${esc(d.display_name || d.filename)}</div>
+    <button class="insp-close" data-insp-close aria-label="${t('lib.insp.close')}">✕</button>
+  </div>
+  <div class="insp-file">${esc(d.filename)}</div>
+  <div class="insp-thumb">${thumbHTML(d)}</div>
+
+  <div class="meta-grid">
+    <span class="k">${t('lib.row.colMap')}</span>
+    <span class="v">${map ? esc(map) : '—'}</span>
+    <span class="k">${t('lib.insp.score')}</span>
+    <span class="v">${(a != null && b != null) ? `<span class="num">${a} : ${b}</span>` : t('lib.insp.noTeams')}</span>
+    <span class="k">${t('lib.insp.duration')}</span>
+    <span class="v"><span class="num">${fmtDuration(d.duration_mins)}</span> · <span class="num">${d.total_rounds ?? '—'}</span> ${t('lib.insp.roundsUnit')}</span>
+    <span class="k">${t('lib.insp.size')}</span>
+    <span class="v"><span class="num">${fmtSize(d.file_size)}</span></span>
+    <span class="k">${t('lib.insp.date')}</span>
+    <span class="v">${dateHTML(d)}</span>
+    <span class="k">${t('lib.insp.source')}</span>
+    <span class="v">${esc(sourceText(d.source || '')) || '—'}</span>
+    <span class="k">${t('lib.insp.status')}</span>
+    <span class="v"><span class="status-dot st-${d.status}">${esc(statusText(d))}</span></span>
+  </div>
+
+  <div class="insp-sect">
+    <h3>${t('lib.insp.remark')}</h3>
+    <div class="insp-remark ${d.remark ? '' : 'is-empty'}" data-edit="remark" data-id="${d.id}"
+         title="${t('lib.card.remarkTitle')}">${d.remark ? esc(d.remark) : t('lib.card.remarkEmpty')}</div>
+  </div>
+
+  <div class="insp-sect">
+    <h3>${t('lib.insp.tags')}</h3>
+    ${tagsHTML(d)}
+  </div>
+
+  ${roster.length ? `<div class="insp-sect">
+    <h3>${t('lib.insp.roster')}</h3>
+    <div class="insp-players">
+      ${rosterBlock(nameA || t('lib.insp.teamA'), teamA, 't')}
+      ${rosterBlock(nameB || t('lib.insp.teamB'), teamB, 'ct')}
+    </div>
+  </div>` : ''}
+
+  <div class="insp-actions">
+    <button class="btn-primary" data-act="open" data-id="${d.id}">▶ ${t('lib.card.analyze')}</button>
+    <button class="btn-glass" data-act="extract" data-id="${d.id}">${t('lib.card.refresh')}</button>
+    <button class="btn-danger" data-act="delete" data-id="${d.id}">${t('common.action.delete')}</button>
+  </div>`;
+}
+
+function renderInspector() {
+  const box = $('inspector');
+  if (!box) return;
+  const d = S.inspect == null ? null : S.items.find((x) => x.id === S.inspect);
+  if (!d) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML = inspectorHTML(d);
+}
+
+function openInspector(id) {
+  S.inspect = id;
+  render();
+}
+
+function closeInspector() {
+  if (S.inspect == null) return;
+  S.inspect = null;
+  render();
+}
+
+// ── 行内 ⋯ 菜单 ───────────────────────────────────────────────────────────
+
+let _menuEl = null;
+
+function closeRowMenu() {
+  if (_menuEl && _menuEl.parentNode) _menuEl.parentNode.removeChild(_menuEl);
+  _menuEl = null;
+}
+
+/**
+ * 把一行能做的操作收进一个菜单。
+ *
+ * 以前三个图标按钮（▶ ↻ ✕）平铺在每行右侧，一屏七行就是二十来个图标，
+ * 而且和"状态"挤在同一块。收进 ⋯ 之后，行里只剩信息，操作是主动动作。
+ */
+function openRowMenu(btn, id) {
+  closeRowMenu();
+  const menu = document.createElement('div');
+  menu.className = 'row-menu';
+  menu.innerHTML = `
+    <button data-act="inspect" data-id="${id}">${t('lib.insp.open')}</button>
+    <button data-act="open" data-id="${id}">▶ ${t('lib.card.analyze')}</button>
+    <button data-act="extract" data-id="${id}">${t('lib.card.refresh')}</button>
+    <button data-act="reparse" data-id="${id}">${t('lib.card.extract')}</button>
+    <div class="sep"></div>
+    <button class="danger" data-act="delete" data-id="${id}">${t('common.action.delete')}</button>`;
+  document.body.appendChild(menu);
+  const rect = btn.getBoundingClientRect();
+  const width = menu.offsetWidth;
+  menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+  menu.style.left = `${Math.round(Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)))}px`;
+  menu.addEventListener('click', (ev) => {
+    const item = ev.target.closest('[data-act]');
+    if (!item) return;
+    closeRowMenu();
+    runAction(item.dataset.act, Number(item.dataset.id));
+  });
+  _menuEl = menu;
+}
+
+document.addEventListener('click', (ev) => {
+  if (!_menuEl) return;
+  if (_menuEl.contains(ev.target)) return;
+  if (ev.target.closest('[data-menu]')) return;
+  closeRowMenu();
+}, true);
+window.addEventListener('resize', closeRowMenu);
+window.addEventListener('scroll', closeRowMenu, true);
 
 // ── 交互：选择 / 行内编辑 / 操作 ──────────────────────────────────────────
 
@@ -504,45 +728,79 @@ document.addEventListener('mousemove', (ev) => {
   }
 }, true);
 
-function bindContent() {
-  const content = $('content');
+/** 一个动作 -> 一个入口。行内 ⋯ 菜单和检查器里的按钮都走这里。 */
+function runAction(act, id) {
+  if (!Number.isFinite(id)) return;
+  if (act === 'open') return openInReplay([id]);
+  if (act === 'extract') return extractMany([id]);
+  if (act === 'reparse') return extractMany([id], true);
+  if (act === 'delete') return deleteOne(id);
+  if (act === 'inspect') return openInspector(id);
+}
 
-  content.addEventListener('click', async (ev) => {
-    const check = ev.target.closest('[data-check]');
-    if (check) {
-      const id = Number(check.dataset.check);
-      check.checked ? S.selected.add(id) : S.selected.delete(id);
-      check.closest('.card, .row')?.classList.toggle('selected', check.checked);
-      renderSelectionBar();
-      return;
-    }
+/**
+ * 列表与检查器共用的点击处理。
+ *
+ * 两处都要：检查器是 #content 的兄弟节点，如果只绑 #content，检查器里的
+ * 备注/标签/日期就成了点不动的死文本。
+ */
+function onPanelClick(ev) {
+  const check = ev.target.closest('[data-check]');
+  if (check) {
+    const id = Number(check.dataset.check);
+    check.checked ? S.selected.add(id) : S.selected.delete(id);
+    check.closest('.card, .row')?.classList.toggle('selected', check.checked);
+    renderSelectionBar();
+    return;
+  }
 
-    const act = ev.target.closest('[data-act]');
-    if (act) {
-      const id = Number(act.dataset.id);
-      if (act.dataset.act === 'open') return openInReplay([id]);
-      if (act.dataset.act === 'extract') return extractMany([id]);
-      if (act.dataset.act === 'delete') return deleteOne(id);
-      return;
-    }
+  // ⋯ 菜单：位置要贴着按钮算，所以交给 openRowMenu。
+  const more = ev.target.closest('[data-menu]');
+  if (more) {
+    openRowMenu(more, Number(more.dataset.menu));
+    return;
+  }
 
-    // 点卡片上的标签 = 按这个标签筛选。编辑器里的 chip 不算：那时它是"删掉
-    // 这一个"的按钮，交给 mountTagEditor 自己的监听器处理。
-    const chip = ev.target.closest('.tag-chip');
-    if (chip && !chip.closest('.tag-editor')) {
-      S.tag = chip.dataset.tag || '';
-      S.offset = 0;
-      const sel = $('filter-tag');
-      if (sel) sel.value = S.tag;
-      load();
-      return;
-    }
+  if (ev.target.closest('[data-insp-close]')) {
+    closeInspector();
+    return;
+  }
 
-    const edit = ev.target.closest('[data-edit]');
-    if (!edit) return;
+  const act = ev.target.closest('[data-act]');
+  if (act) {
+    runAction(act.dataset.act, Number(act.dataset.id));
+    return;
+  }
+
+  // 点列表里的标签 = 按这个标签筛选。编辑器里的 chip 不算：那时它是"删掉
+  // 这一个"的按钮，交给 mountTagEditor 自己的监听器处理。
+  const chip = ev.target.closest('.tag-chip');
+  if (chip && !chip.closest('.tag-editor')) {
+    S.tag = chip.dataset.tag || '';
+    S.offset = 0;
+    const sel = $('filter-tag');
+    if (sel) sel.value = S.tag;
+    load();
+    return;
+  }
+
+  const edit = ev.target.closest('[data-edit]');
+  if (edit) {
     if (edit.dataset.edit === 'tags') return openTagEditor(edit);
     return startEdit(edit);
-  });
+  }
+
+  // 单点一行 = 在右侧打开它的详情。双击仍然直接进回放（见下面的 dblclick）。
+  const row = ev.target.closest('.row[data-id]');
+  if (row && !ev.target.closest('a')) openInspector(Number(row.dataset.id));
+}
+
+function bindContent() {
+  const content = $('content');
+  const inspector = $('inspector');
+
+  content.addEventListener('click', onPanelClick);
+  if (inspector) inspector.addEventListener('click', onPanelClick);
 
   // 双击卡片 / 行直接进分析模式，省掉「先选中、再点 ▶ 分析」两步。
   //
@@ -1768,10 +2026,12 @@ function bindEvents() {
 
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
+      if (_menuEl) return closeRowMenu();
       closeDeleteModal(null);   // 没打开时是空操作
       closeCleanModal(null);
       document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
       $('activity-drawer').classList.add('hidden');
+      closeInspector();
     }
   });
 }

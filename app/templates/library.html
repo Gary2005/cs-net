@@ -6,11 +6,9 @@
 <title data-i18n="doc.library">cs-net — Demo 库</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
 <link rel="stylesheet" href="/lib-static/css/library.css?v=20261212f">
+<link rel="stylesheet" href="/lib-static/css/tokens.css?v=20261214a">
 </head>
 <body>
-
-<div class="bg-glow glow-1"></div>
-<div class="bg-glow glow-2"></div>
 
 <!-- ══ 顶栏 ══════════════════════════════════════════════════════════ -->
 <header class="topbar">
@@ -18,7 +16,6 @@
     <img src="/static/logo.svg" alt="cs-net" width="34" height="26">
     <span class="brand-name">cs-<b>net</b></span>
     <span class="brand-ver" title="cs-net v{{ app_version }}">v{{ app_version }}</span>
-    <span class="brand-sub" data-i18n="common.nav.library">Demo 库</span>
     <a class="lib-chip" id="lib-chip" href="/choose" data-i18n-title="lib.topbar.switchTitle" title="切换 Demo 库">
       <span id="lib-chip-name" data-i18n="lib.topbar.library">库</span>
     </a>
@@ -147,8 +144,14 @@
   <button id="btn-delete-selected" class="btn-danger" data-i18n="common.action.delete">删除</button>
 </div>
 
-<!-- ══ 内容 ══════════════════════════════════════════════════════════ -->
-<main id="content" class="content grid-view"></main>
+<!-- ══ 内容 ══════════════════════════════════════════════════════════
+     列表 + 右侧检查器。检查器是 #content 的同级节点：行的重绘不该把正在编辑
+     的备注/标签一起冲掉，所以两者各自渲染。 -->
+<div class="workspace">
+  <main id="content" class="content list-view"></main>
+  <aside id="inspector" class="inspector hidden"></aside>
+</div>
+
 <footer id="pager" class="pager"></footer>
 
 <!-- ══ 设置弹窗 ══════════════════════════════════════════════════════ -->

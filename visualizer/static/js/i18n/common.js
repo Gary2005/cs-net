@@ -15,7 +15,6 @@ export default {
     'common.nav.players': '玩家',
     'common.nav.replay': '可视化回放',
 
-    'common.brand.player': '玩家档案',
 
     'doc.library': 'cs-net — Demo 库',
     'doc.players': 'cs-net — 玩家',
@@ -77,7 +76,6 @@ export default {
     'common.nav.players': 'Players',
     'common.nav.replay': '3D replay',
 
-    'common.brand.player': 'Player profile',
 
     'doc.library': 'cs-net — Demo library',
     'doc.players': 'cs-net — Players',
