@@ -76,6 +76,8 @@ import { mountTips, tipTh, tipAttr } from './tips.js';
 import { streamJson } from './ndjson.js';
 // 分享图（canvas 画一张 PNG）。和玩家页共用同一份实现，见该文件的文件头。
 import { downloadCard } from './share-card.js';
+// 批次状态机（纯函数）：该不该自动开播 / 还要不要轮询 / 是不是已经没救了
+import { batchAction, itemState, FAILED, PENDING } from './batch-state.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -231,7 +233,10 @@ function pollLoadJob(jobId, label) {
 // Demo 库里勾选一场或多场 → /api/library/open 建一个批次 → 跳到本页。
 // 这里只负责把批次渲染成一个下拉，选中哪一场就用**原有的** POST /api/load
 // 去加载它 —— 回放的数据通路完全没变，批次只是多了一层"播哪一场"的选择。
-// 还没提取完的场次在下拉里显示为禁用，后台每 2.5 s 刷一次，提取好就自动可用。
+// 还没提取完的场次在下拉里显示为禁用，后台每 2.5 s 刷一次，提取好就自动开播 ——
+// **只自动开一次**，之后用户自己换台、或者别的场次就绪，都不打断当前回放。
+// "该不该自动开 / 还要不要轮询 / 是不是已经没救了"都在 batch-state.js 里，
+// 那是一份能单独跑测试的纯函数（visualizer/tests/test_batch_state.mjs）。
 //
 // 回放页**只有这一个入口**：以前还有一个独立的上传页（拖拽 .dem / 浏览本机
 // 文件 / 选采样），现在删了。少一个入口就少一套「这份数据是从哪来的」的说法。
@@ -242,6 +247,8 @@ let batchTimer = null;
 //: 最近一次拿到的批次条目（队名 / 比分 / 雷达缩略图）。分享图要用它补上
 //: `/api/stats` 里没有的比赛信息 —— 那里只有"队伍 A / 队伍 B"。
 let batchItems = [];
+//: 这一屏已经自动开过播了吗。有它才不会每轮刷新都把同一场重新载入一遍（#19）。
+let batchAutoplayDone = false;
 
 function batchOptionText(it) {
   const bits = [it.name];
@@ -249,7 +256,9 @@ function batchOptionText(it) {
     bits.push(`${it.team_a_score}:${it.team_b_score}`);
   }
   if (it.map) bits.push(it.map);
-  if (!it.ready) bits.push(t('replay.batch.extracting'));
+  const st = itemState(it);
+  if (st === FAILED) bits.push(t('replay.batch.failed'));
+  else if (st === PENDING) bits.push(t('replay.batch.extracting'));
   return bits.join(' · ');
 }
 
@@ -269,73 +278,144 @@ function renderBatchSelect(items) {
   }).join('');
 }
 
-async function refreshBatch() {
-  if (!batchId) return;
-  try {
-    const res = await fetch(`/api/library/batch/${batchId}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    const items = data.items || [];
-    batchItems = items;
-    const hadReady = $('batch-select') && $('batch-select').dataset.activePath;
-    renderBatchSelect(items);
-
-    // 之前一场都没就绪，现在有就绪的了 → 自动开播，用户不用手动点
-    if (!hadReady) {
-      const first = items.find((it) => it.ready);
-      if (first) {
-        showLoading(false);
-        showToast(t('replay.toast.extractDone', { name: first.name }));
-        startLoad(first.csz_path);
-      }
-    }
-    if (!items.some((it) => !it.ready)) {
-      clearInterval(batchTimer);
-      batchTimer = null;
-    }
-  } catch { /* 批次过期就安静放弃，回放本身不受影响 */ }
+function clearBatchTimer() {
+  if (batchTimer) {
+    clearInterval(batchTimer);
+    batchTimer = null;
+  }
 }
 
-async function initBatch() {
-  const id = new URLSearchParams(location.search).get('batch');
-  if (!id) return false;
-  batchId = id;
+/**
+ * 批次不可用（链接失效 / 一场都提取不出来）：停在这一屏的空态上，把原因留在
+ * 卡片里。不用 toast：toast 会自己消失，用户回头看时不知道刚发生了什么。
+ */
+function showBatchProblem(msg) {
+  clearBatchTimer();
+  showLoading(false);
+  $('app').classList.add('hidden');
+  $('empty').classList.remove('hidden');
+  const box = $('empty-error');
+  if (box) {
+    box.textContent = msg;
+    box.classList.remove('hidden');
+  }
+  const sel = $('batch-select');
+  if (sel) sel.classList.add('hidden');
+}
+
+/** 全部失败时那句话：服务端记了原因（"源文件不存在"之类）就带上。 */
+function batchFailedMessage(act) {
+  const n = act.failed.length;
+  const why = act.failed.map((it) => it.error_msg).find(Boolean);
+  return why
+    ? t('replay.empty.batchFailedWhy', { n, why })
+    : t('replay.empty.batchFailed', { n });
+}
+
+/** 自动开播：进页面只做一次，之后只认用户自己的选择。 */
+function autoplayBatch(item) {
+  batchAutoplayDone = true;
+  const sel = $('batch-select');
+  if (sel) sel.dataset.activePath = item.csz_path;
+  showLoading(false);
+  startLoad(item.csz_path);
+}
+
+async function refreshBatch() {
+  if (!batchId) return;
+  let data;
   try {
     const res = await fetch(`/api/library/batch/${batchId}`);
-    if (!res.ok) throw new Error(t('replay.error.batchExpired'));
-    const data = await res.json();
-    const items = data.items || [];
-    batchItems = items;
-    renderBatchSelect(items);
-
-    const sel = $('batch-select');
-    if (sel) {
-      sel.onchange = () => {
-        const path = sel.value;
-        if (!path) return;
-        sel.dataset.activePath = path;
-        startLoad(path);
-      };
+    if (!res.ok) {
+      // 批次过期（服务端重启 / TTL）：没东西在播就停在空态，正在播就只提醒一句。
+      clearBatchTimer();
+      if (matchData) showToast(t('replay.empty.batchExpired'), true);
+      else showBatchProblem(t('replay.empty.batchExpired'));
+      return;
     }
-
-    const first = items.find((it) => it.ready);
-    if (first) {
-      if (sel) sel.dataset.activePath = first.csz_path;
-      showToast(items.length > 1
-        ? t('replay.toast.batchMultiple', { n: items.length })
-        : t('replay.toast.playing', { name: first.name }));
-      startLoad(first.csz_path);
-    } else {
-      showLoading(true, t('replay.load.waiting', { n: items.length }));
-    }
-    if (items.some((it) => !it.ready)) {
-      batchTimer = setInterval(refreshBatch, 2500);
-    }
-    return true;
-  } catch (err) {
-    showToast(t('replay.toast.batchFail', { msg: err.message }), true);
-    return false;
+    data = await res.json();
+  } catch {
+    // 网络抖一下而已：不终止轮询，更不能把正在播的回放关掉。
+    return;
   }
+
+  const items = data.items || [];
+  batchItems = items;
+  renderBatchSelect(items);
+  const act = batchAction(items, { loaded: !!matchData, autoplayDone: batchAutoplayDone });
+
+  if (act.autoLoad) {
+    showToast(t('replay.toast.extractDone', { name: act.autoLoad.name }));
+    autoplayBatch(act.autoLoad);
+  } else if (!matchData && act.problem === 'failed') {
+    showBatchProblem(batchFailedMessage(act));
+  } else if (!matchData && act.problem === 'empty') {
+    showBatchProblem(t('replay.empty.batchEmpty'));
+  }
+  if (!act.pending) clearBatchTimer();
+}
+
+/**
+ * 读 `?batch=` 并接管页面。
+ *
+ * 返回值必须分三种：`'none'`（没有批次参数）、`'handled'`、`'invalid'`。
+ * 外层只有在 `'none'` 时才能去接管服务端已有的会话 —— 失效的批次不能悄悄
+ * 回落到上一场，那正是 #19 的第一条。
+ */
+async function initBatch() {
+  const id = new URLSearchParams(location.search).get('batch');
+  if (!id) return 'none';
+  batchId = id;
+
+  let items;
+  try {
+    const res = await fetch(`/api/library/batch/${batchId}`);
+    if (!res.ok) {
+      showBatchProblem(res.status === 404
+        ? t('replay.empty.batchExpired')
+        : t('replay.empty.batchLoadFail', { msg: `HTTP ${res.status}` }));
+      return 'invalid';
+    }
+    const data = await res.json();
+    items = data.items || [];
+  } catch (err) {
+    showBatchProblem(t('replay.empty.batchLoadFail', { msg: err.message }));
+    return 'invalid';
+  }
+
+  batchItems = items;
+  renderBatchSelect(items);
+
+  const sel = $('batch-select');
+  if (sel) {
+    sel.onchange = () => {
+      const path = sel.value;
+      if (!path) return;
+      sel.dataset.activePath = path;
+      // 用户自己选的是哪一场，之后就不再自动换台
+      batchAutoplayDone = true;
+      startLoad(path);
+    };
+  }
+
+  const act = batchAction(items, { loaded: false, autoplayDone: batchAutoplayDone });
+  if (act.autoLoad) {
+    showToast(items.length > 1
+      ? t('replay.toast.batchMultiple', { n: items.length })
+      : t('replay.toast.playing', { name: act.autoLoad.name }));
+    autoplayBatch(act.autoLoad);
+  } else if (act.problem === 'failed') {
+    showBatchProblem(batchFailedMessage(act));
+    return 'handled';
+  } else if (act.problem === 'empty') {
+    showBatchProblem(t('replay.empty.batchEmpty'));
+    return 'handled';
+  } else {
+    showLoading(true, t('replay.load.waiting', { n: items.length }));
+  }
+
+  if (act.pending) batchTimer = setInterval(refreshBatch, 2500);
+  return 'handled';
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -3514,8 +3594,9 @@ function init() {
   }).catch(() => {});
   // 服务端已经有一份解析好的数据（比如刚才那次 .dem 提取）→ 直接接管，不用重传
   // Demo 库批次优先：?batch=<id> 时由它决定加载哪一场。
-  initBatch().then((handled) => {
-    if (handled) return;
+  initBatch().then((state) => {
+    // 只有"根本没有 ?batch="时才能接管服务端已有的会话；失效的批次停在空态
+    if (state !== 'none') return;
     fetch('/api/session').then(r => r.json()).then((st) => {
       if (st && st.loaded) {
         showToast(t('replay.toast.session', { source: st.source, sampling: st.sampling }));

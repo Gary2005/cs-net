@@ -62,14 +62,27 @@ def _batch_view(batch_id: str) -> Optional[dict[str, Any]]:
                 continue
             csz = row.get("csz_path")
             ready = bool(csz) and Path(csz).is_file()
+            # 提取失败是**终态**：`ready` 永远是 false，前端若只看它就会一直转圈
+            # 等一个不会再来的文件。#19 第二条说的就是这一种。
+            # 还没就绪也还没失败（待入库 / 提取中，包括"刚被 /api/library/open
+            # 排上队"的）一律是 pending —— 那种条目马上就要开始提取了。
+            status = row["status"]
+            if ready:
+                state = "ready"
+            elif status == db.STATUS_ERROR:
+                state = "failed"
+            else:
+                state = "pending"
             items.append({
                 "demo_id": row["id"],
                 "name": row.get("display_name") or row["filename"],
                 "filename": row["filename"],
                 "map": row.get("map_name"),
-                "status": row["status"],
+                "status": status,
                 "status_label": row["status_label"],
+                "error_msg": row.get("error_msg"),
                 "ready": ready,
+                "state": state,
                 "csz_path": csz if ready else None,
                 "source": row.get("source"),
                 "date": row.get("match_date"),

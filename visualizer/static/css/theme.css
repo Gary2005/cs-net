@@ -390,6 +390,8 @@ body { background: var(--ink-0); }
 .empty-card img { filter: none; opacity: 0.9; }
 .empty-card h1 { font-size: var(--fs-5); font-weight: 600; letter-spacing: -0.01em; }
 .empty-card p { font-size: var(--fs-3); color: var(--t2); }
+/* 批次链接失效 / 全部提取失败：原因要留在这一屏上，不做成会消失的 toast */
+.empty-card .empty-error { color: var(--bad); }
 .maps-note { color: var(--t3); font-family: var(--mono); font-size: var(--fs-1); }
 
 /* ── 统计弹窗 ──────────────────────────────────────────────────────────── */

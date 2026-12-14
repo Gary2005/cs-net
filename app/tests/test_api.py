@@ -544,6 +544,25 @@ def test_batch_handoff(c, tmp: Path) -> None:
     eq("second is not", by_id[ids[1]]["ready"], False)
     eq("unready has no csz_path", by_id[ids[1]]["csz_path"], None)
     eq("ready has a csz_path", by_id[ids[0]]["csz_path"], str(csz))
+    # `state` 是给回放页的批次状态机看的：提取失败是终态，不能只靠 `ready`
+    # （它永远是 false），否则页面会一直等一个不会再来的文件（issue #19）。
+    eq("ready item state", by_id[ids[0]]["state"], "ready")
+
+    # 失败 / 待提取的映射单独读一次视图：这两行不经过 /api/library/open，
+    # 免得后台提取任务恰好把它们改成 error，标题就该是"确定性"而不是"看运气"。
+    from app import api as api_mod
+    ids2 = [seed(c, tmp, f"state{i}.dem") for i in range(2)]
+    db.update_demo(ids2[1], status=db.STATUS_ERROR, error_msg="源文件不存在")
+    api_mod._batches["statecheck"] = {"created": time.time(),
+                                      "items": [{"demo_id": i} for i in ids2]}
+    try:
+        view = {i["demo_id"]: i for i in api_mod._batch_view("statecheck")["items"]}
+        eq("missing csz (queued) → pending", view[ids2[0]]["state"], "pending")
+        eq("error status → failed", view[ids2[1]]["state"], "failed")
+        eq("failed carries the reason", view[ids2[1]]["error_msg"], "源文件不存在")
+        eq("failed is not ready", view[ids2[1]]["ready"], False)
+    finally:
+        api_mod._batches.pop("statecheck", None)
 
     # A batch must survive the demo being renamed in the library.
     c.patch(f"/api/library/demo/{ids[0]}", json={"display_name": "重命名了"})

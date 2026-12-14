@@ -86,6 +86,7 @@
     <img src="/static/logo.svg" alt="cs-net" width="72" height="56">
     <h1 data-i18n="replay.empty.title">没有正在回放的比赛</h1>
     <p data-i18n="replay.empty.body">3D 回放从 Demo 库进：勾选一场或多场，点「分析」。</p>
+    <p id="empty-error" class="empty-error hidden"></p>
     <a class="btn-glass accent" href="/library" data-i18n="replay.empty.goLibrary">去 Demo 库</a>
     <div class="maps-note" id="maps-note">
       {% if maps_available %}<span data-i18n="replay.empty.mapsLabel">地图：</span>{{ maps_dir }}{% else %}<span data-i18n="replay.empty.mapsMissing">未找到地图 OBJ，回放会退化成空地 + 网格，用 --maps-dir 指定</span>{% endif %}
