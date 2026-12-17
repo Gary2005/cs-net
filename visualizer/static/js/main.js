@@ -430,6 +430,8 @@ function onDataReady(summary) {
   // 换了一场比赛：上一场的统计和那个弹窗都不算数了。缓存清掉，下次开弹窗
   // 会重新拉 /api/stats（服务端那边换了会话自然也是新的一份）。
   statsPayload = null;
+  statsView = 'overview';
+  statsMetric = 'kills';
   // AI 统计是另一条请求：序号 +1 让还没回来的那条结果直接作废（服务端会自己
   // 算完并写进磁盘缓存，不白跑）
   aiStatsPayload = null;
@@ -662,6 +664,10 @@ let aiStatsSeq = 0;
 
 /** 当前页签：'trad' | 'ai'。关掉弹窗再打开时保留（用户刚才看的是哪一页）。 */
 let statsTab = 'trad';
+/** 传统页签内的视图：概览 → 对枪细节 → 逐回合。AI 页签不使用这一层。 */
+let statsView = 'overview';
+/** 逐回合视图当前展示的那一张矩阵（击杀 / 死亡 / 造成伤害 / 承受伤害）。 */
+let statsMetric = 'kills';
 // 单回合明细没有自己的"选中回合"了：它永远显示 `activeRoundIdx`，也就是正在
 // 回放的那一回合。点明细上方的回合号 = 跳回放（和矩阵表头同一个动作），所以
 // 一个回合只有一个真相，不存在"选择器说 5、回放停在 3"这种两套状态。
@@ -772,6 +778,7 @@ function openStats() {
     renderStats();
     return;
   }
+  syncStatsSubnav(false);
   $('stats-body').innerHTML = `<div class="placeholder-text">${t('replay.stats.loading')}</div>`;
   loadStats();
 }
@@ -880,14 +887,22 @@ function statsTeamClass(team) {
   return team.side0 === 'CT' ? 'ct' : team.side0 === 'T' ? 't' : '';
 }
 
-function statsTeamHead(team, colspan) {
-  const cls = statsTeamClass(team);
-  const side = team.side0 === 'CT' ? t('replay.stats.side.ctStart')
+function statsTeamSide(team) {
+  return team.side0 === 'CT' ? t('replay.stats.side.ctStart')
     : team.side0 === 'T' ? t('replay.stats.side.tStart') : t('replay.stats.side.unknown');
+}
+
+function statsTeamLabel(team) {
   // 「队伍 A / B」是服务端 stats.py 给的 label（数据），显示时翻一层：英文界面
   // 不该在这一行冒中文。认不出的 label 原样显示。
-  const label = team.label === '队伍 A' ? t('replay.stats.teamA')
+  return team.label === '队伍 A' ? t('replay.stats.teamA')
     : team.label === '队伍 B' ? t('replay.stats.teamB') : team.label;
+}
+
+function statsTeamHead(team, colspan) {
+  const cls = statsTeamClass(team);
+  const side = statsTeamSide(team);
+  const label = statsTeamLabel(team);
   return `<tr class="team-row ${cls}"><td colspan="${colspan}">${escHtml(label)}`
     + `<span class="dim"> · ${side} · ${team.score} ${t('replay.stats.points')}</span></td></tr>`;
 }
@@ -916,6 +931,77 @@ function summaryTable(teams) {
     }).join('');
     return statsTeamHead(team, 13) + rows;
   }).join('');
+}
+
+/**
+ * 概览的紧凑选手榜：一队一张卡，只留最先要比较的几列。
+ * 完整的 13 列合计表在「对枪细节」里，不把宽表直接堆到默认视图。
+ */
+function teamOverviewTable(team) {
+  const cls = statsTeamClass(team);
+  const label = statsTeamLabel(team);
+  const side = statsTeamSide(team);
+  const rows = team.rows.map((p) => {
+    const rcls = p.rating >= 1.05 ? ' good' : p.rating < 0.9 ? ' bad' : '';
+    return `<tr>${statsNameCell(p, cls)}
+      <td>${p.kills}</td><td>${p.deaths}</td><td>${p.assists}</td>
+      <td>${p.kd}</td><td>${p.adr}</td><td class="key">${p.kast_pct}%</td>
+      <td class="rating${rcls}">${p.rating}</td>
+    </tr>`;
+  }).join('');
+  return `<section class="stats-team-card ${cls}">
+    <header class="stats-team-card-head">
+      <span class="stats-team-name">${escHtml(label)}</span>
+      <span class="stats-team-side">${escHtml(side)}</span>
+      <span class="stats-team-score">${team.score ?? '—'}</span>
+    </header>
+    <div class="stats-team-scroll">
+      <table class="stats-table stats-team-table">
+        <thead><tr>
+          <th>${t('replay.stats.player')}</th>
+          <th>K</th><th>D</th><th>A</th><th>K/D</th><th>ADR</th>
+          ${tipTh(t('replay.stats.col.kast'), 'replay.stats.tip.kast')}
+          ${tipTh(t('replay.stats.col.rating'), 'replay.stats.tip.rating')}
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+/** 只从本场已有的合计里取最高项，不写主观结论。 */
+function statsHighlights(players) {
+  if (!players.length) return '';
+  const items = [
+    { key: 'rating', label: t('replay.stats.highlight.rating'), accent: 'rating',
+      fmt: (p) => Number(p.rating).toFixed(2) },
+    { key: 'adr', label: t('replay.stats.highlight.adr'), accent: 'adr',
+      fmt: (p) => Number(p.adr).toFixed(1) },
+    { key: 'first_kills', label: t('replay.stats.highlight.firstKills'), accent: 'first-kills',
+      fmt: (p) => String(Number(p.first_kills) || 0) },
+  ];
+  const cards = items.map((item) => {
+    const best = [...players]
+      .filter((p) => Number.isFinite(Number(p[item.key])))
+      .sort((a, b) => Number(b[item.key]) - Number(a[item.key])
+        || Number(b.rating) - Number(a.rating) || Number(a.idx) - Number(b.idx))[0];
+    if (!best) return '';
+    return `<div class="stats-highlight accent-${item.accent}">
+      <div class="stats-highlight-top">
+        <span>${escHtml(item.label)}</span><strong>${escHtml(item.fmt(best))}</strong>
+      </div>
+      <div class="stats-highlight-name">${escHtml(best.name || `P${best.idx + 1}`)}</div>
+    </div>`;
+  }).join('');
+  return `<div class="stats-highlight-head">${t('replay.stats.highlight.title')}</div>
+    <div class="stats-highlight-grid">${cards}</div>`;
+}
+
+function statsOverviewBody(s, teams) {
+  return `<div class="stats-overview">
+    <div class="stats-team-grid">${teams.map(teamOverviewTable).join('')}</div>
+    ${statsHighlights(s.players || [])}
+  </div>`;
 }
 
 /** 一张矩阵：行 = 选手，列 = 回合，最右是合计。 */
@@ -1014,7 +1100,8 @@ function roundCaption(r) {
     + `<span class="dim">${w} · ${r.duration}s</span></div>`;
 }
 
-function tradBody(s, teams) {
+/** 对枪与完整合计：默认概览不把 13 列宽表直接铺出来，需要时才进这一层。 */
+function tradDuelBody(s, teams) {
   // 平台把赛前热身也录进 demo 时（5E 就是），热身击杀曾经算进第一回合，
   // K/D 因此偏高。服务端现在把它们剔掉了，这里明说剔掉了多少 —— 否则用户
   // 只会看到"这里的 K/D 和对战平台对不上"，而不知道该信哪个。
@@ -1023,30 +1110,44 @@ function tradBody(s, teams) {
     : '';
   return `
     <div class="stats-block">
-      <div class="section-title">${t('replay.stats.matchTotal')}</div>
-      <table class="stats-table stats-summary">
-        <thead><tr>
-          <th>${t('replay.stats.player')}</th><th>K</th><th>D</th><th>A</th><th>+/-</th><th>K/D</th>
-          <th>ADR</th><th>KPR</th>
-          <th ${tipAttr('replay.stats.tip.kast')} class="key">${t('replay.stats.col.kast')}%</th>
-          <th ${tipAttr('replay.stats.tip.rating')} class="key">${t('replay.stats.col.rating')}</th>
-          <th>${t('replay.stats.hs')}</th><th>${t('replay.stats.damage')}</th><th>${t('replay.stats.damageTaken')}</th>
-        </tr></thead>
-        <tbody>${summaryTable(teams)}</tbody>
-      </table>
-      ${warm}
-      <div class="stats-note">${t('replay.stats.note')}</div>
-    </div>
-    <div class="stats-block">
       <div class="section-title">${t('replay.stats.extra')}<span class="hint">${t('replay.stats.extraHint')}</span></div>
-      ${detailTable(s, teams, -1)}
+      <div class="stats-table-scroll">${detailTable(s, teams, -1)}</div>
       <div class="stats-note">${t('replay.stats.extraNote')}</div>
     </div>
     <div class="stats-block">
-      <div class="section-title">${t('replay.stats.rounds')}<span class="hint">${t('replay.stats.roundsHint')}</span></div>
-      <div class="stats-grid">
-        ${STATS_METRICS.map(([key]) => matrixTable(s, teams, key)).join('')}
+      <div class="section-title">${t('replay.stats.matchTotal')}<span class="hint">${t('replay.stats.fullSummaryHint')}</span></div>
+      <div class="stats-table-scroll">
+        <table class="stats-table stats-summary stats-summary-full">
+          <thead><tr>
+            <th>${t('replay.stats.player')}</th><th>K</th><th>D</th><th>A</th><th>+/-</th><th>K/D</th>
+            <th>ADR</th><th>KPR</th>
+            <th ${tipAttr('replay.stats.tip.kast')} class="key">${t('replay.stats.col.kast')}%</th>
+            <th ${tipAttr('replay.stats.tip.rating')} class="key">${t('replay.stats.col.rating')}</th>
+            <th>${t('replay.stats.hs')}</th><th>${t('replay.stats.damage')}</th><th>${t('replay.stats.damageTaken')}</th>
+          </tr></thead>
+          <tbody>${summaryTable(teams)}</tbody>
+        </table>
       </div>
+      ${warm}
+      <div class="stats-note">${t('replay.stats.note')}</div>
+    </div>
+  `;
+}
+
+/** 逐回合：一次只看一张矩阵；四个指标用一组按钮切换，不把页面拉长四倍。 */
+function tradRoundsBody(s, teams) {
+  const key = STATS_METRICS.some(([k]) => k === statsMetric) ? statsMetric : 'kills';
+  const metricButtons = STATS_METRICS.map(([k, label]) =>
+    `<button type="button" class="stats-metric-tab${k === key ? ' active' : ''}"`
+    + ` data-stats-metric="${k}" aria-pressed="${k === key}">${escHtml(label)}</button>`
+  ).join('');
+  return `
+    <div class="stats-block">
+      <div class="stats-rounds-head">
+        <div class="section-title">${t('replay.stats.rounds')}<span class="hint">${t('replay.stats.roundsHint')}</span></div>
+        <div class="stats-metric-tabs" role="group" aria-label="${escHtml(t('replay.stats.metricGroup'))}">${metricButtons}</div>
+      </div>
+      ${matrixTable(s, teams, key)}
     </div>
     <div class="stats-block">
       <div class="stats-detail-head">
@@ -1055,6 +1156,12 @@ function tradBody(s, teams) {
       </div>
       <div id="stats-round-detail"></div>
     </div>`;
+}
+
+function tradBody(s, teams) {
+  if (statsView === 'duels') return tradDuelBody(s, teams);
+  if (statsView === 'rounds') return tradRoundsBody(s, teams);
+  return statsOverviewBody(s, teams);
 }
 
 function aiBody(s, teams) {
@@ -1124,23 +1231,52 @@ function aiBody(s, teams) {
     </div>`;
 }
 
+/** 第二层导航只在传统数据里出现；切到 AI 时藏起来，回来时恢复上次的子视图。 */
+function syncStatsSubnav(visible) {
+  const nav = $('stats-subtabs');
+  if (!nav) return;
+  nav.hidden = !(visible && statsTab === 'trad');
+  nav.querySelectorAll('.stats-subtab').forEach((btn) => {
+    const on = btn.dataset.statsView === statsView;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+}
+
+function switchStatsView(view) {
+  if (!['overview', 'duels', 'rounds'].includes(view)) return;
+  statsView = view;
+  renderStats();
+  const body = $('stats-body');
+  if (body) body.scrollTop = 0;
+  const btn = document.querySelector(`.stats-subtab[data-stats-view="${view}"]`);
+  if (btn) btn.focus({ preventScroll: true });
+}
+
 function renderStats() {
   const s = statsPayload;
   if (!s) return;
   const teams = statsTeamOrder(s);
   const nPlayers = (s.players || []).length;
-  $('stats-subtitle').textContent = t('replay.stats.subtitle', {
-    map: s.map || '—',
-    rounds: s.rounds || 0,
-    players: nPlayers,
-  });
+  const scores = (s.teams || []).map((team) => Number(team.score));
+  const hasScore = scores.length === 2 && scores.every(Number.isFinite);
+  $('stats-subtitle').textContent = hasScore
+    ? t('replay.stats.subtitleScore', {
+      map: s.map || '—', a: scores[0], b: scores[1],
+      rounds: s.rounds || 0, players: nPlayers,
+    })
+    : t('replay.stats.subtitle', {
+      map: s.map || '—', rounds: s.rounds || 0, players: nPlayers,
+    });
 
   if (!nPlayers) {
     $('stats-body').innerHTML = `<div class="placeholder-text">${t('replay.stats.empty')}</div>`;
+    syncStatsSubnav(false);
     return;
   }
 
   $('stats-body').innerHTML = statsTab === 'trad' ? tradBody(s, teams) : aiBody(s, teams);
+  syncStatsSubnav(true);
   if (statsTab === 'ai') paintAiRoundDetail();
   markActiveStatsColumn();
 }
@@ -3345,6 +3481,9 @@ function bindEvents() {
   document.querySelectorAll('.stats-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchStatsTab(btn.dataset.tab));
   });
+  document.querySelectorAll('.stats-subtab').forEach((btn) => {
+    btn.addEventListener('click', () => switchStatsView(btn.dataset.statsView));
+  });
   // 点回合号 = 跳到那一回合。矩阵表头和单回合明细上面那排数字是同一个东西，
   // 点谁都是"回放跳过去 + 所有表跟着换"。弹窗**不关**：关掉就看不到"一起变"
   // 了，而且明细表就是拿来一回合回合翻的。要看画面按 ✕ / Esc。
@@ -3355,6 +3494,17 @@ function bindEvents() {
       // 先挪高亮（round 加载是异步的），再把回放跳过去
       paintActiveRound(idx);
       if (idx !== activeRoundIdx) setRound(idx);
+      return;
+    }
+    const metric = e.target.closest('[data-stats-metric]');
+    if (metric) {
+      statsMetric = metric.dataset.statsMetric;
+      const body = $('stats-body');
+      const top = body ? body.scrollTop : 0;
+      renderStats();
+      if (body) body.scrollTop = top;
+      const next = document.querySelector(`#stats-body [data-stats-metric="${statsMetric}"]`);
+      if (next) next.focus({ preventScroll: true });
       return;
     }
     if (e.target.closest('#stats-ai-retry')) loadAiStats(true);

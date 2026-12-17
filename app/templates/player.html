@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
 <link rel="stylesheet" href="/lib-static/css/library.css?v=20261212f">
 <link rel="stylesheet" href="/lib-static/css/players.css?v=20261212g">
-<link rel="stylesheet" href="/lib-static/css/tokens.css?v=20261214a">
+<link rel="stylesheet" href="/lib-static/css/tokens.css?v=20261217a">
 </head>
 <body data-steamid="{{ steamid }}">
 
@@ -53,22 +53,22 @@
               data-i18n="player.profile.refreshAvatar">刷新头像</button>
     </div>
   </section>
-  <section id="profile-stats" class="stat-grid"></section>
+  <section id="profile-stats" class="profile-meta"></section>
 
   <!-- 数据统计：传统 / AI 两个页签。AI 要跑模型，点了才请求。 -->
   <section id="player-analysis" class="pblock">
     <div class="pblock-head">
       <h3 data-i18n="player.stats.title">数据统计</h3>
-      <select id="pstats-map" class="input select" data-i18n-title="player.stats.map.title"
-              title="只统计这张地图上的比赛">
-        <option value="" data-i18n="player.stats.map.all">全部地图</option>
-      </select>
       <div class="pstats-tabs" role="tablist">
         <button class="pstats-tab active" data-tab="trad" role="tab" aria-selected="true"
                 data-i18n="player.stats.tab.trad">传统数据</button>
         <button class="pstats-tab" data-tab="ai" role="tab" aria-selected="false"
                 data-i18n="player.stats.tab.ai">AI 数据</button>
       </div>
+      <select id="pstats-map" class="input select" data-i18n-title="player.stats.map.title"
+              title="只统计这张地图上的比赛">
+        <option value="" data-i18n="player.stats.map.all">全部地图</option>
+      </select>
       <span class="spacer"></span>
       <span id="pstats-note" class="dim"></span>
     </div>
@@ -107,6 +107,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/player.js?v=20261212e"></script>
+<script type="module" src="/lib-static/js/player.js?v=20261217a"></script>
 </body>
 </html>

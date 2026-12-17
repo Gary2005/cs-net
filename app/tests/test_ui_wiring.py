@@ -757,6 +757,11 @@ def test_stats_tabs_run_independently() -> None:
           "PS[loadingKey] = false;" in body and "PS[errKey] = err;" in body)
     check("revisiting a tab reuses the finished result",
           "tab === 'ai' && !PS.ai && !PS.aiLoading && !PS.aiErr" in code)
+    check("the trend only appears with two or more matches",
+          "if (pts.length < 2) return '';" in code
+          and "data-trend-metric" in code and "PS.trendMetric" in code)
+    check("advanced per-match columns are expandable",
+          "data-pstats-more" in code and "PS.showAllCols" in code)
 
 
 def test_player_pages() -> None:
@@ -960,6 +965,14 @@ def test_replay_stats_panel() -> None:
           re.search(r"\.stats-overlay\s*\{[^}]*position:\s*fixed", css) is not None)
     check("and it is capped so the tables scroll inside it",
           re.search(r"\.stats-card\s*\{[^}]*max-height", css) is not None)
+    check("traditional stats has its own overview / duel / round views",
+          "data-stats-view" in html and "statsView" in code
+          and "tradDuelBody" in code and "tradRoundsBody" in code)
+    check("round matrices are switched one metric at a time",
+          "data-stats-metric" in code and "statsMetric" in code
+          and "data-stats-view" in html and "stats-subtabs" in html)
+    check("the sub-view switcher is hidden on the AI tab",
+          "syncStatsSubnav" in code and "nav.hidden = !(visible && statsTab === 'trad')" in code)
 
     print("      (every way out of the modal)")
     check("the ✕ closes it",

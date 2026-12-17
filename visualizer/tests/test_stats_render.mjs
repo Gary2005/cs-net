@@ -5,11 +5,12 @@
  * 数据的正确性归 `test_stats.py` 和 `app/tests/test_library.py` 管（聚合、
  * 伤害口径、和库里的记分板对拍）。这里只管**点开之后画出来的东西**：
  *
- *   * 点右侧栏最上面的「统计」→ 弹窗真的开了，两个页签都在
- *   * 传统页签七张表都画好了（1 张每场合计 + 1 张细节 + 4 张每回合矩阵
- *     + 1 张单回合明细），表头的悬停解释也在
+ *   * 点右侧栏最上面的「统计」→ 弹窗真的开了，两个顶层页签都在
+ *   * 传统页签的二级视图是 概览 → 对枪细节 → 逐回合：概览只有两队核心榜和
+ *     本场领先；对枪细节才出 6 列细节表与完整 13 列合计；逐回合一次只一张
+ *     矩阵，四个指标靠按钮切换
  *   * 切到 AI 页签「有反应」：有进度条（冷启动）或者直接出表（缓存命中）
- *   * 合计表的表头就是设计里那 11 列，顺序也对
+ *   * 完整合计表的表头就是设计里那 13 列，顺序也对
  *   * 每张矩阵的回合列数 == 这场比赛的实际回合数，每人一行
  *   * **正在回放的那一回合**被标出来（换回合之后还得跟着动，所以这里用点回合号
  *     的方式走一遍真实交互）
@@ -182,79 +183,64 @@ let opened = false;
 for (let i = 0; i < 40 && !opened; i++) {
   await sleep(250);
   opened = await evaluate(`!document.getElementById('stats-modal').classList.contains('hidden')
-    && document.querySelectorAll('#stats-body .stats-table').length >= 5`).catch(() => false);
+    && document.querySelectorAll('#stats-body .stats-team-card').length === 2`).catch(() => false);
 }
-check('点「统计」→ 弹窗打开且 5 张表都画好了', opened);
+check('点「统计」→ 弹窗打开且概览的两张队伍卡画好了', opened);
 
-const shape = await evaluate(`(() => {
+const overview = await evaluate(`(() => {
   const body = document.getElementById('stats-body');
-  const tables = [...body.querySelectorAll('.stats-table')];
-  const summary = tables[0];
-  const detail = tables[1];
-  const matrices = [...body.querySelectorAll('.stats-matrix-wrap')];
-  const m0 = matrices[0];
-  const rowsOf = (t) => t.querySelectorAll('tbody tr:not(.team-row)').length;
+  const cards = [...body.querySelectorAll('.stats-team-card')];
+  const tables = cards.map(c => c.querySelector('.stats-team-table'));
+  const tabs = document.getElementById('stats-subtabs');
   return {
-    n_tables: tables.length,
-    rows: tables.map(rowsOf),
-    head: [...summary.querySelectorAll('thead th')].map(th => th.textContent.trim()),
-    detail_head: [...detail.querySelectorAll('thead th')]
+    team_cards: cards.length,
+    team_names: cards.map(c => c.querySelector('.stats-team-name').textContent.trim()),
+    team_scores: cards.map(c => c.querySelector('.stats-team-score').textContent.trim()),
+    team_rows: tables.map(t => t.querySelectorAll('tbody tr').length),
+    team_head: [...tables[0].querySelectorAll('thead th')]
       .map(th => th.textContent.replace('?', '').trim()),
-    detail_cells: detail.querySelector('tbody tr:not(.team-row) td:nth-child(4)')?.textContent.trim(),
+    highlights: [...body.querySelectorAll('.stats-highlight')].map(h => h.textContent.trim()),
+    has_overview: !!body.querySelector('.stats-overview'),
+    has_matrix_now: !!body.querySelector('.stats-matrix-wrap'),
+    has_round_detail_now: !!document.getElementById('stats-round-detail'),
     tips: body.querySelectorAll('th.has-tip').length,
     tabs: [...document.querySelectorAll('.stats-tab')].map(b => b.textContent.trim()),
+    subtabs: tabs ? [...tabs.querySelectorAll('.stats-subtab')].map(b => b.textContent.trim()) : [],
+    subtab_active: tabs?.querySelector('.stats-subtab.active')?.textContent.trim() || '',
+    subtab_hidden: tabs?.hidden ?? true,
     subtitle: document.getElementById('stats-subtitle').textContent,
-    matrix_titles: matrices.map(m => m.querySelector('.stats-matrix-head').textContent.trim()),
-    round_cols: m0 ? m0.querySelectorAll('th.round-col').length : 0,
-    active_cols: body.querySelectorAll('th.round-col.active').length,
-    active_round: document.querySelector('th.round-col.active')?.dataset.roundCol,
-    round_detail_rows: document.querySelectorAll('#stats-round-detail tbody tr:not(.team-row)').length,
-    chips: document.querySelectorAll('#stats-body .round-chips .round-chip').length,
-    chip_active: document.querySelector('#stats-body .round-chips .round-chip.active')
-      ?.textContent.trim(),
-    // 这排回合号得在「单回合明细」那个区块里，而不是飘在别处
-    chips_in_detail: (() => {
-      const block = document.querySelector('#stats-body .round-chips')?.closest('.stats-block');
-      return !!block && block.querySelector('.section-title').textContent.includes('单回合明细');
-    })(),
-    scrolls: body.scrollHeight > body.clientHeight,
+    overflowY: getComputedStyle(body).overflowY,
   };
 })()`);
 
 check('两个页签：传统数据 / AI 数据',
-  JSON.stringify(shape.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
-  JSON.stringify(shape.tabs));
-check('合计表的 13 列和设计一致',
-  JSON.stringify(shape.head) === JSON.stringify(
-    ['选手', 'K', 'D', 'A', '+/-', 'K/D', 'ADR', 'KPR', 'KAST%', '评分', '爆头率', '伤害', '承伤']),
-  JSON.stringify(shape.head));
-check('细节表是「首杀 / 首死 / 先手 / 侧背身 / 穿烟」六列',
-  JSON.stringify(shape.detail_head) === JSON.stringify(
-    ['选手', '首杀', '首死', '先手开枪', '侧背身击杀', '侧背身被击杀', '穿烟击杀']),
-  JSON.stringify(shape.detail_head));
-check('细节表的格子里是「分子/分母」', /^\d+\/\d+/.test(shape.detail_cells || ''), shape.detail_cells);
-check('表头带解释标记（悬停显示口径）', shape.tips >= 6, String(shape.tips));
-check('四张矩阵齐全（击杀 / 死亡 / 造成伤害 / 承受伤害）',
-  JSON.stringify(shape.matrix_titles) === JSON.stringify(
-    ['击杀每回合 · 合计在最右', '死亡每回合 · 合计在最右',
-      '造成伤害每回合 · 合计在最右', '承受伤害每回合 · 合计在最右']),
-  JSON.stringify(shape.matrix_titles));
-// 合计 + 细节 + 4 张矩阵 + 单回合明细 = 7 张
-check(`一共 7 张表（合计 + 细节 + 4 矩阵 + 单回合明细），实际 ${shape.n_tables}`,
-  shape.n_tables === 7);
-check('每张表每人一行', shape.rows.every((r) => r === nPlayers), JSON.stringify(shape.rows));
-check(`矩阵的回合列数 == 这场比赛的回合数（${stats.rounds}）`,
-  shape.round_cols === stats.rounds, `${shape.round_cols}`);
-check('副标题写出地图 / 回合数 / 人数',
-  shape.subtitle === `${stats.map} · ${stats.rounds} 回合 · ${nPlayers} 人`, shape.subtitle);
-check('正在回放的那一回合被标出来了',
-  shape.active_cols === 4 && shape.active_round === '0',
-  `active=${shape.active_cols} round=${shape.active_round}`);
-check('单回合明细：回合号是一排能点的数字，一个回合一个，默认标着正在回放的那一回合',
-  shape.chips === stats.rounds && shape.chip_active === '1' && shape.chips_in_detail === true
-  && shape.round_detail_rows === nPlayers,
-  `chips=${shape.chips} active=${shape.chip_active} in=${shape.chips_in_detail} rows=${shape.round_detail_rows}`);
-check('弹窗里是滚动的，不是把整页撑开', shape.scrolls === true);
+  JSON.stringify(overview.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
+  JSON.stringify(overview.tabs));
+check('传统数据有第二层视图：概览 / 对枪细节 / 逐回合',
+  !overview.subtab_hidden
+  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '对枪细节', '逐回合'])
+  && overview.subtab_active === '概览',
+  JSON.stringify({ hidden: overview.subtab_hidden, tabs: overview.subtabs, active: overview.subtab_active }));
+check('默认概览只有两张队伍卡和亮点，不直接铺开四张矩阵',
+  overview.team_cards === 2 && overview.has_overview
+  && !overview.has_matrix_now && !overview.has_round_detail_now,
+  JSON.stringify(overview));
+check('队伍卡列出队名 / 比分，选手按队伍分成两组',
+  overview.team_scores.join(':') === `${stats.teams[0].score}:${stats.teams[1].score}`
+  && overview.team_rows.reduce((a, b) => a + b, 0) === nPlayers
+  && overview.team_rows.every((n) => n > 0),
+  JSON.stringify({ scores: overview.team_scores, rows: overview.team_rows }));
+check('概览选手榜的核心列：K / D / A / K/D / ADR / KAST / 评分',
+  JSON.stringify(overview.team_head) === JSON.stringify(
+    ['选手', 'K', 'D', 'A', 'K/D', 'ADR', 'KAST', '评分']),
+  JSON.stringify(overview.team_head));
+check('三个“本场领先”都从现有数据算出', overview.highlights.length === 3,
+  JSON.stringify(overview.highlights));
+check('概览表头带口径解释标记', overview.tips >= 4, String(overview.tips));
+check('副标题写出比分 / 地图 / 回合数 / 人数',
+  overview.subtitle === `${stats.map} · ${stats.teams[0].score} : ${stats.teams[1].score} · ${stats.rounds} 回合 · ${nPlayers} 人`,
+  overview.subtitle);
+check('弹窗内容区仍可独立滚动', overview.overflowY === 'auto', overview.overflowY);
 
 // 悬停表头 → 解释浮层（"把口径写在 title 上"就是这一条）
 const tip = await evaluate(`(() => {
@@ -268,6 +254,81 @@ const tip = await evaluate(`(() => {
 })()`);
 check('悬停表头弹出解释浮层', !!tip && tip.show === true && tip.len > 20,
   JSON.stringify(tip));
+
+// ── 第二层：对枪细节（细节表 + 完整 13 列合计）───────────────────────────
+await evaluate(`document.querySelector('.stats-subtab[data-stats-view="duels"]').click()`);
+await sleep(120);
+const duels = await evaluate(`(() => {
+  const body = document.getElementById('stats-body');
+  const detail = body.querySelector('.stats-detail');
+  const summary = body.querySelector('.stats-summary-full');
+  return {
+    active: document.querySelector('.stats-subtab.active')?.textContent.trim(),
+    n_tables: body.querySelectorAll('.stats-table').length,
+    detail_head: detail ? [...detail.querySelectorAll('thead th')]
+      .map(th => th.textContent.replace('?', '').trim()) : [],
+    detail_cells: detail?.querySelector('tbody tr:not(.team-row) td:nth-child(4)')?.textContent.trim(),
+    detail_rows: detail ? detail.querySelectorAll('tbody tr:not(.team-row)').length : 0,
+    summary_rows: summary ? summary.querySelectorAll('tbody tr:not(.team-row)').length : 0,
+    summary_head: summary ? [...summary.querySelectorAll('thead th')].map(th => th.textContent.trim()) : [],
+    tips: body.querySelectorAll('th.has-tip').length,
+    matrix: !!body.querySelector('.stats-matrix-wrap'),
+  };
+})()`);
+check('切到“对枪细节”后出现细节表 + 完整 13 列合计',
+  duels.active === '对枪细节' && duels.n_tables === 2
+  && duels.detail_rows === nPlayers && duels.summary_rows === nPlayers && !duels.matrix,
+  JSON.stringify(duels));
+check('细节表是「首杀 / 首死 / 先手 / 侧背身 / 穿烟」六列',
+  JSON.stringify(duels.detail_head) === JSON.stringify(
+    ['选手', '首杀', '首死', '先手开枪', '侧背身击杀', '侧背身被击杀', '穿烟击杀']),
+  JSON.stringify(duels.detail_head));
+check('细节表的格子里是「分子/分母」', /^\d+\/\d+/.test(duels.detail_cells || ''), duels.detail_cells);
+check('完整合计表保留原来的 13 列', JSON.stringify(duels.summary_head) === JSON.stringify(
+  ['选手', 'K', 'D', 'A', '+/-', 'K/D', 'ADR', 'KPR', 'KAST%', '评分', '爆头率', '伤害', '承伤']),
+JSON.stringify(duels.summary_head));
+check('细节表头带解释标记', duels.tips >= 6, String(duels.tips));
+
+// ── 第二层：逐回合（一次只展示一张矩阵）──────────────────────────────────
+await evaluate(`document.querySelector('.stats-subtab[data-stats-view="rounds"]').click()`);
+await sleep(120);
+const rounds = await evaluate(`(() => {
+  const body = document.getElementById('stats-body');
+  const matrices = [...body.querySelectorAll('.stats-matrix-wrap')];
+  const m0 = matrices[0];
+  return {
+    active: document.querySelector('.stats-subtab.active')?.textContent.trim(),
+    n_matrices: matrices.length,
+    matrix_title: m0?.querySelector('.stats-matrix-head')?.textContent.trim() || '',
+    round_cols: m0 ? m0.querySelectorAll('th.round-col').length : 0,
+    active_cols: body.querySelectorAll('th.round-col.active').length,
+    active_round: m0?.querySelector('th.round-col.active')?.dataset.roundCol,
+    metric_tabs: [...body.querySelectorAll('.stats-metric-tab')].map(b => b.textContent.trim()),
+    metric_active: body.querySelector('.stats-metric-tab.active')?.textContent.trim() || '',
+    round_detail_rows: document.querySelectorAll('#stats-round-detail tbody tr:not(.team-row)').length,
+    chips: document.querySelectorAll('#stats-body .round-chips .round-chip').length,
+    chip_active: document.querySelector('#stats-body .round-chips .round-chip.active')?.textContent.trim(),
+    chips_in_detail: (() => {
+      const block = document.querySelector('#stats-body .round-chips')?.closest('.stats-block');
+      return !!block && block.querySelector('.section-title').textContent.includes('单回合明细');
+    })(),
+  };
+})()`);
+check('切到“逐回合”：四张矩阵只剩一张，其他指标在按钮里',
+  rounds.active === '逐回合' && rounds.n_matrices === 1
+  && JSON.stringify(rounds.metric_tabs) === JSON.stringify(['击杀', '死亡', '造成伤害', '承受伤害'])
+  && rounds.metric_active === '击杀' && rounds.matrix_title.startsWith('击杀'),
+  JSON.stringify(rounds));
+check(`矩阵的回合列数 == 这场比赛的回合数（${stats.rounds}）`,
+  rounds.round_cols === stats.rounds, `${rounds.round_cols}`);
+check('正在回放的那一回合只在一张矩阵里被标出来',
+  rounds.active_cols === 1 && rounds.active_round === '0',
+  `active=${rounds.active_cols} round=${rounds.active_round}`);
+check('单回合明细：回合号一个回合一个，默认标着当前回放回合',
+  rounds.chips === stats.rounds && rounds.chip_active === '1'
+  && rounds.chips_in_detail === true && rounds.round_detail_rows === nPlayers,
+  JSON.stringify({ chips: rounds.chips, active: rounds.chip_active,
+    inside: rounds.chips_in_detail, rows: rounds.round_detail_rows }));
 
 // 换回合之后高亮要跟着动 —— 这是唯一"开着弹窗还能操作回放"的路径
 await evaluate(`(() => {
@@ -286,23 +347,54 @@ check('换回合之后高亮跟着走（第 5 回合那一列）', follow.col ==
 check('明细的回合号 / 表标题也跟着换到第 5 回合',
   follow.chip === '5' && follow.caption.includes('第 5 回合'), JSON.stringify(follow));
 
+// 只换指标，不换回合：矩阵换一张，当前回合的明细还在原处。
+await evaluate(`document.querySelector('#stats-body [data-stats-metric="damage"]').click()`);
+await sleep(120);
+const metricSwap = await evaluate(`(() => ({
+  active: document.querySelector('#stats-body .stats-metric-tab.active')?.textContent.trim(),
+  title: document.querySelector('#stats-body .stats-matrix-head')?.textContent.trim(),
+  col: document.querySelector('th.round-col.active')?.dataset.roundCol,
+  chip: document.querySelector('.round-chip.active')?.textContent.trim(),
+  matrices: document.querySelectorAll('#stats-body .stats-matrix-wrap').length,
+}))()`);
+check('点击另一个回合指标 → 同一张矩阵换成该指标，仍只有一张',
+  metricSwap.active === '造成伤害' && metricSwap.title.startsWith('造成伤害')
+  && metricSwap.matrices === 1 && metricSwap.col === '4' && metricSwap.chip === '5',
+  JSON.stringify(metricSwap));
+
 // 切到 AI 页签：第一次要跑模型（几分钟），所以这里只要求"点了有反应" ——
 // 有进度条（冷启动）或者直接出表（缓存命中）都算过。到这儿就别再等它跑完了。
 await evaluate(`document.querySelector('.stats-tab[data-tab="ai"]').click()`);
 let aiOn = false;
+let subnavHiddenOnAi = false;
 for (let i = 0; i < 40 && !aiOn; i++) {
   await sleep(250);
-  aiOn = await evaluate(`(() => {
-    if (!document.querySelector('.stats-tab[data-tab="ai"]').classList.contains('active')) return false;
-    return !!document.getElementById('stats-progress-fill')
-      || document.querySelectorAll('#stats-body .stats-ai').length > 0;
-  })()`).catch(() => false);
+  const st = await evaluate(`(() => {
+    const tab = document.querySelector('.stats-tab[data-tab="ai"]');
+    if (!tab || !tab.classList.contains('active')) return null;
+    return {
+      hidden: document.getElementById('stats-subtabs').hidden,
+      ready: !!document.getElementById('stats-progress-fill')
+        || document.querySelectorAll('#stats-body .stats-ai').length > 0,
+    };
+  })()`).catch(() => null);
+  if (st) {
+    aiOn = st.ready;
+    subnavHiddenOnAi = st.hidden;
+  }
 }
 check('点 AI 页签 → 有进度条或直接出表', aiOn);
+check('AI 页签下隐藏传统数据的二级视图导航', subnavHiddenOnAi === true);
 await evaluate(`document.querySelector('.stats-tab[data-tab="trad"]').click()`);
 await sleep(200);
-check('切回传统页签还正常',
-  await evaluate(`document.querySelectorAll('#stats-body .stats-table').length >= 6`) === true);
+const backTrad = await evaluate(`(() => ({
+  active: document.querySelector('.stats-subtab.active')?.textContent.trim(),
+  hidden: document.getElementById('stats-subtabs').hidden,
+  matrices: document.querySelectorAll('#stats-body .stats-matrix-wrap').length,
+}))()`);
+check('切回传统页签还停在刚才的“逐回合”子视图',
+  backTrad.hidden === false && backTrad.active === '逐回合' && backTrad.matrices === 1,
+  JSON.stringify(backTrad));
 
 // 点单回合明细上面那排回合号：跳回放 + 弹窗不关 + 所有表跟着换。
 // （矩阵列头是同一个动作，见下一条；这里点的是明细里的，因为那才是新控件。）

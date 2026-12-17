@@ -229,7 +229,7 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
             else:
                 job.set_step(f"分析 {i + 1}/{total} · {name} · 传统统计…",
                              (i + 0.1) / max(1, total))
-                demo_trad_stats(csz)
+                demo_trad_stats(csz, demo_id=demo_id)
                 built_trad += 1
         except _FATAL:
             raise

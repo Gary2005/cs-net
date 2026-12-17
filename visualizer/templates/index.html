@@ -6,7 +6,7 @@
 <title data-i18n="doc.replay">cs-net — 可视化回放</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
 <link rel="stylesheet" href="/static/css/style.css?v=20261212c">
-<link rel="stylesheet" href="/static/css/theme.css?v=20261214a">
+<link rel="stylesheet" href="/static/css/theme.css?v=20261217a">
 
 <script type="importmap">
 {
@@ -413,18 +413,31 @@
 <div id="stats-modal" class="stats-overlay hidden">
   <div class="stats-card">
     <div class="stats-head">
-      <span class="stats-title">📊 <span data-i18n="replay.stats.title">比赛统计</span></span>
-      <span id="stats-subtitle" class="stats-sub"></span>
+      <div class="stats-heading">
+        <span class="stats-title" id="stats-title">📊 <span data-i18n="replay.stats.title">比赛统计</span></span>
+        <span id="stats-subtitle" class="stats-sub"></span>
+      </div>
       <button id="btn-stats-share" class="stats-share"
               data-i18n-title="common.share.btn.title"
               title="把当前这份数据导出成一张 PNG（带 logo 和项目地址）">📷 <span data-i18n="common.share.btn">分享图片</span></button>
       <button id="btn-stats-close" class="stats-close" title="关闭（Esc）" data-i18n-title="replay.stats.close.title">✕</button>
     </div>
-    <div class="stats-tabs" role="tablist">
-      <button id="stats-tab-trad" class="stats-tab active" role="tab" aria-selected="true"
-              data-tab="trad" data-i18n="replay.stats.tab.trad">传统数据</button>
-      <button id="stats-tab-ai" class="stats-tab" role="tab" aria-selected="false"
-              data-tab="ai" data-i18n="replay.stats.tab.ai">AI 数据</button>
+    <div class="stats-nav">
+      <div class="stats-tabs" role="tablist">
+        <button id="stats-tab-trad" class="stats-tab active" role="tab" aria-selected="true"
+                data-tab="trad" data-i18n="replay.stats.tab.trad">传统数据</button>
+        <button id="stats-tab-ai" class="stats-tab" role="tab" aria-selected="false"
+                data-tab="ai" data-i18n="replay.stats.tab.ai">AI 数据</button>
+      </div>
+      <div id="stats-subtabs" class="stats-subtabs" role="tablist"
+           aria-label="统计视图" data-i18n-aria-label="replay.stats.viewGroup">
+        <button type="button" class="stats-subtab active" role="tab" aria-selected="true"
+                data-stats-view="overview" data-i18n="replay.stats.view.overview">概览</button>
+        <button type="button" class="stats-subtab" role="tab" aria-selected="false"
+                data-stats-view="duels" data-i18n="replay.stats.view.duels">对枪细节</button>
+        <button type="button" class="stats-subtab" role="tab" aria-selected="false"
+                data-stats-view="rounds" data-i18n="replay.stats.view.rounds">逐回合</button>
+      </div>
     </div>
     <div id="stats-body" class="stats-body">
       <div class="placeholder-text">—</div>
@@ -437,6 +450,6 @@
   <div id="loading-overlay-text" data-i18n="common.action.loading">加载中…</div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261212d"></script>
+<script type="module" src="/static/js/main.js?v=20261217a"></script>
 </body>
 </html>

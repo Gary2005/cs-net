@@ -507,6 +507,54 @@ def set_watched(updates: Iterable[tuple[str, int]],
     return len(rows)
 
 
+def sync_scoreboard_damage(
+    demo_id: int, players: Iterable[dict[str, Any]],
+    db_path: Optional[Path] = None,
+) -> bool:
+    """把详细统计的「实际扣血伤害」写回这一场的计分板汇总。
+
+    ``scoreboard_json`` 是玩家列表 / 玩家索引的轻量来源。旧版入库只把
+    ``kills[].dmg``（致命一击）记进 ``adr_damage``，和详细统计按 100 血槽
+    截断的伤害不是一个口径，同一页因此会出现两个 ADR。这里只改这一个派生
+    字段，而且值相同时不写库、不刷新 ``updated_at``；其他 K/D/A 保持一致。
+    """
+    by_steamid = {}
+    for p in players or []:
+        sid = str(p.get("steamid") or "")
+        if sid and p.get("damage") is not None:
+            by_steamid[sid] = int(p.get("damage") or 0)
+    if not by_steamid:
+        return False
+    with _write_lock, connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT scoreboard_json FROM demo_files WHERE id = ?", (demo_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            scoreboard = json.loads(row["scoreboard_json"] or "[]")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(scoreboard, list):
+            return False
+        changed = False
+        for entry in scoreboard:
+            if not isinstance(entry, dict):
+                continue
+            sid = str(entry.get("steamid") or "")
+            if sid in by_steamid and entry.get("adr_damage") != by_steamid[sid]:
+                entry["adr_damage"] = by_steamid[sid]
+                changed = True
+        if not changed:
+            return False
+        conn.execute(
+            "UPDATE demo_files SET scoreboard_json = ? WHERE id = ?",
+            (json.dumps(scoreboard, ensure_ascii=False), demo_id),
+        )
+        conn.commit()
+    return True
+
+
 def reset_stale_extracting(db_path: Optional[Path] = None) -> list[int]:
     """Move rows left in ``extracting`` back to ``discovered``.
 

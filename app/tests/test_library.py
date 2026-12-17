@@ -261,6 +261,58 @@ def test_metadata() -> None:
     eq("placeholder B", md3["team_b_name"], "Team B")
 
 
+def test_scoreboard_actual_damage() -> None:
+    """记分板的伤害和 visualizer 面板一样按剩余血量截断（不是只看致命一击）。"""
+    print("\nscoreboard damage uses actual HP loss")
+    data = make_demo()
+    r0 = data["rounds"][0]
+    r0["ticks"] = [100, 400]
+    r0["events"]["damage"] = [
+        {"t": 50, "a": 0, "v": 5, "hp": 50},    # 热身：裁掉
+        {"t": 110, "a": 0, "v": 5, "hp": 60},   # 0 打 5：先扣 60
+        {"t": 120, "a": 1, "v": 5, "hp": 100},  # 只剩 40 血：最多记 40 伤害
+        {"t": 130, "a": 5, "v": 5, "hp": 30},   # 自伤：不算输出
+        {"t": 140, "a": -1, "v": 6, "hp": 100}, # 世界伤害：不给任何人记输出
+    ]
+    md = metadata.build_metadata(data, filename="a-vs-b.dem")
+    sb = {r["name"]: r for r in json.loads(md["scoreboard_json"])}
+    names = [p["name"] for p in data["players"]]
+    eq("first player gets actual HP dealt, not the kill's 100", sb[names[0]]["adr_damage"], 60)
+    eq("second player is capped by the remaining HP pool", sb[names[1]]["adr_damage"], 40)
+    eq("warmup damage is ignored (first player still has only 60)", sb[names[0]]["adr_damage"], 60)
+    eq("self damage is not dealt damage", sb[names[5]]["adr_damage"], 0)
+
+    with scratch() as tmp:
+        dbf = Path(tmp) / "damage-repair.db"
+        db.init_db(dbf)
+        did = db.upsert_demo(
+            r"D:\demos\damage-repair.dem", db_path=dbf, filename="damage-repair.dem",
+            status=db.STATUS_READY, total_rounds=4,
+            scoreboard_json=json.dumps([
+                {"steamid": "s0", "name": "ZywOo", "kills": 1, "deaths": 1,
+                 "assists": 0, "hs": 1, "adr_damage": 100},
+                {"steamid": "s1", "name": "flameZ", "kills": 1, "deaths": 1,
+                 "assists": 0, "hs": 0, "adr_damage": 100},
+            ], ensure_ascii=False),
+        )
+        changed = db.sync_scoreboard_damage(
+            did, [{"steamid": "s0", "damage": 60}, {"steamid": "s1", "damage": 40}],
+            db_path=dbf,
+        )
+        check("sync reports a change for an old scoreboard", changed is True)
+        row = db.get_demo(did, dbf)
+        sb2 = {p["steamid"]: p for p in json.loads(row["scoreboard_json"])}
+        eq("sync replaces the stale damage with detailed-stat damage",
+           (sb2["s0"]["adr_damage"], sb2["s1"]["adr_damage"]), (60, 40))
+        eq("sync leaves K/D untouched",
+           (sb2["s0"]["kills"], sb2["s0"]["deaths"]), (1, 1))
+        eq("second sync is a no-op",
+           db.sync_scoreboard_damage(
+               did, [{"steamid": "s0", "damage": 60}, {"steamid": "s1", "damage": 40}],
+               db_path=dbf,
+           ), False)
+
+
 # ── database ─────────────────────────────────────────────────────────────────
 
 
@@ -925,6 +977,7 @@ def main() -> int:
     test_source_inference()
     test_team_grouping()
     test_metadata()
+    test_scoreboard_actual_damage()
     test_database()
     test_probe_path()
     test_probe_survives_garbage()

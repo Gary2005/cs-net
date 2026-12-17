@@ -760,12 +760,13 @@ def test_real(csz: str) -> None:
     print(f"  新指标：侧背身 {side_pct:.1f}% · 穿烟 {smoke_pct:.1f}% · "
           f"先手开枪 {open_pct:.1f}% · 本场 {s['ms']:.0f} ms")
 
-    # 库里的 ADR 用的是 kills[].dmg，两边**故意**不一样 —— 这里把它量出来，
-    # 免得哪天有人"顺手对齐"把回放页也改回低口径。
+    # 库里的记分板现在和面板共用「实际扣血」口径。两边必须逐人相等，否则
+    # 玩家页顶部与详情、玩家索引和回放页会给出两个 ADR。
     lib_dmg = sum(p["adr_damage"] for p in sb.values())
-    check("库里的 ADR 口径（kills[].dmg）确实更低，且差距被记录在这里",
-          lib_dmg < total_dmg,
-          f"lib={lib_dmg} vs panel={total_dmg}")
+    mismatched = [(p["name"], sb[p["steamid"]]["adr_damage"], p["damage"])
+                  for p in players if sb[p["steamid"]]["adr_damage"] != p["damage"]]
+    check("库里的记分板伤害和面板逐人相同", lib_dmg == total_dmg and not mismatched,
+          f"lib={lib_dmg} vs panel={total_dmg}; {mismatched[:3]}")
     print(f"  伤害口径：面板（截断后）{total_dmg} / 原样累加 {raw_dmg} "
           f"（{total_dmg / raw_dmg:.2f}×） / 库里 {lib_dmg} "
           f"（{lib_dmg / total_dmg:.2f}×）")
