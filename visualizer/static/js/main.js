@@ -100,6 +100,19 @@ function fmtInt(n) {
   return (n == null) ? '—' : Number(n).toLocaleString('en-US');
 }
 
+/** $1,250 / $4,750；队伍平均值保留服务器给的一位小数，整数项不带小数。 */
+function fmtMoney(n) {
+  return (n == null || !Number.isFinite(Number(n)))
+    ? '—' : '$' + Number(n).toLocaleString('en-US');
+}
+
+/** 坐标轴刻度：$8k / $1.5k；不要带小数零的 $4.0k。 */
+function fmtMoneyShort(n) {
+  const v = Number(n) || 0;
+  if (v >= 1000) return '$' + (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k';
+  return '$' + Math.round(v);
+}
+
 /** 转义要插进 innerHTML 的文本（选手名是 demo 给的，可能有 < & 之类）。 */
 function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
@@ -664,7 +677,7 @@ let aiStatsSeq = 0;
 
 /** 当前页签：'trad' | 'ai'。关掉弹窗再打开时保留（用户刚才看的是哪一页）。 */
 let statsTab = 'trad';
-/** 传统页签内的视图：概览 → 对枪细节 → 逐回合。AI 页签不使用这一层。 */
+/** 传统页签内的视图：概览 → 对枪细节 → 逐回合 → 经济。AI 页签不使用这一层。 */
 let statsView = 'overview';
 /** 逐回合视图当前展示的那一张矩阵（击杀 / 死亡 / 造成伤害 / 承受伤害）。 */
 let statsMetric = 'kills';
@@ -1158,9 +1171,249 @@ function tradRoundsBody(s, teams) {
     </div>`;
 }
 
+// ── 经济：回合分类 + 装备价值时间线 ─────────────────────────────────────────
+//
+// 服务端 `stats.economy` 给的是「回合开局每队人均装备价值」和按五档算好的
+// 分类。前端不重算价格或门槛：门槛和价目表版本也从响应里读，别让 JS 和
+// Python 各有一份会漂移的价目表。
+
+const ECON_DISPLAY_TYPES = ['full', 'half', 'force', 'eco', 'pistol'];
+const ECON_TYPE_KEYS = {
+  pistol: 'replay.stats.economy.type.pistol',
+  eco: 'replay.stats.economy.type.eco',
+  force: 'replay.stats.economy.type.force',
+  half: 'replay.stats.economy.type.half',
+  full: 'replay.stats.economy.type.full',
+};
+
+function econTypeLabel(type) {
+  if (type === 'pistol') return t('replay.stats.economy.type.pistol');
+  if (type === 'eco') return t('replay.stats.economy.type.eco');
+  if (type === 'force') return t('replay.stats.economy.type.force');
+  if (type === 'half') return t('replay.stats.economy.type.half');
+  if (type === 'full') return t('replay.stats.economy.type.full');
+  return '—';
+}
+
+function econTypeTag(type) {
+  if (!ECON_TYPE_KEYS[type]) return '';
+  return `<span class="econ-type-tag econ-type-${type}">${escHtml(econTypeLabel(type))}</span>`;
+}
+
+function tradEconomySummary(e, teams) {
+  const totalsByTeam = new Map((e.totals || []).map((row) => [Number(row.team), row]));
+  return teams.map((team) => {
+    const cls = statsTeamClass(team);
+    const totals = totalsByTeam.get(Number(team.idx)) || {avg_value: 0, types: {}};
+    const chips = ECON_DISPLAY_TYPES.map((type) => {
+      const bucket = (totals.types || {})[type] || {rounds: 0, wins: 0};
+      return `<span class="econ-type-chip econ-type-${type}">
+        <span class="econ-type-name">${escHtml(econTypeLabel(type))}</span>
+        <b>${Number(bucket.rounds) || 0}</b>
+        <span class="econ-type-unit">${escHtml(t('replay.stats.economy.roundsUnit'))}</span>
+        ${(Number(bucket.rounds) || 0) ? `<span class="econ-type-wins">${escHtml(
+          t('replay.stats.economy.wins', {
+            w: Number(bucket.wins) || 0, n: Number(bucket.rounds) || 0,
+          }),
+        )}</span>` : ''}
+      </span>`;
+    }).join('');
+    return `<div class="stats-team-card econ-team-card ${cls}">
+      <div class="econ-team-head">
+        <div class="econ-team-id">
+          <span class="stats-team-name">${escHtml(statsTeamLabel(team))}</span>
+          <span class="stats-team-side">${escHtml(statsTeamSide(team))}</span>
+        </div>
+        <div class="econ-team-avg">
+          <b>${fmtMoney(totals.avg_value)}</b>
+          <span>${t('replay.stats.economy.avg')}</span>
+        </div>
+      </div>
+      <div class="econ-type-chips">${chips}</div>
+    </div>`;
+  }).join('');
+}
+
+function tradEconomyTimeline(e, teams) {
+  const rounds = e.rounds || [];
+  const teamMetas = teams.slice(0, 2).map((team) => ({
+    idx: Number(team.idx), cls: statsTeamClass(team), label: statsTeamLabel(team),
+  }));
+  let maxRaw = 0;
+  for (const r of rounds) {
+    for (const t of r.teams || []) maxRaw = Math.max(maxRaw, Number(t.avg) || 0);
+  }
+  const maxValue = Math.max(8000, Math.ceil(maxRaw / 2000) * 2000);
+  // 五条线能读出台阶，又不至于像网格噪声：0 / 25% / 50% / 75% / 100%。
+  const fractions = [0, 0.25, 0.5, 0.75, 1];
+  const axis = fractions.map((f) => `<span style="top:${(1 - f) * 100}%">${
+    escHtml(fmtMoneyShort(maxValue * f))
+  }</span>`).join('');
+  const grid = fractions.map((f) => `<i style="bottom:${f * 100}%"></i>`).join('');
+
+  const columns = rounds.map((r) => {
+    const byTeam = new Map((r.teams || []).map((t) => [Number(t.team), t]));
+    const entries = teamMetas.map((m) => byTeam.get(m.idx) || {avg: 0, buy_type: null});
+    const bars = entries.map((entry, ti) => {
+      const pct = Math.min(100, Math.max(0, (Number(entry.avg) || 0) / maxValue * 100));
+      const height = entry.avg > 0 ? Math.max(1.5, pct) : 0;
+      return `<span class="econ-bar ${teamMetas[ti].cls}" style="height:${height}%"></span>`;
+    }).join('');
+    const tags = entries.map((entry, ti) =>
+      `<span class="econ-round-tag">
+        <i class="econ-mini-team ${teamMetas[ti].cls}"></i>
+        <span class="econ-type-tag econ-type-${
+          ECON_TYPE_KEYS[entry.buy_type] ? entry.buy_type : ''
+        }">${escHtml(econTypeLabel(entry.buy_type))}</span>
+      </span>`).join('');
+    const a = entries[0] || {}, b = entries[1] || {};
+    const aria = t('replay.stats.economy.roundAria', {
+      n: r.idx + 1,
+      a: teamMetas[0]?.label || '—', av: fmtMoney(a.avg),
+      b: teamMetas[1]?.label || '—', bv: fmtMoney(b.avg),
+    });
+    return `<button type="button" class="econ-round" data-round-col="${r.idx}"
+        title="${escHtml(aria)}" aria-label="${escHtml(aria)}">
+      <span class="econ-bars">${bars}</span>
+      <span class="econ-round-tags">${tags}</span>
+      <span class="econ-round-no">${r.idx + 1}</span>
+    </button>`;
+  }).join('');
+
+  const legend = teamMetas.map((m) =>
+    `<span class="econ-team-legend-item"><i class="econ-swatch ${m.cls}"></i>${
+      escHtml(m.label)
+    }</span>`).join('');
+
+  return `<div class="econ-chart">
+      <div class="econ-yaxis" aria-hidden="true">${axis}</div>
+      <div class="econ-scroll">
+        <div class="econ-timeline" style="--econ-cols:${rounds.length};min-width:${
+          Math.max(720, rounds.length * 44)
+        }px">
+          <div class="econ-gridlines" aria-hidden="true">${grid}</div>
+          <div class="econ-rounds">${columns}</div>
+        </div>
+      </div>
+    </div>
+    <div class="econ-team-legend">${legend}</div>`;
+}
+
+function tradEconomyBody(s, teams) {
+  const e = s.economy;
+  if (!e || !e.available) {
+    return `<div class="stats-block">
+      <div class="section-title">${t('replay.stats.economy.title')}<span class="hint">${
+        t('replay.stats.economy.hint')
+      }</span></div>
+      <div class="stats-empty">${t('replay.stats.economy.unavailable')}</div>
+    </div>`;
+  }
+  const th = e.thresholds || {force: 1000, half: 2500, full: 4000};
+  const unpriced = (e.unpriced || []).length
+    ? `<div class="stats-note econ-unpriced">${escHtml(t('replay.stats.economy.unpriced', {
+      items: (e.unpriced || []).join(', '),
+    }))}</div>`
+    : '';
+  return `
+    <div class="stats-block">
+      <div class="section-title">${t('replay.stats.economy.title')}<span class="hint">${
+        t('replay.stats.economy.hint')
+      }</span></div>
+      <div class="stats-team-grid econ-team-grid">${tradEconomySummary(e, teams)}</div>
+      <div class="stats-note">${escHtml(t('replay.stats.economy.rule', {
+        force: fmtMoney(th.force), half: fmtMoney(th.half), full: fmtMoney(th.full),
+      }))}</div>
+      <div class="stats-note">${escHtml(t('replay.stats.economy.note', {
+        version: e.price_version || '—',
+      }))}</div>
+      ${unpriced}
+    </div>
+    <div class="stats-block">
+      <div class="stats-rounds-head">
+        <div class="section-title">${t('replay.stats.economy.timeline')}<span class="hint">${
+          t('replay.stats.economy.timelineHint')
+        }</span></div>
+      </div>
+      ${tradEconomyTimeline(e, teams)}
+    </div>
+    <div class="stats-block">
+      <div class="section-title">${t('replay.stats.economy.loadout')}<span class="hint">${
+        t('replay.stats.economy.loadoutHint')
+      }</span></div>
+      <div id="stats-economy-round"></div>
+    </div>`;
+}
+
+/** 单回合装备明细：跟 `activeRoundIdx` 走（换回合时由 markActiveStatsColumn 重画）。 */
+function paintEconomyRound() {
+  const host = $('stats-economy-round');
+  const s = statsPayload;
+  if (!host || !s) return;
+  const e = s.economy;
+  if (!e || !e.available) { host.innerHTML = ''; return; }
+  const er = (e.rounds || [])[activeRoundIdx];
+  if (!er) {
+    host.innerHTML = `<div class="stats-empty">${t('replay.stats.economy.empty')}</div>`;
+    return;
+  }
+  const byPlayer = new Map((s.players || []).map((p) => [Number(p.idx), p]));
+  const cards = statsTeamOrder(s).map((team) => {
+    const tc = (er.teams || []).find((row) => Number(row.team) === Number(team.idx));
+    if (!tc) return '';
+    const cls = statsTeamClass(team);
+    const rows = (tc.players || []).map((pl) => {
+      const p = byPlayer.get(Number(pl.idx)) || {};
+      const name = p.name || `P${Number(pl.idx) + 1}`;
+      const itemHtml = pl.value == null
+        ? '<span class="econ-none">—</span>'
+        : (pl.items || []).length
+          ? (pl.items || []).map((it) =>
+            `<span class="econ-item" title="${escHtml(it.name)} · ${fmtMoney(it.price)}">${
+              escHtml(it.name)
+            }<b>${fmtMoney(it.price)}</b></span>`).join('')
+          : `<span class="econ-none">${t('replay.stats.economy.noItems')}</span>`;
+      return `<tr>
+        <td class="pname ${cls}" title="${escHtml(name)}">${escHtml(name)}</td>
+        <td class="econ-items">${itemHtml}</td>
+        <td class="num">${pl.value == null ? '—' : fmtMoney(pl.value)}</td>
+      </tr>`;
+    }).join('');
+    const typeTag = econTypeTag(tc.buy_type);
+    const winTag = tc.won
+      ? `<span class="econ-win">${t('replay.stats.economy.winner')}</span>` : '';
+    return `<section class="econ-round-card ${cls}">
+      <header class="econ-round-card-head">
+        <div class="econ-round-team">
+          <span class="stats-team-name">${escHtml(statsTeamLabel(team))}</span>
+          <span class="econ-side-badge">${escHtml(tc.side || '—')}</span>
+          ${typeTag}${winTag}
+        </div>
+        <div class="econ-round-teamvalue">
+          <b>${fmtMoney(tc.avg)}</b>
+          <span>${t('replay.stats.economy.perPlayer')}</span>
+          <small>${escHtml(t('replay.stats.economy.count', {n: Number(tc.count) || 0}))}
+            · ${escHtml(t('replay.stats.economy.teamTotal'))} ${fmtMoney(tc.value)}</small>
+        </div>
+      </header>
+      <table class="stats-table econ-loadout-table">
+        <thead><tr>
+          <th>${t('replay.stats.player')}</th>
+          <th>${t('replay.stats.economy.items')}</th>
+          <th class="num">${t('replay.stats.economy.value')}</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </section>`;
+  }).join('');
+  const round = (s.per_round || [])[activeRoundIdx];
+  host.innerHTML = roundCaption(round) + `<div class="econ-round-grid">${cards}</div>`;
+}
+
 function tradBody(s, teams) {
   if (statsView === 'duels') return tradDuelBody(s, teams);
   if (statsView === 'rounds') return tradRoundsBody(s, teams);
+  if (statsView === 'economy') return tradEconomyBody(s, teams);
   return statsOverviewBody(s, teams);
 }
 
@@ -1244,7 +1497,7 @@ function syncStatsSubnav(visible) {
 }
 
 function switchStatsView(view) {
-  if (!['overview', 'duels', 'rounds'].includes(view)) return;
+  if (!['overview', 'duels', 'rounds', 'economy'].includes(view)) return;
   statsView = view;
   renderStats();
   const body = $('stats-body');
@@ -1393,8 +1646,12 @@ function markActiveStatsColumn() {
   if (!modal || modal.classList.contains('hidden')) return;
   paintActiveRound(activeRoundIdx);
   // 单回合明细永远跟着当前回放走
-  if (statsTab === 'trad') paintRoundDetail();
-  else paintAiRoundDetail();
+  if (statsTab === 'trad') {
+    paintRoundDetail();
+    paintEconomyRound();
+  } else {
+    paintAiRoundDetail();
+  }
 }
 
 /** 只挪高亮、不动表格内容：换回合是异步的（round 要重新取），点下去先把高亮

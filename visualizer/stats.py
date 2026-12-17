@@ -113,6 +113,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from . import economy as economy_mod
 from . import rating as rating_formula
 
 #: 空手/世界造成的伤害在事件里没有攻击者（``a == -1``）；自伤（``a == v``，自己的
@@ -1025,6 +1026,13 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
             "players": list(group),
         })
 
+    # 经济局分类只读每回合第一个采样点的库存 / 护甲 / 拆弹器，旧 .csz 只要
+    # 带 inventory 也能算，不用重新提取。没有 inventory 列时 available=False，
+    # 前端给一行说明，不影响其他统计。
+    econ = economy_mod.build_economy(
+        rounds, n, groups, pistol_set, data.get("weapons")
+    )
+
     meta = data.get("meta") or {}
     return {
         "map": meta.get("map"),
@@ -1041,5 +1049,6 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
         # 的平台录了热身，前端拿它解释"为什么我这里的 K/D 和对战平台不一样"。
         "warmup_kills": warmup["kills"],
         "warmup_damage": warmup["damage"],
+        "economy": econ,
         "ms": round((time.perf_counter() - t_start) * 1000.0, 1),
     }

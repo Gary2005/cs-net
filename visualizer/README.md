@@ -20,7 +20,7 @@
 | 首屏 | 模型上传 + 设备选择 | **没有首屏了**：回放只能从 Demo 库进（见 §2） |
 | 顶栏 | 自己的品牌块，没有导航 | 和 Demo 库 / 玩家页**共用一份**（`static/css/topbar.css`），从回放页能直接点回去。它在 `#app` **外面**，所以没有数据、显示「去 Demo 库」那一屏时顶栏和导航也还在 |
 | 右面板 | AI 预测面板 | **数据检查面板**（提取元信息 / 本回合统计）；AI 的结果：视口顶部只有回合赢面 + 进度条，左下角是每个选手的五项概率，3D 里只有对枪弧线 |
-| 比赛统计 | 无 | 右侧栏最上面的**「统计」弹窗**：每人的 K / D / A / K/D / ADR / KPR / 爆头率 / 伤害 / 承伤，加**每回合**的击杀、死亡、造成伤害、承受伤害（见 §3.5） |
+| 比赛统计 | 无 | 右侧栏最上面的**「统计」弹窗**：每人的 K / D / A / K/D / ADR / KPR / 爆头率 / 伤害 / 承伤，加**每回合**的击杀、死亡、造成伤害、承受伤害，以及**经济局分类 / 装备价值时间线**（见 §3.5） |
 | 可见性 | 无 | **选中一个玩家 → 他能看到的敌人头顶画眼睛**（`.csz` 的 `spotted` 列，见 §4.8） |
 | 倍速 | 0.25×–4× | **0.1×**–4×（逐 tick 下看一两帧就过去的事件） |
 
@@ -344,11 +344,12 @@ python visualizer/tests/test_grenade_trajectories.py visualizer/outputs/test.csz
 **两个页签**，共用一块内容区：
 
 * **传统数据** —— `GET /api/stats`，服务端扫一遍内存里的整场 demo（`visualizer/stats.py`）。
-  里面有第二层视图：**概览 / 对枪细节 / 逐回合**。概览是两张队伍卡（比分，
+  里面有第二层视图：**概览 / 对枪细节 / 逐回合 / 经济**。概览是两张队伍卡（比分，
   `K / D / A / K/D / ADR / KAST / 评分` 八个核心列）加三张本场领先卡；
   **对枪细节**里有相邻的 6 列细节表（首杀 / 首死 / 先手 / 侧背身 / 穿烟）和完整
   13 列本场合计；**逐回合**一次只展示一张矩阵（击杀 / 死亡 / 伤害 / 承伤 用按钮
-  切换），下面是**单回合明细**。
+  切换），下面是**单回合明细**；**经济**是两队经济局分类、开局装备价值时间线
+  和单回合装备明细（见 §3.5.4）。
 * **AI 数据** —— `GET /api/ai/stats`，服务端逐回合跑模型（`app/ai/stats.py`）。
   本场平均五列 + 单回合明细。**切到这一页才发请求**：冷启动要逐回合跑模型
   （一场 17~24 个回合，实测 **2.5~5 分钟**），之后走磁盘缓存（几十毫秒）。
@@ -514,12 +515,51 @@ sigmoid 之后 `P(A 赢) + P(B 赢) = 1`），所以一枪只问一个方向，�
 下次打开就是缓存。整场的汇总另外存一份 `<demo>/<models>_s16_match.json`，
 和逐回合的载荷放在一起，删 `app/data/ai` 就一起没了。
 
+#### 3.5.4 经济局分类 + 经济时间线（传统数据的「经济」页签）
+
+`visualizer/economy.py` 在 `build_stats()` 里生成 `/api/stats` 的 `economy` 段。
+它只读每回合**第一个采样点**（`round_freeze_end`）已经有的 `inventory`、
+`armor` / `helmet` / `defuser` / `alive` —— 不用重新提取，旧 `.csz` 只要带了
+默认开启的 `inventory` 列也能看。没带库存的文件返回 `available: false`，界面
+只显示怎么重新提取，不拿 0 元和猜的分类充数。
+
+**装备价值**：按用户提供的 CS2 2026-12 局内购买价目表（`WEAPON_PRICES` +
+`GEAR_PRICES`），把开局存活选手的库存物品 + 全甲 / 半甲 + 拆弹器求和。默认
+手枪也是装备的一部分（$200），所以经济局不是 $0；刀和 C4 记 $0。未列入价目表
+的物品写进 `economy.unpriced`，界面单独提示且不计入 —— 不静默当 0。库存只去重
+记录物品、没有购买时间，所以这里是**开局装备价值**，不是本回合消费额、账户
+余额或击杀奖励。
+
+**分类**（沿用 pr1maly 的五档名称和门槛）看的是**队伍开局人均装备价值**，不是
+单个选手的 `player_spend`：`< $1,000` 经济、`$1,000–$2,499` 强起、
+`$2,500–$3,999` 半起、`≥ $4,000` 全起；每个常规半场第一回合单独记 `pistol`
+（直接复用 `pistol_rounds()`，加时不算）。阈值、`buy_type` 顺序和价目表版本都
+跟响应一起发，JS 不重写一份。开局阵亡 / 没有库存的选手 `value: null`、不参与
+平均；`count` 是实际计入人数，`avg = value / count`（不是固定除以 5）。
+这类回合价值会把上一回合留下来的枪 / 道具算进去（“现在有什么装备”），而
+pr1maly 的 `item_purchase` 是“这回合刚花了多少”——两个量不要混用。
+当前 `.csz` 没提取账户余额，所以没有画 pr1maly 的 end-money 线，也不把估价
+冒名成余额。
+
+`economy.rounds[i].teams[*]` 给 `team` / `side` / `value`（全队）/ `avg` /
+`count` / `buy_type` / `won` 和 `players[]{idx, value, items[]{name, price}}`；
+`economy.totals[*].types` 给每队的每档回合数与胜场。前端「经济」页签就是这三块：
+
+* 两队分类卡：场均装备价值 + 五档计数 / 胜场；
+* 双队装备价值时间线：每回合一组双柱（队伍颜色）+ 分类标签（类别颜色），
+  点任意一列跳到那一回合，弹窗不关、高亮和明细跟着 `activeRoundIdx` 走；
+* 单回合装备明细：当前回放回合两队每名选手的逐项装备与单价。
+
+`test_stats.py` 用 4 人 2 队 5 回合的手算用例把五档都造出来（含手枪局、半甲、
+全甲、逐项合计），真实 `.csz` 上再验：分类计数之和 == 回合数、逐项金额之和 ==
+总价值、没有价目表未覆盖的物品。
+
 #### 怎么验的
 
 ```bash
 # 聚合 + 新指标（首杀 / 先手 / 侧背身）+ 伤害口径 + 和库里的记分板对拍
 python visualizer/tests/test_stats.py app/data/csz/aurora-vs-vitality-m1-anubis__ecd40737.csz
-# 103 passed, 0 failed
+# 173 passed, 0 failed
 
 # AI 统计：探针 / 五个指标 / 聚合 / 缓存 / 两个玩家页端点（不用真的跑模型）
 python app/tests/test_ai_stats.py
@@ -528,7 +568,9 @@ python app/tests/test_ai_stats.py
 # 画出来的东西（headless Chrome + CDP，需要一个在跑的服务端）
 python -m app.server --port 5099 --no-watch &
 node visualizer/tests/test_stats_render.mjs http://127.0.0.1:5099 <match.csz>
-# stats modal render: 31 passed, 0 failed   → 截图落 .build/stats_modal.png
+# stats modal render: 43 passed, 0 failed
+# 截图落 .build/stats_modal.png、.build/stats_modal_economy.png、
+# .build/stats_modal_economy_detail.png
 
 # 玩家页那两个页签（同一套指标的另一处渲染；第一次跑会触发服务端解码 / 跑模型，
 # 缓存建好之后就很快）
@@ -536,7 +578,7 @@ node visualizer/tests/test_player_stats.mjs http://127.0.0.1:5099 <steamid>
 # player stats render: 18 passed, 0 failed  → 截图落 .build/player_stats.png
 ```
 
-`test_stats.py` 里有三类检查值得单独说：
+`test_stats.py` 里有四类检查值得单独说：
 
 * **换边的合成用例**：4 个人、3 回合、第 2 回合换边，还塞了自伤（`a == v`）、
   世界伤害（`a == -1`）、助攻、爆头、某回合完全无事件这几种边界。两边都错着"看起来
@@ -548,6 +590,9 @@ node visualizer/tests/test_player_stats.mjs http://127.0.0.1:5099 <steamid>
   自杀、一条队友击杀、一条落在采样范围外的击杀，证明它们被排掉了。
 * **和库里的记分板对拍**：K / D / A / 爆头 / 队伍 / 比分逐项比对
   `app/metadata.py` 造出来的 `scoreboard_json`（另一份实现），对了才说明不是自己验自己。
+* **经济局分类**：5 个回合分别覆盖手枪 / 经济 / 强起 / 半起 / 全起，逐档核对
+  队伍人均装备价值、胜场、逐项金额；无 `inventory` 的旧数据必须是
+  `available: false`，不能静默给 0。
 
 ### 3.6 启动横幅：logo 字符画
 

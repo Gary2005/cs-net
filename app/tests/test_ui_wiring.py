@@ -131,6 +131,7 @@ RUNTIME_IDS = {
     "stats-round-detail",     # replay stats: single-round table body
     "stats-ai-round-detail",  # replay stats (AI tab): single-round table body
     "stats-ai-round-kills",   # replay stats (AI tab): per-round kill difficulty list
+    "stats-economy-round",    # replay stats (economy view): single-round loadout body
     "stats-progress-fill",    # replay stats (AI tab): progress bar
     "stats-progress-stage",   # replay stats (AI tab): progress text
     "stats-progress-pct",     # replay stats (AI tab): percentage / elapsed

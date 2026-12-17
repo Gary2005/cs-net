@@ -620,9 +620,158 @@ body { background: var(--ink-0); }
 .stats-body .round-chips { gap: 3px; }
 .stats-body .round-chip { padding: 3px 6px; border-radius: 4px; font-family: var(--font); }
 
+/* ── 经济局分类 · 装备价值时间线 ─────────────────────────────────────────── */
+
+.econ-team-card { padding: 14px 16px; }
+.econ-team-head {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.econ-team-id { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.econ-team-avg {
+  display: flex; flex-direction: column; align-items: flex-end;
+  line-height: 1.1; text-align: right;
+}
+.econ-team-avg b {
+  color: var(--t1); font-family: var(--font); font-size: 23px; font-weight: 600;
+  letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+}
+.econ-team-avg span { margin-top: 3px; color: var(--t3); font-size: var(--fs-1); }
+.econ-type-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+.econ-type-chip {
+  --type-color: var(--t2);
+  display: inline-flex; align-items: baseline; gap: 5px;
+  padding: 4px 7px; border: 1px solid var(--rule); border-radius: 5px;
+  color: var(--t2); font-size: 10px; white-space: nowrap;
+  box-shadow: inset 2px 0 0 var(--type-color);
+}
+.econ-type-name { color: var(--type-color); font-weight: 600; }
+.econ-type-chip b { color: var(--t1); font-family: var(--mono); font-size: 11px; }
+.econ-type-unit { color: var(--t3); font-size: 9px; }
+.econ-type-wins { color: var(--t3); font-family: var(--mono); font-size: 9px; }
+
+.econ-type-full { --type-color: var(--stat-rating); }
+.econ-type-half { --type-color: var(--stat-teal); }
+.econ-type-force { --type-color: var(--stat-amber); }
+.econ-type-eco { --type-color: var(--t3); }
+.econ-type-pistol { --type-color: var(--stat-rose); }
+
+.econ-type-tag {
+  --type-color: var(--t2);
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  color: var(--type-color); font-size: var(--fs-1); font-weight: 600;
+  line-height: 1.4; white-space: nowrap;
+}
+.econ-type-tag::before {
+  content: ''; display: inline-block; flex: none; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--type-color);
+}
+
+.econ-chart {
+  --econ-h: 172px;
+  display: grid; grid-template-columns: 42px minmax(0, 1fr);
+  column-gap: 8px; align-items: start;
+}
+.econ-yaxis {
+  position: relative; height: var(--econ-h);
+  color: var(--t3); font-family: var(--mono); font-size: 10px;
+}
+.econ-yaxis span { position: absolute; right: 0; transform: translateY(-50%); line-height: 1; }
+.econ-scroll { min-width: 0; overflow-x: auto; padding-bottom: 2px; }
+.econ-timeline { position: relative; }
+.econ-gridlines {
+  position: absolute; top: 0; right: 0; left: 0; height: var(--econ-h);
+  pointer-events: none;
+}
+.econ-gridlines i { position: absolute; right: 0; left: 0; border-top: 1px solid var(--rule); }
+.econ-rounds {
+  position: relative; z-index: 1; display: grid;
+  grid-template-columns: repeat(var(--econ-cols), minmax(0, 1fr));
+}
+.econ-round {
+  display: flex; flex-direction: column; min-width: 0;
+  padding: 0 2px 4px; border: 0; border-radius: 5px;
+  color: var(--t2); background: transparent; font: inherit; cursor: pointer;
+}
+.econ-round:hover { background: rgba(255, 255, 255, 0.04); }
+.econ-round.active { background: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.econ-bars {
+  display: flex; align-items: flex-end; justify-content: center; gap: 2px;
+  height: var(--econ-h); padding: 0 5px;
+}
+.econ-bar { display: block; flex: 0 1 14px; min-width: 3px; max-width: 14px; border-radius: 2px 2px 0 0; opacity: 0.86; }
+.econ-bar.ct { background: var(--ct); }
+.econ-bar.t { background: var(--tt); }
+.econ-round:hover .econ-bar, .econ-round.active .econ-bar { opacity: 1; }
+.econ-round-tags { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
+.econ-round-tags .econ-type-tag { gap: 3px; font-size: 9px; font-weight: 500; }
+.econ-round-tag { display: flex; align-items: center; justify-content: flex-start; gap: 4px; line-height: 1.45; }
+.econ-round-tag .econ-type-tag::before { display: none; }
+.econ-mini-team { display: inline-block; flex: none; width: 5px; height: 5px; border-radius: 1px; }
+.econ-mini-team.ct { background: var(--ct); }
+.econ-mini-team.t { background: var(--tt); }
+.econ-round-no {
+  display: block; margin-top: 2px; color: var(--t3);
+  font-family: var(--mono); font-size: 10px; line-height: 1.3; text-align: center;
+}
+.econ-round.active .econ-round-no { color: var(--t1); }
+.econ-team-legend {
+  display: flex; flex-wrap: wrap; gap: 14px; margin-top: 7px;
+  color: var(--t2); font-size: var(--fs-1);
+}
+.econ-team-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.econ-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+.econ-swatch.ct { background: var(--ct); }
+.econ-swatch.t { background: var(--tt); }
+.econ-unpriced { color: var(--warn); }
+
+.econ-round-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
+.econ-round-card {
+  --team-accent: var(--t2);
+  min-width: 0; padding: 12px 14px 5px; border: 1px solid var(--rule);
+  border-radius: 10px; background: var(--ink-0);
+}
+.econ-round-card.ct { --team-accent: var(--ct); }
+.econ-round-card.t { --team-accent: var(--tt); }
+.econ-round-card-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 6px;
+}
+.econ-round-team { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.econ-round-team .stats-team-name { white-space: nowrap; }
+.econ-side-badge {
+  padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px;
+  color: var(--t3); font-family: var(--mono); font-size: 10px; line-height: 1.4;
+}
+.econ-round-team .econ-type-tag {
+  padding: 1px 7px; border: 1px solid var(--rule); border-radius: 99px;
+  font-size: 11px;
+}
+.econ-win { color: var(--ok); font-size: 10px; font-weight: 600; }
+.econ-round-teamvalue {
+  display: flex; flex-direction: column; align-items: flex-end;
+  gap: 1px; margin-left: auto; text-align: right; line-height: 1.2;
+}
+.econ-round-teamvalue b { color: var(--t1); font-family: var(--font); font-size: 19px; font-weight: 600; }
+.econ-round-teamvalue span { color: var(--t3); font-size: var(--fs-1); }
+.econ-round-teamvalue small { color: var(--t3); font-size: 10px; white-space: nowrap; }
+.econ-loadout-table { width: 100%; font-size: 11px; }
+.econ-loadout-table th, .econ-loadout-table td { padding: 5px 6px; }
+.econ-loadout-table td.econ-items { width: 100%; white-space: normal; text-align: left; font-family: var(--font); }
+.econ-loadout-table td.num { text-align: right; white-space: nowrap; }
+.econ-item {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  margin: 1px 3px 1px 0; padding: 1px 5px; border: 1px solid var(--rule);
+  border-radius: 4px; color: var(--t2); font-size: 10px; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.025);
+}
+.econ-item b { color: var(--t3); font-family: var(--mono); font-size: 9px; font-weight: 400; }
+.econ-none { color: var(--t3); }
+
 @media (max-width: 1080px) {
   .stats-team-grid { grid-template-columns: 1fr; }
   .stats-highlight-grid { grid-template-columns: 1fr; }
+  .econ-round-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .stats-head { padding: 16px 14px 10px; }
@@ -630,6 +779,9 @@ body { background: var(--ink-0); }
   .stats-body { padding: 16px 14px 18px; }
   .stats-subtabs { margin-left: 0; }
   .stats-team-card { padding-left: 12px; padding-right: 12px; }
+  .stats-subtabs { flex-wrap: wrap; }
+  .econ-chart { grid-template-columns: 36px minmax(0, 1fr); column-gap: 5px; }
+  .econ-round-card { padding-left: 10px; padding-right: 10px; }
 }
 
 /* ── toast ─────────────────────────────────────────────────────────────── */

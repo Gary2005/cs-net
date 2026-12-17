@@ -6,9 +6,9 @@
  * 伤害口径、和库里的记分板对拍）。这里只管**点开之后画出来的东西**：
  *
  *   * 点右侧栏最上面的「统计」→ 弹窗真的开了，两个顶层页签都在
- *   * 传统页签的二级视图是 概览 → 对枪细节 → 逐回合：概览只有两队核心榜和
+ *   * 传统页签的二级视图是 概览 → 对枪细节 → 逐回合 → 经济：概览只有两队核心榜和
  *     本场领先；对枪细节才出 6 列细节表与完整 13 列合计；逐回合一次只一张
- *     矩阵，四个指标靠按钮切换
+ *     矩阵，四个指标靠按钮切换；经济出五档分类、两队装备价值时间线和单回合明细
  *   * 切到 AI 页签「有反应」：有进度条（冷启动）或者直接出表（缓存命中）
  *   * 完整合计表的表头就是设计里那 13 列，顺序也对
  *   * 每张矩阵的回合列数 == 这场比赛的实际回合数，每人一行
@@ -53,6 +53,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BASE = process.argv[2] || 'http://127.0.0.1:5099';
 const CSZ = process.argv[3];
 const SHOT = process.argv[4] || join(ROOT, '.build', 'stats_modal.png');
+const ECON_SHOT = SHOT.endsWith('.png')
+  ? SHOT.slice(0, -4) + '_economy.png' : SHOT + '_economy.png';
+const ECON_DETAIL_SHOT = SHOT.endsWith('.png')
+  ? SHOT.slice(0, -4) + '_economy_detail.png' : SHOT + '_economy_detail.png';
 
 if (!CSZ) {
   console.error('用法: node visualizer/tests/test_stats_render.mjs <server-url> <match.csz>');
@@ -104,6 +108,11 @@ check('每回合四个数组都和人数等长',
   (stats.per_round || []).length === stats.rounds
   && stats.per_round.every((r) => ['kills', 'deaths', 'damage', 'damage_taken']
     .every((k) => r[k].length === nPlayers)));
+check('/api/stats 带每回合经济分类（两队、五档之一）',
+  stats.economy?.available === true
+  && stats.economy.rounds.length === stats.rounds
+  && stats.economy.rounds.every((r) => r.teams.length === 2
+    && r.teams.every((t) => stats.economy.buy_types.includes(t.buy_type))));
 
 // ── 起 Chrome + 接 CDP ──────────────────────────────────────────────────────
 // 随机端口：写死端口时连着跑两次，上一轮的 Chrome 还没释放就会连不上
@@ -216,9 +225,9 @@ const overview = await evaluate(`(() => {
 check('两个页签：传统数据 / AI 数据',
   JSON.stringify(overview.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
   JSON.stringify(overview.tabs));
-check('传统数据有第二层视图：概览 / 对枪细节 / 逐回合',
+check('传统数据有第二层视图：概览 / 对枪细节 / 逐回合 / 经济',
   !overview.subtab_hidden
-  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '对枪细节', '逐回合'])
+  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '对枪细节', '逐回合', '经济'])
   && overview.subtab_active === '概览',
   JSON.stringify({ hidden: overview.subtab_hidden, tabs: overview.subtabs, active: overview.subtab_active }));
 check('默认概览只有两张队伍卡和亮点，不直接铺开四张矩阵',
@@ -424,6 +433,81 @@ const colClick = await evaluate(`(() => ({
 check('点矩阵列头 = 同一个动作（跳第 3 回合，弹窗不关，明细跟着换）',
   colClick.hidden === false && colClick.round === '2' && colClick.chip === '3',
   JSON.stringify(colClick));
+
+// ── 经济：五档分类、两队时间线、单回合装备明细 ─────────────────────────
+await evaluate(`document.querySelector('.stats-subtab[data-stats-view="economy"]').click()`);
+await sleep(200);
+const econUi = await evaluate(`(() => {
+  const body = document.getElementById('stats-body');
+  const rounds = [...body.querySelectorAll('.econ-round')];
+  const cards = [...body.querySelectorAll('.econ-team-card')];
+  const detail = document.getElementById('stats-economy-round');
+  return {
+    active_tab: document.querySelector('.stats-subtab.active')?.textContent.trim(),
+    team_cards: cards.length,
+    per_card_chips: cards.map((c) => c.querySelectorAll('.econ-type-chip').length),
+    chip_counts: cards.map((c) => [...c.querySelectorAll('.econ-type-chip b')]
+      .map((b) => Number(b.textContent))),
+    chart_cols: rounds.length,
+    bars_per_col: rounds.map((r) => r.querySelectorAll('.econ-bar').length),
+    tags_per_col: rounds.map((r) => r.querySelectorAll('.econ-type-tag').length),
+    active_col: body.querySelector('.econ-round.active')?.dataset.roundCol,
+    detail_cards: detail ? detail.querySelectorAll('.econ-round-card').length : -1,
+    detail_rows: detail ? detail.querySelectorAll('.econ-loadout-table tbody tr').length : -1,
+    detail_round: detail ? detail.textContent.includes('第 3 回合') : false,
+    detail_tags: detail ? detail.querySelectorAll('.econ-type-tag').length : 0,
+    legends: body.querySelectorAll('.econ-team-legend-item').length,
+    has_rule: body.textContent.includes('队伍开局人均装备价值'),
+    has_timeline: [...body.querySelectorAll('.section-title')]
+      .some((el) => el.textContent.includes('经济时间线')),
+    aria_ok: rounds.every((r) => r.getAttribute('aria-label')?.includes('点击')),
+  };
+})()`);
+check('切到「经济」：两队分类卡 + 五档标签 + 两队时间线',
+  econUi.active_tab === '经济' && econUi.team_cards === 2
+  && econUi.per_card_chips.every((n) => n === 5)
+  && econUi.chip_counts.every((counts) => counts.reduce((a, b) => a + b, 0) === stats.rounds)
+  && econUi.legends === 2 && econUi.has_rule && econUi.has_timeline,
+  JSON.stringify(econUi));
+check(`经济时间线有 ${stats.rounds} 列，每列两队各一根装备价值柱和分类标签`,
+  econUi.chart_cols === stats.rounds
+  && econUi.bars_per_col.every((n) => n === 2)
+  && econUi.tags_per_col.every((n) => n === 2) && econUi.aria_ok === true,
+  JSON.stringify(econUi));
+check('单回合装备明细跟着当前回放（第 3 回合）：两队、每一行都是选手',
+  econUi.active_col === '2' && econUi.detail_cards === 2
+  && econUi.detail_rows === nPlayers && econUi.detail_round
+  && econUi.detail_tags >= 2,
+  JSON.stringify(econUi));
+
+// 点时间线的一列 = 和回合号同一个动作：跳回放、弹窗不关、高亮与明细一起换。
+await evaluate(`document.querySelector('#stats-body .econ-round[data-round-col="4"]').click()`);
+await sleep(2500);
+const econClick = await evaluate(`(() => ({
+  hidden: document.getElementById('stats-modal').classList.contains('hidden'),
+  round: document.getElementById('round-select').value,
+  active_col: document.querySelector('#stats-body .econ-round.active')?.dataset.roundCol,
+  detail_round: document.getElementById('stats-economy-round')?.textContent.includes('第 5 回合'),
+  active_tab: document.querySelector('.stats-subtab.active')?.textContent.trim(),
+}))()`);
+check('点经济时间线的一个回合 = 跳回放 + 弹窗不关 + 高亮和明细一起换',
+  econClick.hidden === false && econClick.round === '4'
+  && econClick.active_col === '4' && econClick.detail_round === true
+  && econClick.active_tab === '经济',
+  JSON.stringify(econClick));
+const econShot = await send('Page.captureScreenshot', { format: 'png' });
+if (econShot.result?.data) {
+  writeFileSync(ECON_SHOT, Buffer.from(econShot.result.data, 'base64'));
+  console.log(`  (截图: ${ECON_SHOT})`);
+}
+await evaluate(`document.getElementById('stats-economy-round').scrollIntoView({block: 'start'})`);
+await sleep(200);
+const econDetailShot = await send('Page.captureScreenshot', { format: 'png' });
+if (econDetailShot.result?.data) {
+  writeFileSync(ECON_DETAIL_SHOT, Buffer.from(econDetailShot.result.data, 'base64'));
+  console.log(`  (截图: ${ECON_DETAIL_SHOT})`);
+}
+await evaluate(`document.getElementById('stats-body').scrollTop = 0`);
 
 // 截图留档（现在弹窗还开着、停在刚跳过去的那一回合）
 await sleep(300);

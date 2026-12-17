@@ -34,6 +34,7 @@ for _p in (str(_ROOT), str(_ROOT / "tools"), str(_HERE.parent)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from visualizer import economy as econ_mod  # noqa: E402
 from visualizer import stats as st  # noqa: E402
 
 # Windows 控制台默认是 GBK，中文表头和 "−" 这类字符会当场把测试打成
@@ -616,6 +617,162 @@ def test_extras() -> None:
           all(x["enemy_kills"] == 0 and x["openers"] == 0 for x in ls["players"]))
 
 
+# ── 经济局分类 + 经济时间线 ─────────────────────────────────────────────────
+#
+# 合成数据：4 人、2 队、5 回合（不换边）。队 0 = CT，队 1 = T。
+# 五回合的装备价值故意覆盖五档，并夹着手枪局、不同的胜者和半甲 / 全甲。
+#
+#   回合  队 0（CT）             价值    队 1（T）                  价值
+#   R1    默认手枪（手枪局）      200     默认手枪（手枪局）          200
+#   R2    Glock（经济）            200     Glock + 闪光（经济）       400
+#   R3    Deagle + 半甲（强起）   1350     AWP（全起）               4750
+#   R4    MAC-10 + 全甲 + 2 雷    2650     Glock + 闪光（经济）       400
+#   R5    M4A4 + 全甲 + 2 雷 + 闪 4700     AWP + 全甲（全起）         5750
+def economy_data() -> dict:
+    item_names = [
+        "Glock-18", "Flashbang", "Desert Eagle", "AWP", "MAC-10",
+        "Smoke Grenade", "High Explosive Grenade", "M4A4",
+    ]
+    w = {name: i for i, name in enumerate(item_names)}
+
+    def player(inv, armor=0, helmet=False, defuser=False, alive=True):
+        return {
+            "inventory": [[w[n] for n in inv]],
+            "armor": [armor], "helmet": [helmet],
+            "defuser": [defuser], "alive": [alive],
+        }
+
+    rows = [
+        # (team0 specs, team1 specs, winner)
+        ([player(["Glock-18"]), player(["Glock-18"])],
+         [player(["Glock-18"]), player(["Glock-18"])], "CT"),
+        ([player(["Glock-18"]), player(["Glock-18"])],
+         [player(["Glock-18", "Flashbang"]), player(["Glock-18", "Flashbang"])], "T"),
+        ([player(["Desert Eagle"], armor=100), player(["Desert Eagle"], armor=100)],
+         [player(["AWP"]), player(["AWP"])], "CT"),
+        ([player(["MAC-10", "Smoke Grenade", "High Explosive Grenade"], armor=100, helmet=True),
+          player(["MAC-10", "Smoke Grenade", "High Explosive Grenade"], armor=100, helmet=True)],
+         [player(["Glock-18", "Flashbang"]), player(["Glock-18", "Flashbang"])], "T"),
+        ([player(["M4A4", "Smoke Grenade", "High Explosive Grenade", "Flashbang"],
+                 armor=100, helmet=True),
+          player(["M4A4", "Smoke Grenade", "High Explosive Grenade", "Flashbang"],
+                 armor=100, helmet=True)],
+         [player(["AWP"], armor=100, helmet=True), player(["AWP"], armor=100, helmet=True)], "CT"),
+    ]
+    rounds = []
+    for i, (ct, tt, winner) in enumerate(rows):
+        rounds.append({
+            "id": i + 1, "winner": winner, "end_reason": "t_win",
+            "teams": ["CT", "CT", "T", "T"],
+            "round_seconds": [0.0, 30.0],
+            "players": ct + tt,
+            "events": {},
+        })
+    return {
+        "format": "cs2.demo.v7",
+        "meta": {"map": "de_test"},
+        "players": [{"steamid": str(i), "name": f"P{i}"} for i in range(4)],
+        "weapons": w,
+        "rounds": rounds,
+    }
+
+
+def test_economy() -> None:
+    print("\n经济局分类 / 装备价值")
+
+    check("价目表里有 35 种可购买枪械（含 Zeus）",
+          len(econ_mod.WEAPON_PRICES) == 35, str(len(econ_mod.WEAPON_PRICES)))
+    check("价目表：AK-47 $2700 / AWP $4750 / M4A1-S $2900 / 全甲 $1000",
+          [econ_mod.item_price(n) for n in
+           ("AK-47", "AWP", "M4A1-S", "Kevlar + Helmet")] == [2700, 4750, 2900, 1000])
+    check("价目表别名：CZ75-Auto / HE Grenade",
+          econ_mod.item_price("CZ75-Auto") == 500
+          and econ_mod.item_price("HE Grenade") == 300)
+    check("刀和 C4 免费但不进 unpriced；未知物品必须留痕",
+          econ_mod.item_price("M9 Bayonet") == 0
+          and econ_mod.item_price("C4 Explosive") == 0
+          and econ_mod.item_price("Mystery Gun") is None)
+
+    total, items, unknown = econ_mod.loadout_value(
+        ["AK-47", "M9 Bayonet", "Flashbang", "Flashbang", "Mystery Gun"],
+        armor=100, helmet=True, defuser=True,
+    )
+    check("loadout_value：默认物品去重由库存保证，重复闪光也要照实计两次",
+          total == 2700 + 200 * 2 + 1000 + 400, str(total))
+    check("loadout_value：免费物品不列、未知物品进 unpriced",
+          unknown == ["Mystery Gun"] and all(i["name"] != "M9 Bayonet" for i in items),
+          f"{unknown} {items}")
+    check("loadout_value：逐项金额之和 == 总价值",
+          sum(i["price"] for i in items) == total)
+    check("loadout_value：半甲 $650；无甲只计手里的默认手枪",
+          econ_mod.loadout_value(["Glock-18"], armor=100)[0] == 850
+          and econ_mod.loadout_value(["Glock-18"])[0] == 200)
+
+    check("分类边界：$999 经济 / $1000 强起 / $2500 半起 / $4000 全起",
+          [econ_mod.classify_equipment(v, False)
+           for v in (999, 1000, 2499, 2500, 3999, 4000)]
+          == ["eco", "force", "force", "half", "half", "full"])
+    check("手枪局优先于金额", econ_mod.classify_equipment(9999, True) == "pistol")
+
+    s = st.build_stats(economy_data(), smoke=False)
+    e = s["economy"]
+    check("build_stats 带上 economy，且本场经济可用", e["available"] is True and e["rounds"])
+    check("五回合按队分类正确",
+          [(r["teams"][0]["buy_type"], r["teams"][1]["buy_type"]) for r in e["rounds"]]
+          == [("pistol", "pistol"), ("eco", "eco"), ("force", "full"),
+              ("half", "eco"), ("full", "full")],
+          str([(r["teams"][0]["buy_type"], r["teams"][1]["buy_type"]) for r in e["rounds"]]))
+    check("每队每回合的人均装备价值（不是总额、不是 /5）",
+          [r["teams"][0]["avg"] for r in e["rounds"]] == [200.0, 200.0, 1350.0, 2650.0, 4700.0]
+          and [r["teams"][1]["avg"] for r in e["rounds"]] == [200.0, 400.0, 4750.0, 400.0, 5750.0],
+          str([(r["teams"][0]["avg"], r["teams"][1]["avg"]) for r in e["rounds"]]))
+    check("队伍价值 = 已知价的逐项装备之和",
+          all(t["value"] == round(sum(p["value"] for p in t["players"]
+                                       if p["value"] is not None), 1)
+              and all(p["value"] is None or sum(i["price"] for i in p["items"]) == p["value"]
+                      for p in t["players"])
+              for r in e["rounds"] for t in r["teams"]))
+    check("每回合两个队、每队两名选手；分类有胜场数",
+          all(len(r["teams"]) == 2 and all(len(t["players"]) == 2 for t in r["teams"])
+              for r in e["rounds"])
+          and e["rounds"][0]["teams"][0]["won"] is True
+          and e["rounds"][1]["teams"][0]["won"] is False)
+    t0, t1 = e["totals"]
+    check("队 0 的类型计数：手枪 1 / 经济 1 / 强起 1 / 半起 1 / 全起 1，且能数胜场",
+          t0["types"] == {
+              "pistol": {"rounds": 1, "wins": 1}, "eco": {"rounds": 1, "wins": 0},
+              "force": {"rounds": 1, "wins": 1}, "half": {"rounds": 1, "wins": 0},
+              "full": {"rounds": 1, "wins": 1},
+          }, str(t0["types"]))
+    check("队 1 的类型计数与胜场也对",
+          t1["types"]["pistol"] == {"rounds": 1, "wins": 0}
+          and t1["types"]["eco"] == {"rounds": 2, "wins": 2}
+          and t1["types"]["full"] == {"rounds": 2, "wins": 0}
+          and t1["types"]["force"] == {"rounds": 0, "wins": 0},
+          str(t1["types"]))
+    check("队均装备价值 = 每回合队伍均值的平均（队 0 = 1820）",
+          t0["avg_value"] == 1820.0, str(t0["avg_value"]))
+    check("阈值 / 版本 / buy_type 结构随响应发出，前端不用另写一份",
+          e["thresholds"] == {"force": 1000, "half": 2500, "full": 4000}
+          and e["price_version"] == "2026-12"
+          and e["buy_types"] == ["pistol", "eco", "force", "half", "full"])
+
+    legacy = st.build_stats(synthetic_data(), smoke=False)["economy"]
+    check("旧数据没有 inventory：明确 unavailable，不瞎编 0 元经济",
+          legacy["available"] is False and legacy["rounds"] == [] and legacy["totals"] == [])
+    empty = st.build_stats({"players": [], "rounds": [], "meta": {}})["economy"]
+    check("空数据有 economy 段且不抛异常", empty["available"] is False)
+
+    # 一个没计入平均的选手：value=None、count 跟着变少（不是悄悄当 $0）。
+    d = economy_data()
+    d["rounds"][0]["players"][0]["alive"] = [False]
+    e2 = st.build_stats(d, smoke=False)["economy"]
+    r0 = e2["rounds"][0]["teams"][0]
+    check("开局阵亡的选手不计入队伍人均（count=1，人均仍 = 200）",
+          r0["count"] == 1 and r0["avg"] == 200.0 and r0["players"][0]["value"] is None,
+          str(r0))
+
+
 # ── 真实文件 ────────────────────────────────────────────────────────────────
 def _find_csz() -> str | None:
     if len(sys.argv) > 1:
@@ -643,6 +800,37 @@ def test_real(csz: str) -> None:
     check("每回合四个数组都是定长",
           all(len(r[k]) == n for r in s["per_round"]
               for k in ("kills", "deaths", "damage", "damage_taken")))
+
+    # ── 经济：真实文件只能在已有 inventory 列时才算得出来 ─────────────────
+    econ = s["economy"]
+    check("真实文件：有 inventory 时经济可用、每个回合两队都有分类",
+          econ["available"] is True and len(econ["rounds"]) == s["rounds"]
+          and all(len(r["teams"]) == 2
+                  and all(t["buy_type"] in econ["buy_types"] for t in r["teams"])
+                  for r in econ["rounds"]))
+    if econ["available"]:
+        check("真实文件：装备名都能在价目表里找到，没有静默漏算",
+              econ["unpriced"] == [], str(econ["unpriced"][:10]))
+        check("真实文件：每队五档计数之和 == 回合数（每回合必有一档）",
+              all(sum(v["rounds"] for v in t["types"].values()) == s["rounds"]
+                  and sum(v["wins"] for v in t["types"].values())
+                  == sum(1 for r in econ["rounds"] for x in r["teams"]
+                         if x["team"] == t["team"] and x["won"])
+                  for t in econ["totals"]))
+        check("真实文件：每队人均价值 == 该回合计入选手的平均，逐项相加 == 总值",
+              all(
+                  abs(t["avg"] - (sum(p["value"] for p in t["players"]
+                                      if p["value"] is not None) / t["count"])) < 0.11
+                  and abs(t["value"] - sum(p["value"] for p in t["players"]
+                                           if p["value"] is not None)) < 0.11
+                  and all(p["value"] is None
+                          or sum(i["price"] for i in p["items"]) == p["value"]
+                          for p in t["players"])
+                  for r in econ["rounds"] for t in r["teams"] if t["count"]
+              ))
+        sample_types = sorted({t["buy_type"] for r in econ["rounds"] for t in r["teams"]})
+        print(f"  经济：分类样例 {sample_types} · "
+              f"队伍均装备价值 {[t['avg_value'] for t in econ['totals']]}")
 
     # ── 伤害口径：按剩余血量截断之后，这几条必须同时成立 ─────────────────
     total_deaths = sum(p["deaths"] for p in s["players"])
@@ -824,6 +1012,7 @@ def main() -> int:
     test_warmup()
     test_extras()
     test_assist_team_rule()
+    test_economy()
     csz = _find_csz()
     if not csz or not Path(csz).exists():
         print("\nSKIP: 没有 .csz（传一个路径或设 CS2_CSZ）—— 只跑了合成用例")

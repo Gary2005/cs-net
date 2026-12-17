@@ -47,6 +47,7 @@ const RUNTIME_IDS = new Set([
   'stats-round-detail',     // 传统统计 · 单回合明细的表体
   'stats-ai-round-detail',  // AI 统计 · 单回合明细
   'stats-ai-round-kills',   // AI 统计 · 单回合击杀难度（逐击杀列表）
+  'stats-economy-round',    // 传统统计 · 经济视图的单回合装备明细
   'stats-progress-fill',    // AI 统计 · 进度条
   'stats-progress-stage',   // AI 统计 · 进度文案
   'stats-progress-pct',     // AI 统计 · 百分比 / 用时
