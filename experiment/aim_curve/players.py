@@ -19,7 +19,7 @@ x 是 ``+1/64``，不是重复的 0。
     players_summary.csv    一人一行：计数、关键时刻的值、AUC、趋势
     curves/<player>.csv    一人一个逐 tick 明细
     plots/<player>.png     一人一张图
-    _overview.png          80 名选手的总览
+    _overview.png          所有选手的总览
     README.md              口径说明
 
 用法::
@@ -311,15 +311,26 @@ def write_player_csvs(agg: dict[str, Any], curve_dir: Path) -> dict[str, str]:
     return stems
 
 
-def write_readme(agg: dict[str, Any], out_dir: Path, dpi: int) -> None:
+def write_readme(
+    agg: dict[str, Any],
+    out_dir: Path,
+    dpi: int,
+    *,
+    db_path: Optional[Path] = None,
+    stages: Optional[list[str]] = None,
+) -> None:
     n_players = len(agg["names"])
     n_duels = int(agg["n_duels"].sum())
     min_n = int(agg["n_duels"].min())
     max_n = int(agg["n_duels"].max())
     err = float(np.max(np.abs(agg["mean"][:, -1] - agg["kill_share"])))
+    source = str(db_path) if db_path is not None else "experiment/aim_curve/out/aim_curve.db"
+    stage_line = (
+        f"覆盖 stage：{' / '.join(stages)}。\n" if stages else ""
+    )
     text = f"""# 按选手聚合的对枪胜率曲线
 
-数据源：`experiment/aim_curve/out/aim_curve.db`（{agg['n_kills_total']} 条击杀）。
+数据源：`{source}`（{agg['n_kills_total']} 条击杀）。{stage_line}
 本目录由 `python -m experiment.aim_curve.players` 生成。
 
 ## 口径
@@ -684,7 +695,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             plot_overview(plt, agg, out_dir / "_overview.png", min(args.dpi, 120))
             print(f"      {out_dir / '_overview.png'}")
 
-    write_readme(agg, out_dir, args.dpi)
+    write_readme(
+        agg, out_dir, args.dpi, db_path=db_path,
+        stages=sorted(s for s in set(data.get("stage", [])) if s),
+    )
     print(f"说明：{out_dir / 'README.md'}")
     print(f"完成，用时 {time.time() - t0:.1f} s")
     return 0

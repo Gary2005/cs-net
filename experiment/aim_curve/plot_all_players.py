@@ -1,4 +1,4 @@
-"""把 80 名选手的胜率曲线画在一起，左右各放一套排名。
+"""把全部选手的胜率曲线画在一起，左右各放一套排名。
 
 左排名：`t = -2.0 s` 的模型胜率（曲线第 0 个点）。
 右排名：实际胜率 = 击杀 / (击杀 + 被杀)（曲线末点，也是补在 +15.6 ms 的实际结果）。
@@ -137,6 +137,7 @@ def plot(
     order_right: np.ndarray,
     out_path: Path,
     dpi: int,
+    scope: str = "",
 ) -> None:
     plt, Patch, PercentFormatter = _setup_matplotlib()
 
@@ -148,7 +149,9 @@ def plot(
     initial = mean[:, 0]
     n = len(names)
 
-    fig = plt.figure(figsize=(22, 28))
+    # 80 人时用 28in；人数翻倍时同步加高，保持每行标签的像素高度。
+    fig_h = max(28.0, 0.32 * n)
+    fig = plt.figure(figsize=(22, fig_h))
     ax_l = fig.add_axes([0.115, 0.055, 0.080, 0.855])
     ax_c = fig.add_axes([0.215, 0.055, 0.570, 0.855])
     ax_r = fig.add_axes([0.805, 0.055, 0.080, 0.855])
@@ -177,9 +180,17 @@ def plot(
     ax_c.axvline(t[-1], color="#A0AEC0", lw=0.8, ls=":", zorder=0)
 
     ax_c.set_xlim(-2.03, 0.045)
-    ax_c.set_ylim(0.35, 0.67)
+    center_lo = max(
+        0.0, math.floor((float(np.min(mean)) - 0.02) * 20) / 20
+    )
+    center_hi = min(
+        1.0, math.ceil((float(np.max(mean)) + 0.02) * 20) / 20
+    )
+    if center_hi - center_lo < 0.2:
+        center_lo, center_hi = 0.35, 0.67
+    ax_c.set_ylim(center_lo, center_hi)
     ax_c.set_xticks([-2.0, -1.5, -1.0, -0.5, 0.0])
-    ax_c.set_yticks(np.arange(0.35, 0.66, 0.05))
+    ax_c.set_yticks(np.arange(center_lo, center_hi + 1e-9, 0.05))
     ax_c.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
     ax_c.set_xlabel(
         "相对击杀时刻（秒）· 0 = 最后活帧 · 右端 = +15.6 ms 的实际结果",
@@ -195,7 +206,7 @@ def plot(
         ax_c.spines[side].set_color("#CBD5E0")
 
     ax_c.text(
-        0.5, 1.006, "全部 80 条均值曲线（颜色只表示角色，不区分单个选手）",
+        0.5, 1.006, f"全部 {n} 条均值曲线（颜色只表示角色，不区分单个选手）",
         transform=ax_c.transAxes, ha="center", va="bottom",
         fontsize=9.5, color="#4A5568",
     )
@@ -274,9 +285,12 @@ def plot(
 
     # ── 标题 / 图例 / 脚注 ────────────────────────────────────────
     counts = {r: sum(1 for x in role if x == r) for r in DRAW_ORDER}
+    title = f"{n} 名选手 · 对枪胜率曲线与两端排名"
+    if scope:
+        title += f"（{scope}）"
     fig.text(
         0.5, 0.978,
-        f"{n} 名选手 · 对枪胜率曲线与两端排名",
+        title,
         ha="center", va="center", fontsize=25, fontweight="bold", color="#1A202C",
     )
     fig.text(
@@ -310,13 +324,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     here = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
         prog="python -m experiment.aim_curve.plot_all_players",
-        description="80 名选手的胜率曲线 + 左右排名（按角色着色）。",
+        description="全部选手的胜率曲线 + 左右排名（按角色着色）。",
     )
     parser.add_argument("--players", default=str(here / "out" / "players" / "players.npz"))
     parser.add_argument("--roles", default=str(here / "out" / "players" / "players_roles.csv"))
     parser.add_argument("--out", default=str(here / "out" / "players" / "all_players_ranked.png"))
     parser.add_argument("--rankings-out", default=str(here / "out" / "players" / "players_rankings.csv"))
     parser.add_argument("--dpi", type=int, default=170)
+    parser.add_argument("--scope", default="", help="标题里的范围标注，如 stage1+2+3")
     args = parser.parse_args(argv)
 
     data = load_inputs(Path(args.players), Path(args.roles))
@@ -335,7 +350,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     for rank, i in enumerate(order_right[:5], start=1):
         print(f"  {rank:>2}. {data['names'][i]}  {data['kill_share'][i]:.1%}")
 
-    plot(data, order_left, order_right, Path(args.out), args.dpi)
+    plot(data, order_left, order_right, Path(args.out), args.dpi, scope=args.scope)
     print(f"写入：{args.out}")
     print(f"排名表：{args.rankings_out}")
     return 0

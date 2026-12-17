@@ -51,6 +51,7 @@ def plot_team(
     idxs: list[int],
     out_path: Path,
     dpi: int,
+    stage_text: str = "",
 ) -> None:
     names = data["names"]
     role = data["role"]
@@ -183,9 +184,12 @@ def plot_team(
         f"{team} · 5 名选手的对枪胜率曲线",
         ha="center", va="center", fontsize=22, fontweight="bold", color="#1A202C",
     )
+    subtitle = "左：t = -2.0 s 的模型胜率排名　|　中：5 条曲线　|　右：实际击杀占比排名"
+    if stage_text:
+        subtitle += f"　|　stage：{stage_text}"
     fig.text(
         0.5, 0.905,
-        "左：t = -2.0 s 的模型胜率排名　|　中：5 条曲线　|　右：实际击杀占比排名",
+        subtitle,
         ha="center", va="center", fontsize=11.5, color="#4A5568",
     )
     handles = [
@@ -215,6 +219,7 @@ def write_readme(
     data: dict[str, Any],
     teams: dict[str, list[int]],
     out_dir: Path,
+    stage_info: Optional[dict[str, str]] = None,
 ) -> None:
     lines = [
         "# 队伍分图",
@@ -227,8 +232,8 @@ def write_readme(
         "",
         "橙 = 狙击手，紫 = IGL，绿 = 步枪手。",
         "",
-        "| 队伍 | 图 | 狙击手 | IGL | 步枪手 |",
-        "|---|---|---|---|---|",
+        "| 队伍 | 图 | 狙击手 | IGL | 步枪手 | stage |",
+        "|---|---|---|---|---|---|",
     ]
     for team in sorted(teams, key=str.casefold):
         idxs = teams[team]
@@ -243,7 +248,8 @@ def write_readme(
             f"| {team} | [{_slug(team)}.png]({_slug(team)}.png) | "
             f"{', '.join(by_role['sniper'])} | "
             f"{', '.join(by_role['igl'])} | "
-            f"{', '.join(by_role['rifleman'])} |"
+            f"{', '.join(by_role['rifleman'])} | "
+            f"{(stage_info or {}).get(team, '')} |"
         )
     lines += [
         "",
@@ -263,9 +269,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--out-dir", default=str(here / "out" / "players" / "teams"))
     parser.add_argument("--dpi", type=int, default=180)
     parser.add_argument("--team", help="只画一支队伍（名字精确匹配）")
+    parser.add_argument(
+        "--stages-csv",
+        help="teams_summary.csv（默认找 players.npz 同目录的 teams_summary.csv）",
+    )
     args = parser.parse_args(argv)
 
     data = load_inputs(Path(args.players), Path(args.roles))
+    stage_info: Optional[dict[str, str]] = None
+    stages_csv = Path(args.stages_csv) if args.stages_csv else \
+        Path(args.players).parent / "teams_summary.csv"
+    if stages_csv.exists():
+        import csv
+
+        with stages_csv.open(encoding="utf-8-sig", newline="") as fh:
+            stage_info = {
+                row["team"]: row.get("stages", "")
+                for row in csv.DictReader(fh)
+            }
     teams: dict[str, list[int]] = {}
     for i, team in enumerate(data["team"]):
         teams.setdefault(str(team), []).append(i)
@@ -289,11 +310,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     for team in sorted(teams, key=str.casefold):
         idxs = teams[team]
         out_path = out_dir / f"{_slug(team)}.png"
-        plot_team(plt, Patch, PercentFormatter, data, idxs, out_path, args.dpi)
+        plot_team(
+            plt, Patch, PercentFormatter, data, idxs, out_path, args.dpi,
+            stage_text=(stage_info or {}).get(team, ""),
+        )
         print(f"{team}: {out_path.name}")
 
     if not args.team:
-        write_readme(data, teams, out_dir)
+        write_readme(data, teams, out_dir, stage_info=stage_info)
     print(f"完成：{len(teams)} 张 -> {out_dir}")
     return 0
 

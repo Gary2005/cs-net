@@ -68,6 +68,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -90,6 +91,7 @@ try:  # 包内运行（`python -m experiment.aim_curve.run`）
     from .store import (
         CURVE_FRAMES,
         CURVE_START_COL,
+        SCHEMA_VERSION,
         TICK_HZ,
         CurveStore,
         write_early_kills_csv,
@@ -100,6 +102,7 @@ except ImportError:  # 直接 `python experiment/aim_curve/run.py` 时
     from store import (  # type: ignore[no-redef]
         CURVE_FRAMES,
         CURVE_START_COL,
+        SCHEMA_VERSION,
         TICK_HZ,
         CurveStore,
         write_early_kills_csv,
@@ -114,6 +117,50 @@ from scripts.training_data.tasks._util import late_kills, last_alive  # noqa: E4
 
 #: 用户给的库地址（`--library` 不传时用它）。
 DEFAULT_LIBRARY = Path(r"D:\cs-net-sgp-major-stage-3")
+
+
+@dataclass(frozen=True)
+class Library:
+    """一个输入库及其 stage 标签（`stage1` / `stage2` / `stage3`）。"""
+
+    stage: str
+    path: Path
+
+    def as_arg(self) -> str:
+        return f"{self.stage}={self.path}"
+
+
+_STAGE_IN_NAME = re.compile(r"stage[-_ ]?(\d+)", re.IGNORECASE)
+
+
+def infer_stage(path: Path) -> str:
+    """从库目录名推断 stage；`...-stage-2` → `stage2`。"""
+    m = _STAGE_IN_NAME.search(path.name)
+    if m:
+        return f"stage{int(m.group(1))}"
+    return path.name or "stage"
+
+
+def parse_library_args(values: Optional[list[str]]) -> list[Library]:
+    """`--library [STAGE=]PATH`（可重复）→ 带标签的 :class:`Library` 列表。"""
+    raw = list(values) if values else [str(DEFAULT_LIBRARY)]
+    out: list[Library] = []
+    seen_stages: set[str] = set()
+    for value in raw:
+        head, sep, tail = str(value).partition("=")
+        if head and sep and tail and re.fullmatch(r"[A-Za-z0-9_.+-]+", head) \
+                and not Path(value).exists():
+            stage, path = head, Path(tail)
+        else:
+            path, stage = Path(value), ""
+        path = path.expanduser().resolve()
+        stage = stage or infer_stage(path)
+        if stage in seen_stages:
+            raise SystemExit(f"[error] 重复的 stage 标签：{stage!r}")
+        seen_stages.add(stage)
+        out.append(Library(stage=stage, path=path))
+    return out
+
 
 #: 窗口最后 2 秒在 193 帧窗口里的起点：`192 - 128 = 64`。
 CURVE_START = AIM_WINDOW - 1 - (CURVE_FRAMES - 1)
@@ -521,7 +568,9 @@ class AimRunner:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def kill_row(cand: Candidate, p_victim: np.ndarray) -> dict[str, Any]:
+def kill_row(
+    cand: Candidate, p_victim: np.ndarray, stage: str = ""
+) -> dict[str, Any]:
     p = np.asarray(p_victim, dtype=np.float32).reshape(-1)
     if p.size != CURVE_FRAMES:
         raise ValueError(f"曲线长度 {p.size} != {CURVE_FRAMES}")
@@ -529,6 +578,7 @@ def kill_row(cand: Candidate, p_victim: np.ndarray) -> dict[str, Any]:
         raise ValueError("曲线里出现 NaN / Inf")
     return {
         "demo": None,  # 调用方填
+        "stage": stage,
         "map": None,
         "round_idx": cand.round_idx,
         "round_id": cand.round_id,
@@ -554,9 +604,12 @@ def kill_row(cand: Candidate, p_victim: np.ndarray) -> dict[str, Any]:
     }
 
 
-def skip_row(skip: Skip, *, demo: str, map_name: str) -> dict[str, Any]:
+def skip_row(
+    skip: Skip, *, demo: str, map_name: str, stage: str = ""
+) -> dict[str, Any]:
     return {
         "demo": demo,
+        "stage": stage,
         "map": map_name,
         "round_idx": skip.round_idx,
         "round_id": skip.round_id,
@@ -634,14 +687,17 @@ def dry_run(files: list[Path], args: argparse.Namespace) -> dict[str, Any]:
                 skip_reasons[s.reason] += 1
                 if s.reason == "early_kill":
                     early.append({
-                        "demo": path.stem, "map": map_name,
+                        "demo": path.stem,
+                        "stage": args.stage_by_demo.get(path.stem, ""),
+                        "map": map_name,
                         "round_id": s.round_id,
                         "killer": s.killer_name, "victim": s.victim_name,
                         "kill_tick": s.kill_tick, "kill_seconds": s.kill_seconds,
                         "detail": s.detail,
                     })
             print(
-                f"[{i:>3}/{len(files)}] {path.stem}  {map_name}  "
+                f"[{i:>3}/{len(files)}] {path.stem}  "
+                f"{args.stage_by_demo.get(path.stem, '')}  {map_name}  "
                 f"rounds={len(data.get('rounds') or [])}  kills={scan.candidates}  "
                 f"early={scan.early}  {time.perf_counter() - t0:6.1f}s",
                 flush=True,
@@ -657,6 +713,10 @@ def dry_run(files: list[Path], args: argparse.Namespace) -> dict[str, Any]:
     summary = {
         "mode": "dry-run",
         "library": str(args.library),
+        "libraries": [
+            {"stage": lib.stage, "path": str(lib.path)}
+            for lib in getattr(args, "libs", [])
+        ],
         "demos": len(files),
         "failed": failed,
         "rounds": total_rounds,
@@ -742,6 +802,7 @@ def run_demo(
     *,
     exclude_utility: bool,
     fail_fast: bool,
+    stage: str = "",
 ) -> dict[str, Any]:
     """一份 demo：扫 → 逐回合建张量 → 逐杀推理 → 写库。"""
     t0 = time.perf_counter()
@@ -791,17 +852,21 @@ def run_demo(
                         f"窗口长度 {lengths[row_i]} != {AIM_WINDOW} "
                         f"（{demo} r{cand.round_id}）")
                 p = probs[row_i, CURVE_START:CURVE_START + CURVE_FRAMES]
-                row = kill_row(cand, p)
+                row = kill_row(cand, p, stage=stage)
                 row["demo"] = demo
                 row["map"] = map_name
                 rows.append(row)
             del tensors
 
-        store.add_skips(skip_row(s, demo=demo, map_name=map_name) for s in scan.skips)
+        store.add_skips(
+            skip_row(s, demo=demo, map_name=map_name, stage=stage)
+            for s in scan.skips
+        )
         n = store.add_kills(rows)
         elapsed = time.perf_counter() - t0
         store.finish_demo(
             demo=demo,
+            stage=stage,
             csz_path=str(path),
             map_name=map_name,
             n_rounds=len(data.get("rounds") or []),
@@ -824,6 +889,7 @@ def run_demo(
         store.clear_demo(demo)
         store.finish_demo(
             demo=demo,
+            stage=stage,
             csz_path=str(path),
             map_name=map_name,
             n_rounds=n_rounds,
@@ -845,6 +911,7 @@ def run_demo(
         store.clear_demo(demo)
         store.finish_demo(
             demo=demo,
+            stage=stage,
             csz_path=str(path),
             map_name=map_name,
             n_rounds=n_rounds,
@@ -917,9 +984,14 @@ def _run_child(files: list[Path], args: argparse.Namespace) -> tuple[int, dict[s
 
     store = CurveStore(db_path)
     store.set_meta({
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "library": str(args.library),
+        "libraries": [
+            {"stage": lib.stage, "path": str(lib.path)}
+            for lib in getattr(args, "libs", [])
+        ],
+        "stages": sorted(set(args.stage_by_demo.values())),
         "tick_hz": TICK_HZ,
         "aim_window": AIM_WINDOW,
         "curve_start_col": CURVE_START,
@@ -930,7 +1002,7 @@ def _run_child(files: list[Path], args: argparse.Namespace) -> tuple[int, dict[s
         "model": info,
     })
 
-    done = store.done_demos()
+    done = store.done_demos_by_stage()
     obs = ObstructionSource(
         verify=not args.no_obs_verify,
         write_back=args.write_obs,
@@ -942,7 +1014,8 @@ def _run_child(files: list[Path], args: argparse.Namespace) -> tuple[int, dict[s
     for i, path in enumerate(files, 1):
         st = path.stat()
         demo = path.stem
-        if not args.no_resume and not args.overwrite and done.get(demo) == (
+        stage = args.stage_by_demo.get(demo, "")
+        if not args.no_resume and not args.overwrite and done.get((stage, demo)) == (
             st.st_size, st.st_mtime_ns
         ):
             print(f"[{i:>3}/{len(files)}] {demo}  skip（已算完）", flush=True)
@@ -954,6 +1027,7 @@ def _run_child(files: list[Path], args: argparse.Namespace) -> tuple[int, dict[s
                 store, runner, obs, path,
                 exclude_utility=args.exclude_utility,
                 fail_fast=args.fail_fast,
+                stage=stage,
             )
         except _Poisoned as exc:
             # `run_demo` 已经把这一份记成 error 了；这个进程的 GPU 不能再算。
@@ -1002,14 +1076,14 @@ def _child_cmd(files: list[Path], args: argparse.Namespace) -> list[str]:
     """父进程派给子进程的命令行。`--overwrite` 不转发（只有父进程删库）。"""
     # 路径都解析成绝对路径：子进程的 cwd 是仓库根目录，父进程可能在别处。
     out_dir = Path(args.out).expanduser().resolve()
-    library = Path(args.library).expanduser().resolve()
     cmd = [
         sys.executable, "-m", "experiment.aim_curve.run", "--worker",
-        "--library", str(library),
         "--out", str(out_dir),
         "--device", args.device,
         "--batch", str(args.batch),
     ]
+    for lib in getattr(args, "libs", []):
+        cmd += ["--library", lib.as_arg()]
     for flag, value in (("--weights", args.weights), ("--config", args.config)):
         if value:
             cmd += [flag, str(Path(value).expanduser().resolve())]
@@ -1033,13 +1107,14 @@ def _pending(files: list[Path], args: argparse.Namespace, db_path: Path) -> list
         return list(files)
     store = CurveStore(db_path)
     try:
-        done = store.done_demos()
+        done = store.done_demos_by_stage()
     finally:
         store.close()
     out: list[Path] = []
     for path in files:
         st = path.stat()
-        if done.get(path.stem) != (st.st_size, st.st_mtime_ns):
+        stage = args.stage_by_demo.get(path.stem, "")
+        if done.get((stage, path.stem)) != (st.st_size, st.st_mtime_ns):
             out.append(path)
     return out
 
@@ -1069,11 +1144,15 @@ def _write_summary(
         meta = store.get_meta()
         summary = store.summary()
         failed = [dict(r) for r in store.conn.execute(
-            "SELECT demo, error FROM demos WHERE status='error'"
+            "SELECT demo, stage, error FROM demos WHERE status='error'"
         )]
         skipped = [dict(r) for r in store.conn.execute(
-            "SELECT demo, error FROM demos WHERE status='skipped'"
+            "SELECT demo, stage, error FROM demos WHERE status='skipped'"
         )]
+        libraries = [
+            {"stage": lib.stage, "path": str(lib.path)}
+            for lib in getattr(args, "libs", [])
+        ]
         early = store.early_kills()
         summary["early_kills"] = len(early)
         summary["estimated_bytes_per_kill"] = (
@@ -1082,7 +1161,8 @@ def _write_summary(
         )
         summary.update({
             "mode": "run",
-            "library": str(args.library),
+            "library": libraries[0]["path"] if len(libraries) == 1 else str(args.library),
+            "libraries": libraries,
             "out": str(out_dir),
             "model": meta.get("model"),
             "curve_owner": "victim",
@@ -1209,8 +1289,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="每个 CT↔T 击杀的 2 秒对枪胜率曲线（逐 tick，SQLite 输出）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--library", default=str(DEFAULT_LIBRARY),
-                   help="库目录（里面有 csz/*.csz）或单个 .csz")
+    p.add_argument("--library", action="append", default=None,
+                   metavar="[STAGE=]LIBRARY",
+                   help="库目录（里面有 csz/*.csz）或单个 .csz；可重复。"
+                        "多库时用 stage1=... 这样的前缀标 stage；"
+                        "只给路径时从目录名里的 stage-N 推断。"
+                        f"默认 {DEFAULT_LIBRARY}")
     p.add_argument("--out", default=str(Path(__file__).resolve().parent / "out"),
                    help="输出目录（aim_curve.db / summary.json / early_kills.csv）")
     p.add_argument("--demo", action="append", default=None,
@@ -1243,14 +1327,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
-    library = Path(args.library).expanduser()
-    if not library.exists():
-        print(f"[error] 库不存在：{library}", flush=True)
-        return 2
-    files = find_csz(library)
-    if not files:
-        print(f"[error] {library} 下没有 .csz", flush=True)
-        return 2
+    libs = parse_library_args(args.library)
+    args.libs = libs
+    args.library = " + ".join(lib.as_arg() for lib in libs)
+    files: list[Path] = []
+    stage_by_demo: dict[str, str] = {}
+    for lib in libs:
+        if not lib.path.exists():
+            print(f"[error] 库不存在：{lib.path}", flush=True)
+            return 2
+        found = find_csz(lib.path)
+        if not found:
+            print(f"[error] {lib.path} 下没有 .csz", flush=True)
+            return 2
+        for path in found:
+            old = stage_by_demo.get(path.stem)
+            if old is not None and old != lib.stage:
+                print(
+                    f"[error] demo 撞名：{path.stem} 同时出现在 {old} 和 "
+                    f"{lib.stage}；合并库要求 demo 文件名全局唯一",
+                    flush=True,
+                )
+                return 2
+            stage_by_demo[path.stem] = lib.stage
+        files.extend(found)
+    args.stage_by_demo = stage_by_demo
     files = filter_demos(files, args.demo, args.limit)
     if not files:
         print("[error] --demo / --limit 过滤后没有文件", flush=True)

@@ -8,6 +8,10 @@
 
 角色映射：``python -m experiment.aim_curve.roles``
 输出：``experiment/aim_curve/out/players/players_roles.csv``。
+
+多库汇总（stage1+2+3）：``run.py`` 的 ``--library`` 可重复给（``stage1=路径``），
+输出到 ``experiment/aim_curve/out_all/``；``stage_summary`` 写 stage / 队伍 / 选手
+三张汇总和 ``validation.json``。
 """
 
 from __future__ import annotations

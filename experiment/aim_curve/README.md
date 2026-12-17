@@ -12,6 +12,9 @@ python -m experiment.aim_curve.run --demo '*inferno*' --limit 1   # 冒烟
 
 > 环境：`conda activate cs-net-v5`。脚本在仓库根目录运行（`python -m ...`），
 > 也可以 `python experiment/aim_curve/run.py`。
+>
+> **汇总版（stage1+2+3）** 在 `out_all/`；`out/` 仍是之前 stage3 单库那版，
+> 没有动。见 [§8](#8-汇总版stage1--stage2--stage3out_all)。
 
 ---
 
@@ -221,12 +224,14 @@ experiment/aim_curve/
   run.py            CLI + 扫描 + 推理 + 写库
   players.py        按选手聚合曲线 + 逐人 CSV / 图
   roles.py          从 HLTV 本地镜像抽 狙击手 / IGL / 步枪手
-  plot_all_players.py  80 人总览 + 左右排名
+  stage_summary.py  stage / 队伍 / 选手汇总、跨 stage 去重校验
+  plot_all_players.py  全部选手总览 + 左右排名
   plot_teams.py     每队 5 人一张（同样版式）
   store.py          SQLite 建表 / 写行 / summary / load_curves
   features.py       `build_round_tensors` 的镜像（显式传入遮挡，不读缓存）
   obstruction.py    `.obs` 复用 + 锚点抽检（basis 对不上时现算）
   out/              运行产物（gitignore 的目录，第一次跑时创建）
+  out_all/          stage1+2+3 汇总版产物（同样是 gitignore 的目录）
 ```
 
 `run.py` 的扫描和推理是分开的：`scan_round()` 只读原始 `alive / teams /
@@ -297,3 +302,113 @@ python -m experiment.aim_curve.plot_teams
 ```
 
 输出 `out/players/teams/<team>.png`（16 支队伍）+ `teams/README.md`。
+
+---
+
+## 8. 汇总版：stage1 + stage2 + stage3（out_all/）
+
+`out/` 是之前只跑 stage3 的单库结果；**汇总版在 `out_all/`**，目录结构沿用
+`out/`，另外多了 stage 维度的汇总与校验。`--library` 现在可以重复给：
+
+```bash
+python -m experiment.aim_curve.run ^
+  --library D:\cs-net-sgp-major-stage-1 ^
+  --library D:\cs-net-sgp-major-stage-2 ^
+  --library D:\cs-net-sgp-major-stage-3 ^
+  --out experiment/aim_curve/out_all
+
+python -m experiment.aim_curve.players ^
+  --db experiment/aim_curve/out_all/aim_curve.db ^
+  --out experiment/aim_curve/out_all/players
+```
+
+`--library` 的 stage 标签默认从目录名里的 `stage-N` 推断（这里分别是
+`stage1` / `stage2` / `stage3`），也可以显式写 `--library stage1=<路径>`。
+只给一个库时行为与以前完全一样，默认库仍是 stage3。
+
+### 8.1 数据范围（实测）
+
+| stage | demo | 回合 | 对枪曲线（kill） | 被过滤 | 早杀 | 队伍 | 选手 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| stage1 | 53 | 1100 | 7001 | 24 | 0 | 16 | 80 |
+| stage2 | 53 | 1176 | 7671 | 23 | 0 | 16 | 80 |
+| stage3 | 82 | 1808 | 11777 | 40 | 0 | 16 | 80 |
+| **合计** | **188** | **4084** | **26449** | **87** | **0** | **32 去重后** | **160 去重后** |
+
+过滤原因合计：`team_kill` 43 / `window_dead_killer` 35 / `suicide` 8 /
+`world` 1。`stage3` 的 `library.db` 有 85 条 `demo_files`，但磁盘上只有 82 个
+`.csz`（`1win-vs-mouz` 3 张图各多存了一条记录）；`run.py` 扫的是实际 `.csz`
+文件，所以每张图只算一次。
+
+### 8.2 跨 stage 去重口径
+
+* **demo**：`demos.stage` / `kills.stage` / `skips.stage` 记录每份 demo 属于哪个
+  stage；188 个 demo 来自三个库、没有跨库同名或重复内容。`validation.json` 的
+  `duplicate_demos=0`、`duplicate_kill_keys=0`、`demos_with_multiple_stages=0`、
+  `kills_with_wrong_stage=0`。
+* **队伍**：同一个队在多个 stage 的比赛是**不同的 demo**，全部保留；但汇总时
+  按规范队名合并成**一支队**（只统计一次），不把同一队按 stage 拆成多支。
+  14 支跨 stage 队伍：
+
+  | 路径 | 队伍 |
+  |---|---|
+  | stage1 → stage2 → stage3 | 100 Thieves、Ninjas in Pyjamas |
+  | stage1 → stage2 | Eternal Fire、FlyQuest、Imperial、Liquid、Lynn Vision、PARIVISION |
+  | stage2 → stage3 | 1win、Astralis、FUT、G2、Natus Vincere、Nemiga |
+
+  队名采用 HLTV 规范名：demo 元数据里的 `The One` → `1win`、`GOSH` →
+  `BC.Game`、`PVISION` → `PARIVISION`、`BB TEAM` → `BETBOOM`、
+  `Aurora Gaming` → `Aurora`、`Team Falcons` → `Falcons`、`FUT ESPORTS` → `FUT`、
+  `Team Spirit` → `Spirit`、`Team Vitality` → `Vitality`、`Nemiga Gaming` →
+  `Nemiga`、`Team Liquid` → `Liquid`、`FaZe Clan` → `FaZe`、`Imperial Esports` →
+  `Imperial`、`Lynn Vision Gaming` → `Lynn Vision`、`G2 Esports` → `G2`、
+  `9z Globant` → `9z`。
+* **选手**：同样只出一行（160 人，不是 240 行）；`players_summary_full.csv` 的
+  `n_stages` / `stages` / `n_duels_stage1..3` 记录他参加了哪些 stage、每阶段
+  多少对枪，均值曲线是全部 stage 的所有对枪合并。选手跨 stage 没有换队
+  （按 steamid + 阵容校验，都是同一队 5 人）。
+* **角色**：从用户提供的两份本地 HLTV 镜像合并（stage1+2 的
+  `26major-stage1+2-player-stats` + stage3 的 `26major-stage3-player-stats`），
+  160/160 全覆盖，0 冲突。`players_roles.csv` 的 `player` 已对齐 demo 昵称；
+  `dev1ce/device`、`NAF-FLY/NAF`、`Techno4K/Techno` 等做了别名归一。
+
+### 8.3 新增的汇总文件（都在 `out_all/`）
+
+| 文件 | 内容 |
+|---|---|
+| `summary.json` | 全量统计 + `by_stage`、去重校验、14 支跨 stage 队伍 |
+| `validation.json` | demo/kill 键重复数、stage 归属、角色覆盖、每队人数等硬校验 |
+| `players/stage_summary.csv` | 每个 stage 的 demo / 回合 / kill / 队数 / 人数 / 角色数 |
+| `players/players_summary_full.csv` | **一人一行**：总表 + team / role / n_stages / stages / n_duels_stage1..3 |
+| `players/players_stage_breakdown.csv` | **选手 × stage** 长表（240 行） |
+| `players/teams_summary.csv` | **一队一行**：跨 stage 合并后的队伍曲线与排名、stage 路径、分阶段样本 |
+| `players/team_stage_breakdown.csv` | **队伍 × stage** 长表（48 行） |
+| `players/players_rankings.csv` | 160 人的两端排名（含 team / role） |
+| `players/players_roles.csv` | 160 名选手的 role / team 映射（合并两份镜像） |
+| `players/all_players_ranked.png` | 160 人总览排名图（标题带 `stage1+2+3`） |
+| `players/teams/<team>.png` + `teams/README.md` | 32 支队伍的分图；标题/README 带 stage 路径 |
+
+`players_summary.csv` / `players_stage_breakdown.csv` 等指标口径和之前的
+`players_summary.csv` 完全一致（均值曲线的端点 = 击杀占比）。`teams_summary.csv`
+的队伍曲线是把 5 名队员的所有对枪等权汇总后按 `n_duels` 加权的均值曲线。
+`out_all/players.zip` 是 `out_all/players/` 的打包。
+
+### 8.4 汇总脚本
+
+```bash
+python -m experiment.aim_curve.stage_summary
+python -m experiment.aim_curve.plot_all_players ^
+  --players experiment/aim_curve/out_all/players/players.npz ^
+  --roles experiment/aim_curve/out_all/players/players_roles.csv ^
+  --out experiment/aim_curve/out_all/players/all_players_ranked.png ^
+  --rankings-out experiment/aim_curve/out_all/players/players_rankings.csv ^
+  --scope stage1+2+3
+python -m experiment.aim_curve.plot_teams ^
+  --players experiment/aim_curve/out_all/players/players.npz ^
+  --roles experiment/aim_curve/out_all/players/players_roles.csv ^
+  --out-dir experiment/aim_curve/out_all/players/teams
+```
+
+`stage_summary.py` 只读 `out_all/aim_curve.db` 与 `players_roles.csv`，可随时重跑
+覆盖上面五张汇总 CSV / validation。`plot_teams` 会自动读同目录的
+`teams_summary.csv` 把 stage 路径带进每张队伍图。

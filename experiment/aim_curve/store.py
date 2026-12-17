@@ -56,7 +56,7 @@ TICK_HZ = 64.0
 #: 相对最后活帧的 x 轴：`-2.0 … 0.0`，步长 1/64。
 CURVE_T = (-2.0 + np.arange(CURVE_FRAMES, dtype=np.float64) / TICK_HZ)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE TABLE IF NOT EXISTS demos (
     demo           TEXT PRIMARY KEY,
+    stage          TEXT NOT NULL DEFAULT '',
     csz_path       TEXT NOT NULL,
     map            TEXT NOT NULL,
     n_rounds       INTEGER NOT NULL DEFAULT 0,
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS demos (
 CREATE TABLE IF NOT EXISTS kills (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     demo               TEXT NOT NULL,
+    stage              TEXT NOT NULL DEFAULT '',
     map                TEXT NOT NULL,
     round_idx          INTEGER NOT NULL,
     round_id           INTEGER NOT NULL,
@@ -118,6 +120,7 @@ CREATE INDEX IF NOT EXISTS kills_map    ON kills(map);
 CREATE TABLE IF NOT EXISTS skips (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     demo          TEXT NOT NULL,
+    stage         TEXT NOT NULL DEFAULT '',
     map           TEXT NOT NULL,
     round_idx     INTEGER NOT NULL,
     round_id      INTEGER NOT NULL,
@@ -136,7 +139,7 @@ CREATE INDEX IF NOT EXISTS skips_reason ON skips(reason);
 """
 
 _KILL_COLUMNS = (
-    "demo", "map", "round_idx", "round_id",
+    "demo", "stage", "map", "round_idx", "round_id",
     "killer_slot", "victim_slot",
     "killer_name", "killer_steamid", "killer_team",
     "victim_name", "victim_steamid", "victim_team",
@@ -147,7 +150,7 @@ _KILL_COLUMNS = (
 )
 
 _SKIP_COLUMNS = (
-    "demo", "map", "round_idx", "round_id",
+    "demo", "stage", "map", "round_idx", "round_id",
     "killer_slot", "victim_slot", "killer_name", "victim_name",
     "kill_tick", "kill_seconds", "reason", "detail",
 )
@@ -170,7 +173,28 @@ class CurveStore:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA temp_store=MEMORY")
         self.conn.executescript(_SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """老 DB 原地升到 schema 2：补齐 `stage` 列（已有数据先留空）。"""
+        for table in ("demos", "kills", "skips"):
+            cols = {
+                str(r[1]) for r in self.conn.execute(f"PRAGMA table_info({table})")
+            }
+            if "stage" not in cols:
+                self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN stage TEXT NOT NULL DEFAULT ''"
+                )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS demos_stage ON demos(stage)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS kills_stage ON kills(stage)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS skips_stage ON skips(stage)"
+        )
 
     # ── meta ──────────────────────────────────────────────────────────────
 
@@ -205,6 +229,16 @@ class CurveStore:
             r["demo"]: (int(r["csz_bytes"]), int(r["csz_mtime_ns"]))
             for r in self.conn.execute(
                 "SELECT demo, csz_bytes, csz_mtime_ns FROM demos "
+                "WHERE status IN ('done', 'skipped')"
+            )
+        }
+
+    def done_demos_by_stage(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """`(stage, demo) -> (csz_bytes, csz_mtime_ns)`（多库合并时不会跨 stage 撞名）。"""
+        return {
+            (r["stage"], r["demo"]): (int(r["csz_bytes"]), int(r["csz_mtime_ns"]))
+            for r in self.conn.execute(
+                "SELECT stage, demo, csz_bytes, csz_mtime_ns FROM demos "
                 "WHERE status IN ('done', 'skipped')"
             )
         }
@@ -246,6 +280,8 @@ class CurveStore:
         payload = []
         for r in rows:
             row = {k: r.get(k) for k in _KILL_COLUMNS}
+            if not row.get("stage"):
+                row["stage"] = ""
             p = np.asarray(r["p_victim"], dtype=np.float32).reshape(-1)
             if p.size != CURVE_FRAMES:
                 raise ValueError(f"曲线长度是 {p.size}，应该是 {CURVE_FRAMES}")
@@ -263,7 +299,12 @@ class CurveStore:
         rows = list(rows)
         if not rows:
             return 0
-        payload = [{k: r.get(k) for k in _SKIP_COLUMNS} for r in rows]
+        payload = []
+        for r in rows:
+            row = {k: r.get(k) for k in _SKIP_COLUMNS}
+            if not row.get("stage"):
+                row["stage"] = ""
+            payload.append(row)
         sql = (
             f"INSERT INTO skips ({', '.join(_SKIP_COLUMNS)}) VALUES "
             f"({', '.join(':' + c for c in _SKIP_COLUMNS)})"
@@ -276,6 +317,7 @@ class CurveStore:
         self,
         *,
         demo: str,
+        stage: str = "",
         csz_path: str,
         map_name: str,
         n_rounds: int,
@@ -294,11 +336,12 @@ class CurveStore:
             self.conn.execute(
                 """
                 INSERT INTO demos (
-                    demo, csz_path, map, n_rounds, n_rounds_used, n_candidates,
+                    demo, stage, csz_path, map, n_rounds, n_rounds_used, n_candidates,
                     n_kills, n_early, n_skips, csz_bytes, csz_mtime_ns,
                     status, error, elapsed_s, created
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(demo) DO UPDATE SET
+                    stage=excluded.stage,
                     csz_path=excluded.csz_path,
                     map=excluded.map,
                     n_rounds=excluded.n_rounds,
@@ -314,7 +357,7 @@ class CurveStore:
                     elapsed_s=excluded.elapsed_s,
                     created=excluded.created
                 """,
-                (demo, csz_path, map_name, n_rounds, n_rounds_used, n_candidates,
+                (demo, stage, csz_path, map_name, n_rounds, n_rounds_used, n_candidates,
                  n_kills, n_early, n_skips, csz_bytes, csz_mtime_ns,
                  status, error, elapsed_s, _now()),
             )
@@ -343,6 +386,31 @@ class CurveStore:
         curve_bytes = q(
             "SELECT COALESCE(SUM(LENGTH(p_victim)), 0) AS b FROM kills"
         ).fetchone()["b"]
+        by_stage: dict[str, dict[str, Any]] = {}
+        for row in q(
+            "SELECT stage, COUNT(*) AS n, "
+            "COALESCE(SUM(n_rounds), 0) AS rounds, "
+            "COALESCE(SUM(n_kills), 0) AS kills, "
+            "COALESCE(SUM(n_early), 0) AS early, "
+            "COALESCE(SUM(n_skips), 0) AS skips "
+            "FROM demos GROUP BY stage ORDER BY stage"
+        ):
+            stage = str(row["stage"])
+            by_stage[stage] = {
+                "demos": int(row["n"]),
+                "rounds": int(row["rounds"]),
+                "kills": int(row["kills"]),
+                "early_kills": int(row["early"]),
+                "skips": int(row["skips"]),
+                "skip_reasons": {
+                    r["reason"]: int(r["n"])
+                    for r in q(
+                        "SELECT reason, COUNT(*) AS n FROM skips "
+                        "WHERE stage=? GROUP BY reason ORDER BY n DESC",
+                        (row["stage"],),
+                    )
+                },
+            }
         try:
             db_bytes = self.path.stat().st_size
         except OSError:
@@ -357,6 +425,7 @@ class CurveStore:
             "early_kills": int(demos["early"]),
             "skips": int(demos["skips"]),
             "skip_reasons": reasons,
+            "by_stage": by_stage,
             "curve_frames": CURVE_FRAMES,
             "curve_bytes": int(curve_bytes),
             "db_bytes": int(db_bytes),
@@ -378,6 +447,7 @@ class CurveStore:
         return [
             {
                 "demo": r["demo"],
+                "stage": r["stage"],
                 "map": r["map"],
                 "round_id": r["round_id"],
                 "killer": r["killer_name"],
@@ -414,6 +484,7 @@ class CurveStore:
 def load_curves(
     db_path: str | Path,
     *,
+    stage: Optional[str] = None,
     demo: Optional[str] = None,
     killer: Optional[str] = None,
     victim: Optional[str] = None,
@@ -422,21 +493,33 @@ def load_curves(
     """把 `kills` 读成列式 numpy，供分析直接用。
 
     返回：
-        demo, map, round_id, killer, victim, killer_team, victim_team,
+        stage, demo, map, round_id, killer, victim, killer_team, victim_team,
         kill_tick, kill_seconds, window_end_seconds, weapon, hs, dmg, late
         都是长度 N 的 list / np.ndarray；
         `p_victim` 是 `(N, 129) float32`，`p_killer = 1 - p_victim`；
         `t` 是 `(129,)`，`-2.0 … 0.0`（相对最后活帧）。
     """
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    has_stage = any(
+        str(r[1]) == "stage" for r in conn.execute("PRAGMA table_info(kills)")
+    )
     where: list[str] = []
     params: list[Any] = []
+    if stage is not None:
+        if has_stage:
+            where.append("stage=?")
+            params.append(stage)
+        else:
+            where.append("0")           # 旧库没有 stage 列
     for col, val in (("demo", demo), ("killer_name", killer),
                      ("victim_name", victim), ("map", map_name)):
         if val is not None:
             where.append(f"{col}=?")
             params.append(val)
     sql = (
-        "SELECT demo, map, round_id, killer_name, victim_name, killer_team, "
+        "SELECT demo, " + ("stage" if has_stage else "'' AS stage") +
+        ", map, round_id, killer_name, victim_name, killer_team, "
         "victim_team, kill_tick, kill_seconds, window_end_seconds, weapon, hs, "
         "dmg, late, p_victim FROM kills"
     )
@@ -444,8 +527,6 @@ def load_curves(
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY demo, round_idx, kill_tick, id"
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
     try:
         rows = list(conn.execute(sql, params))
     finally:
@@ -459,6 +540,7 @@ def load_curves(
         return [r[name] for r in rows]
 
     return {
+        "stage": col("stage"),
         "demo": col("demo"),
         "map": col("map"),
         "round_id": col("round_id"),
@@ -486,7 +568,7 @@ def write_early_kills_csv(store: CurveStore, path: str | Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.DictWriter(fh, fieldnames=[
-            "demo", "map", "round_id", "killer", "victim",
+            "demo", "stage", "map", "round_id", "killer", "victim",
             "kill_tick", "kill_seconds", "detail",
         ])
         writer.writeheader()

@@ -98,6 +98,9 @@ def _normalize_name(name: str) -> str:
 #: dev1ce 是 device 的 stylized 写法，demo 解析结果是 dev1ce。
 NAME_ALIASES = {
     _normalize_name("dev1ce"): _normalize_name("device"),
+    # stage1/2 的 demo 昵称和 HLTV 统计页写法偶尔只差一个后缀 / 大小写。
+    _normalize_name("NAF-FLY"): _normalize_name("NAF"),
+    _normalize_name("Techno4K"): _normalize_name("Techno"),
 }
 
 
@@ -198,6 +201,37 @@ def extract_roles(players_dir: Path) -> dict[str, Role]:
             source=old.source,
         )
     return by_key
+
+
+def merge_roles(*maps: dict[str, Role]) -> dict[str, Role]:
+    """合并多个 HLTV 镜像（stage1+2 / stage3）的抽取结果。
+
+    同名选手在不同 stage 的页面里可以是同一个角色；如果队伍 / 主狙 / IGL
+    三个字段有任何一个不一致，直接报错而不是随便选一份。
+    """
+    out: dict[str, Role] = {}
+    for roles in maps:
+        for role in roles.values():
+            key = _normalize_name(role.nickname)
+            old = out.get(key)
+            if old is None:
+                out[key] = role
+                continue
+            if (old.team.casefold(), old.is_awper, old.is_igl) != (
+                role.team.casefold(), role.is_awper, role.is_igl
+            ):
+                raise ValueError(
+                    f"{role.nickname!r} 在不同镜像里角色矛盾："
+                    f"{old.team}/{old.is_awper}/{old.is_igl} vs "
+                    f"{role.team}/{role.is_awper}/{role.is_igl}\n"
+                    f"  {old.source}\n  {role.source}"
+                )
+            out[key] = replace(
+                old,
+                pages=old.pages + role.pages,
+                source=old.source,
+            )
+    return out
 
 
 def load_player_names(path: Path) -> list[str]:
@@ -306,14 +340,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         prog="python -m experiment.aim_curve.roles",
         description="从 HLTV 本地镜像的选手页抽取 sniper / IGL / rifleman。",
     )
-    parser.add_argument("--site", required=True, help="镜像根目录，或 .../stats/players")
+    parser.add_argument("--site", action="append", required=True,
+                        help="镜像根目录，或 .../stats/players；可重复给多个 stage")
     parser.add_argument("--players", help="players.npz / players_summary.csv / 昵称文本，用来限定并校验名单")
     parser.add_argument("--out", default="experiment/aim_curve/out/players/players_roles.csv")
     args = parser.parse_args(argv)
 
-    players_dir = _find_players_dir(Path(args.site))
-    print(f"选手页目录：{players_dir}")
-    roles = extract_roles(players_dir)
+    roles: dict[str, Role] = {}
+    for site in args.site:
+        players_dir = _find_players_dir(Path(site))
+        print(f"选手页目录：{players_dir}")
+        roles = merge_roles(roles, extract_roles(players_dir))
     print(f"解析到 {len(roles)} 名有角色说明的选手")
 
     names = load_player_names(Path(args.players)) if args.players else None
