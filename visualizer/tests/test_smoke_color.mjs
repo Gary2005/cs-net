@@ -350,8 +350,11 @@ const nRounds = roundIds.length;
  * 烟雾团，数字对不上，还以为是渲染不稳定。所以这里比的是回合 **id**。
  */
 const selectRound = async (idx) => {
-  await evaluate(`(() => { const s = document.getElementById('round-select');
-    s.value = String(${idx}); s.dispatchEvent(new Event('change')); return true; })()`);
+  await evaluate(`(() => {
+    const btn = document.querySelector('#round-grid .round-btn[data-round="${idx}"]');
+    if (btn) btn.click();
+    return !!btn;
+  })()`);
   for (let i = 0; i < 120; i++) {
     await sleep(150);
     const ok = await evaluate(`(() => { const r = window.__v5.round;

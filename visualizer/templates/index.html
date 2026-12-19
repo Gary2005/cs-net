@@ -6,7 +6,7 @@
 <title data-i18n="doc.replay">cs-net — 可视化回放</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
 <link rel="stylesheet" href="/static/css/style.css?v=20261212c">
-<link rel="stylesheet" href="/static/css/theme.css?v=20261218a">
+<link rel="stylesheet" href="/static/css/theme.css?v=20261220b">
 
 <script type="importmap">
 {
@@ -55,11 +55,8 @@
   <!-- 这两块只有真的载入了一场比赛才有意义：没数据时「加载中…」是假话，
        下载按钮点了也只会报错。onDataReady 里再放出来。 -->
   <div id="tb-info" class="tb-info hidden">
+    <img id="map-logo" class="map-logo" alt="" hidden decoding="async">
     <span id="map-name" class="map-name">—</span>
-    <span class="sep">·</span>
-    <select id="round-select" class="round-select" disabled>
-      <option data-i18n="common.action.loading">加载中…</option>
-    </select>
     <span id="sampling-badge" class="sampling-badge">—</span>
     <span id="source-name" class="source-name"></span>
   </div>
@@ -98,6 +95,16 @@
      回放主界面
      ═══════════════════════════════════════════════════════════════════ -->
 <div id="app" class="app hidden">
+  <!-- 回合选择：一个回合一个按钮，数字 + CT/T 获胜方。16 回合以内一行，
+       更多时折成两行（30 回合就各 15 个），都在这里一眼看全。 -->
+  <section id="round-strip" class="round-strip hidden" aria-labelledby="round-strip-title">
+    <div class="round-strip-head">
+      <span id="round-strip-title" class="round-strip-title" data-i18n="replay.panel.round">回合</span>
+      <span id="round-current" class="round-current"></span>
+    </div>
+    <div id="round-grid" class="round-grid" role="group"
+         aria-label="选择回合" data-i18n-aria-label="replay.rounds.group"></div>
+  </section>
   <div id="main-container" class="main-container">
 
     <!-- 左：玩家面板 -->
@@ -126,50 +133,8 @@
 
       <div id="kill-feed" class="kill-feed"></div>
 
-      <!-- ═══════════════════════════════════════════════════════════════
-           AI 预测面板（底部的「AI 预测面板」「AI 对枪」开关打开后出现）
-
-           数据来自 /api/ai/round/<idx>（`?progress=1` 是流式的，一行一个事件）。
-           这块只放**赢面**一件事：CT / T 各自赢下这一回合的概率。开算的时候
-           同一个位置长出进度条（阶段 + 百分比 + 已用时），所以用户知道还要等
-           多久。**百分比本身也能点**：和表格里的数字一样打开整回合的胜率曲线，
-           点曲线任意一点跳到那一刻（不锁定选手，因为它不属于某一个人）。
-           选手级的五项指标在左下角的 #ai-table 里，3D 那部分在
-           ai-overlay.js 里。
-           ═══════════════════════════════════════════════════════════════ -->
-      <div id="ai-panel" class="ai-panel hidden">
-        <div class="ai-head">
-          <span class="ai-tag">AI</span>
-          <span class="ai-title" data-i18n="replay.ai.winTitle">回合胜率</span>
-          <span id="ai-state" class="ai-state"></span>
-          <!-- 用的哪两份权重：单独占一行。挤在标题那一行时 "aim 2026… · spa…"
-               会被省略号截掉，而这两串是版本管理的唯一凭据，截了就没用了。 -->
-          <span id="ai-model" class="ai-model">—</span>
-        </div>
-        <!-- 两个百分比也能点：和左下表格里的数字一样，打开整回合的胜率曲线
-             （点曲线任意一点跳到那一刻）。它们不是一个选手的指标，所以跳转
-             不锁定镜头 —— 见 main.js::toggleAiChart(-1, ...)。 -->
-        <div class="ai-win">
-          <span class="ai-side ct"><span class="ai-side-tag">CT</span>
-            <span id="ai-win-ct" class="ai-pct ct" data-metric="win_ct"
-                  role="button" tabindex="0" aria-label="CT 胜率，点击查看整回合曲线" data-i18n-aria-label="replay.ai.winCtAria">—</span></span>
-          <div class="ai-bar">
-            <i id="ai-bar-ct" class="ai-bar-ct"></i>
-            <span class="ai-bar-mid" aria-hidden="true"></span>
-          </div>
-          <span class="ai-side t">
-            <span id="ai-win-t" class="ai-pct t" data-metric="win_t"
-                  role="button" tabindex="0" aria-label="T 胜率，点击查看整回合曲线" data-i18n-aria-label="replay.ai.winTAria">—</span>
-            <span class="ai-side-tag">T</span></span>
-        </div>
-        <div id="ai-progress" class="ai-progress hidden">
-          <div class="ai-progress-track"><i id="ai-progress-fill"></i></div>
-          <div class="ai-progress-meta">
-            <span id="ai-progress-stage" class="ai-progress-stage" data-i18n="replay.ai.stage.preparing">准备…</span>
-            <span id="ai-progress-time" class="ai-progress-time">0.0 s</span>
-          </div>
-        </div>
-      </div>
+      <!-- 回合胜率面板已移到右侧栏，跟本场速览放在一起；打开 AI 开关时在
+           那里长出来，3D 视口顶部不再压一块浮层。 -->
 
       <!-- AI 选手指标：每个活着的选手一行，五个概率都在这儿。
            行顺序固定（先 CT 后 T，按槽位），不按概率排序 —— 每帧跳动的排行榜
@@ -183,7 +148,7 @@
              * 点数字 → 表格旁边长出 `#ai-chart`，画这一项整回合的曲线；点曲线上
                任意一点 = 跳到那一刻 + 锁定镜头。对枪只有 3 秒窗口，没有曲线。
 
-           顶部面板里的「CT / T 胜率」用同一张曲线卡（`aiSeriesFor` 的 win_*
+           右侧栏 AI 面板里的「CT / T 胜率」用同一张曲线卡（`aiSeriesFor` 的 win_*
            分支）：有曲线、能跳时间，但它不属于某一个人，所以跳转不锁镜头。
 
            整块 `.ai-table` 是 `pointer-events:none`（不能挡住 3D 视口的拖拽），
@@ -205,7 +170,7 @@
         <div id="ai-table-body" class="ai-table-body"></div>
       </div>
 
-      <!-- 指标曲线（点表格里的数字 / 顶部面板里的胜率打开）。canvas 由 ai-chart.js
+      <!-- 指标曲线（点表格里的数字 / 右栏 AI 面板里的胜率打开）。canvas 由 ai-chart.js
            画：整回合的概率折线 + 播放头 + 悬停游标；点任意一点 = seekTo（选手的
            曲线还会选中并跟随该选手，胜率曲线不锁镜头）。
            位置由 JS 量 `#ai-table` 算：表格正上方放得下就放上面，否则挪到右边
@@ -302,31 +267,77 @@
       </div>
     </div>
 
-    <!-- 右：数据检查面板（烟/火是重点） -->
+    <!-- 右：本场速览（详细统计、AI 回合胜率）；开发用的数据检查折进「详细信息」 -->
     <aside id="right-panel" class="panel side-panel">
-      <!-- 统计是"看比赛"用的，不属于数据检查，所以放在这一栏最上面、标题之外 -->
+      <div class="panel-title right-heading">
+        <span class="panel-title-bar"></span> <span data-i18n="replay.sidebar.title">本场速览</span>
+      </div>
+      <div id="quick-stats" class="quick-stats" aria-live="polite">
+        <div class="quick-placeholder" data-i18n="replay.sidebar.loading">正在读取本场统计…</div>
+      </div>
+
       <button id="btn-stats" class="btn-glass accent full stats-open"
               title="这一场比赛的统计数据：每人的 K / D / A / ADR，以及每个回合的击杀、死亡、造成和承受的伤害" data-i18n-title="replay.stats.open.title">
-        📊 <span data-i18n="replay.stats.open">统计</span>
+        <span data-i18n="replay.stats.open">详细统计</span>
       </button>
-      <div class="panel-title">
-        <span class="panel-title-bar accent"></span> <span data-i18n="replay.inspector.title">数据检查 · demo_extract</span>
-      </div>
 
-      <div class="inspector-section">
-        <div class="section-title" data-i18n="replay.inspector.extractTitle">提取结果</div>
-        <div id="inspector-extract" class="inspect-rows">
-          <div class="placeholder-text">—</div>
+      <!-- AI 回合胜率（底部的「AI 预测面板」「AI 对枪」开关打开后出现）。
+           数据来自 /api/ai/round/<idx>；只放赢面 + 进度条。选手级五项指标仍在
+          左下角的 #ai-table 里。百分比本身能点，打开整回合胜率曲线。 -->
+      <div id="ai-panel" class="ai-panel hidden">
+        <div class="ai-head">
+          <span class="ai-tag">AI</span>
+          <span class="ai-title" data-i18n="replay.ai.winTitle">回合胜率</span>
+          <span id="ai-state" class="ai-state"></span>
+          <span id="ai-model" class="ai-model">—</span>
+        </div>
+        <div class="ai-win">
+          <span class="ai-side ct"><span class="ai-side-tag">CT</span>
+            <span id="ai-win-ct" class="ai-pct ct" data-metric="win_ct"
+                  role="button" tabindex="0" aria-label="CT 胜率，点击查看整回合曲线" data-i18n-aria-label="replay.ai.winCtAria">—</span></span>
+          <div class="ai-bar">
+            <i id="ai-bar-ct" class="ai-bar-ct"></i>
+            <span class="ai-bar-mid" aria-hidden="true"></span>
+          </div>
+          <span class="ai-side t">
+            <span id="ai-win-t" class="ai-pct t" data-metric="win_t"
+                  role="button" tabindex="0" aria-label="T 胜率，点击查看整回合曲线" data-i18n-aria-label="replay.ai.winTAria">—</span>
+            <span class="ai-side-tag">T</span></span>
+        </div>
+        <div id="ai-progress" class="ai-progress hidden">
+          <div class="ai-progress-track"><i id="ai-progress-fill"></i></div>
+          <div class="ai-progress-meta">
+            <span id="ai-progress-stage" class="ai-progress-stage" data-i18n="replay.ai.stage.preparing">准备…</span>
+            <span id="ai-progress-time" class="ai-progress-time">0.0 s</span>
+          </div>
         </div>
       </div>
 
-      <div class="inspector-section">
-        <div class="section-title" data-i18n="replay.inspector.roundTitle">本回合</div>
-        <div id="inspector-round" class="inspect-rows">
-          <div class="placeholder-text">—</div>
+      <details id="inspector-details" class="inspector-details">
+        <summary class="inspector-toggle">
+          <span data-i18n="replay.sidebar.details">详细信息</span>
+          <svg class="inspector-chevron" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d="M5.5 7.5L10 12l4.5-4.5"/>
+          </svg>
+        </summary>
+        <div class="inspector-details-body">
+          <div class="panel-title">
+            <span class="panel-title-bar accent"></span> <span data-i18n="replay.inspector.title">数据检查 · demo_extract</span>
+          </div>
+          <div class="inspector-section">
+            <div class="section-title" data-i18n="replay.inspector.extractTitle">提取结果</div>
+            <div id="inspector-extract" class="inspect-rows">
+              <div class="placeholder-text">—</div>
+            </div>
+          </div>
+          <div class="inspector-section">
+            <div class="section-title" data-i18n="replay.inspector.roundTitle">本回合</div>
+            <div id="inspector-round" class="inspect-rows">
+              <div class="placeholder-text">—</div>
+            </div>
+          </div>
         </div>
-      </div>
-
+      </details>
     </aside>
   </div>
 
@@ -413,14 +424,31 @@
 <div id="stats-modal" class="stats-overlay hidden">
   <div class="stats-card">
     <div class="stats-head">
+      <img id="stats-map-logo" class="stats-map-logo" alt="" hidden decoding="async">
       <div class="stats-heading">
-        <span class="stats-title" id="stats-title">📊 <span data-i18n="replay.stats.title">比赛统计</span></span>
+        <span class="stats-title" id="stats-title">
+          <svg class="stats-title-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d="M3.5 16.5h13M6 13.75V9.5M10 13.75V4.75M14 13.75V7.5"/>
+          </svg>
+          <span data-i18n="replay.stats.title">比赛统计</span>
+        </span>
         <span id="stats-subtitle" class="stats-sub"></span>
       </div>
       <button id="btn-stats-share" class="stats-share"
               data-i18n-title="common.share.btn.title"
-              title="把当前这份数据导出成一张 PNG（带 logo 和项目地址）">📷 <span data-i18n="common.share.btn">分享图片</span></button>
-      <button id="btn-stats-close" class="stats-close" title="关闭（Esc）" data-i18n-title="replay.stats.close.title">✕</button>
+              title="把当前这份数据导出成一张 PNG（带 logo 和项目地址）">
+        <svg class="stats-action-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <path d="M10 12.5V3.5m0 0L6.75 6.75M10 3.5l3.25 3.25M4 10v5.5h12V10"/>
+        </svg>
+        <span data-i18n="common.share.btn">分享图片</span>
+      </button>
+      <button id="btn-stats-close" class="stats-close" title="关闭（Esc）"
+              data-i18n-title="replay.stats.close.title"
+              data-i18n-aria-label="replay.stats.close.title" aria-label="关闭（Esc）">
+        <svg class="stats-close-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <path d="M5 5l10 10M15 5L5 15"/>
+        </svg>
+      </button>
     </div>
     <div class="stats-nav">
       <div class="stats-tabs" role="tablist">
@@ -452,6 +480,6 @@
   <div id="loading-overlay-text" data-i18n="common.action.loading">加载中…</div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261218a"></script>
+<script type="module" src="/static/js/main.js?v=20261220b"></script>
 </body>
 </html>

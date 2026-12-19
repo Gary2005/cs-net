@@ -23,6 +23,13 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+function mapIconHTML(map) {
+  const name = String(map || '').trim();
+  if (!name) return '';
+  return `<img class="map-inline-icon" src="/static/assets/maps/${encodeURIComponent(name)}.png"
+    alt="" loading="lazy" onerror="this.remove()">`;
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: options.body ? { 'Content-Type': 'application/json' } : {},
@@ -171,7 +178,7 @@ function renderMaps() {
       const d = detailed[m.map_name] || {};
       return `
       <tr>
-        <td class="name">${esc(m.map_name || t('player.common.unknownMap'))}</td>
+        <td class="name"><span class="map-name-cell">${mapIconHTML(m.map_name)}${esc(m.map_name || t('player.common.unknownMap'))}</span></td>
         <td>${m.matches}</td>
         <td>${m.win_pct}%</td>
         <td>${d.kills ?? m.kills}</td>

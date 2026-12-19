@@ -635,8 +635,7 @@ const beforeSwitch = await evaluate('window.__v5.tracers.length');
 const roundCount = await evaluate('window.__v5.summary.rounds.length');
 if (roundCount > 1) {
   await evaluate(`(() => {
-    const sel = document.getElementById('round-select');
-    sel.value = '1'; sel.dispatchEvent(new Event('change'));
+    document.querySelector('#round-grid .round-btn[data-round="1"]').click();
   })()`);
   await sleep(1200);
   check('换回合后上一回合的曳光被收掉',

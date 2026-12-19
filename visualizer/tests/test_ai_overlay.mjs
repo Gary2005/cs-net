@@ -334,7 +334,8 @@ if (hit) {
   check('面板写了用的是哪份权重', panel.model.includes('aim') && panel.model.includes('spatial'),
     panel.model);
   // 权重路径写死（PINNED_WEIGHTS），悬停要能看出到底是哪个文件 —— 版本管理靠它
-  check('悬停显示具体的权重文件名', /last\.pt|best\.pt/.test(panel.modelTitle), panel.modelTitle);
+  check('悬停显示具体的权重文件名',
+    /(?:calibrated|last|best)\.pt/.test(panel.modelTitle), panel.modelTitle);
 
   // ── 左下角的选手指标表：10 行 × 5 格 ───────────────────────────────────
   check('指标表显示出来了', panel.tableHidden === false);
@@ -865,9 +866,7 @@ if (hit) {
 // 等待预算给到 5 分钟：冷回合在这台机器上能算到 ~180 s（见上面重算那段的注释），
 // 80 s 的预算会假失败 —— 这里只是等，不改变任何断言。
 await evaluate(`(() => {
-  const sel = document.getElementById('round-select');
-  sel.value = '1';
-  sel.dispatchEvent(new Event('change'));
+  document.querySelector('#round-grid .round-btn[data-round="1"]').click();
 })()`);
 let switched = false;
 for (let i = 0; i < 1200 && !switched; i++) {

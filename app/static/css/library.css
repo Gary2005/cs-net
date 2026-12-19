@@ -311,10 +311,12 @@ body {
 .src-本地    { color: #94a3b8; }
 
 .map-chip {
+  display: inline-flex; align-items: center; gap: 5px;
   font-size: 11px; font-family: var(--mono); color: var(--text);
   background: rgba(4,7,13,0.72); padding: 2px 8px; border-radius: 5px;
   border: 1px solid rgba(255,255,255,0.10);
 }
+.map-chip .map-inline-icon { width: 16px; height: 16px; }
 
 .score-line {
   display: flex; align-items: center; gap: 8px;

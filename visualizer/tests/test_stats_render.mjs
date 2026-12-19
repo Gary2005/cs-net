@@ -186,6 +186,53 @@ check('回放页起来了（#app 可见 + 玩家卡片已在）', ready);
 check('弹窗一开始是关着的',
   await evaluate(`document.getElementById('stats-modal').classList.contains('hidden')`) === true);
 
+// 右栏的本场速览和回合按钮是这一版的新入口。先等自动统计到齐（测试起点已经
+// 打过 /api/stats，正常情况下这里直接命中）。
+let quickReady = false;
+for (let i = 0; i < 80 && !quickReady; i++) {
+  await sleep(250);
+  quickReady = await evaluate(`document.querySelectorAll('#quick-stats .quick-team').length === 2`).catch(() => false);
+}
+const replayChrome = await evaluate(`(() => {
+  const buttons = [...document.querySelectorAll('#round-grid .round-btn')];
+  return {
+    quick_ready: document.querySelectorAll('#quick-stats .quick-team').length === 2,
+    quick_leaders: document.querySelectorAll('#quick-stats .quick-leader').length,
+    buttons: buttons.length,
+    winners: buttons.map((b) => b.querySelector('.round-btn-win').textContent.trim()),
+    aria: buttons.every((b) => (b.getAttribute('aria-label') || '').length > 8),
+    active: document.querySelector('#round-grid .round-btn.active')?.dataset.round,
+    pressed: document.querySelector('#round-grid .round-btn[aria-pressed="true"]')?.dataset.round,
+    old_select: !!document.getElementById('round-select'),
+    details_open: document.getElementById('inspector-details').open,
+    details_label: document.querySelector('.inspector-toggle')?.textContent.trim(),
+    ai_parent: document.getElementById('ai-panel')?.parentElement?.id,
+    stats_button: document.getElementById('btn-stats').textContent.trim(),
+    logo_loaded: (() => { const i = document.getElementById('map-logo'); return !!i && !i.hidden && i.naturalWidth > 0; })(),
+  };
+})()`);
+check('右栏自动填好本场速览（比分 + 三条本场领先）',
+  replayChrome.quick_ready && replayChrome.quick_leaders === 3, JSON.stringify(replayChrome));
+check('回合选择是一组带 CT/T 获胜方的按钮，旧的回合下拉已移除',
+  replayChrome.buttons === stats.rounds && !replayChrome.old_select
+  && replayChrome.winners.every((w) => ['CT', 'T', '—'].includes(w))
+  && replayChrome.aria && replayChrome.active === '0' && replayChrome.pressed === '0',
+  JSON.stringify(replayChrome));
+check('详细信息默认折叠，AI 回合胜率在右栏，统计按钮叫「详细统计」',
+  replayChrome.details_open === false && replayChrome.details_label === '详细信息'
+  && replayChrome.ai_parent === 'right-panel' && replayChrome.stats_button === '详细统计',
+  JSON.stringify(replayChrome));
+check('顶栏地图徽章加载成功', replayChrome.logo_loaded);
+await evaluate(`document.querySelector('.inspector-toggle').click()`);
+await sleep(100);
+const detailsShown = await evaluate(`(() => {
+  const d = document.getElementById('inspector-details');
+  return d.open && d.querySelector('.inspector-details-body').getBoundingClientRect().height > 100
+    && d.querySelector('#inspector-extract').textContent.includes('cs2.demo');
+})()`);
+check('点「详细信息」才展开提取与回合检查', detailsShown === true);
+await evaluate(`document.querySelector('.inspector-toggle').click()`);
+
 // 真点一下按钮（不是直接调 openStats()：验的是那根线接没接上）
 await evaluate(`document.getElementById('btn-stats').click()`);
 let opened = false;
@@ -312,6 +359,8 @@ const rounds = await evaluate(`(() => {
     round_cols: m0 ? m0.querySelectorAll('th.round-col').length : 0,
     active_cols: body.querySelectorAll('th.round-col.active').length,
     active_round: m0?.querySelector('th.round-col.active')?.dataset.roundCol,
+    active_cells: body.querySelectorAll('.stats-matrix td.round-cell.active').length,
+    active_cell_round: body.querySelector('.stats-matrix td.round-cell.active')?.dataset.roundCell,
     metric_tabs: [...body.querySelectorAll('.stats-metric-tab')].map(b => b.textContent.trim()),
     metric_active: body.querySelector('.stats-metric-tab.active')?.textContent.trim() || '',
     round_detail_rows: document.querySelectorAll('#stats-round-detail tbody tr:not(.team-row)').length,
@@ -333,6 +382,9 @@ check(`矩阵的回合列数 == 这场比赛的回合数（${stats.rounds}）`,
 check('正在回放的那一回合只在一张矩阵里被标出来',
   rounds.active_cols === 1 && rounds.active_round === '0',
   `active=${rounds.active_cols} round=${rounds.active_round}`);
+check('当前回合的整列也跟着列头高亮',
+  rounds.active_cells === nPlayers && rounds.active_cell_round === '0',
+  `cells=${rounds.active_cells} round=${rounds.active_cell_round}`);
 check('单回合明细：回合号一个回合一个，默认标着当前回放回合',
   rounds.chips === stats.rounds && rounds.chip_active === '1'
   && rounds.chips_in_detail === true && rounds.round_detail_rows === nPlayers,
@@ -341,17 +393,19 @@ check('单回合明细：回合号一个回合一个，默认标着当前回放�
 
 // 换回合之后高亮要跟着动 —— 这是唯一"开着弹窗还能操作回放"的路径
 await evaluate(`(() => {
-  const sel = document.getElementById('round-select');
-  sel.value = '4';
-  sel.dispatchEvent(new Event('change'));
+  document.querySelector('#round-grid .round-btn[data-round="4"]').click();
 })()`);
 await sleep(2500);
 const follow = await evaluate(`(() => ({
   col: document.querySelector('th.round-col.active')?.dataset.roundCol,
+  cell_round: document.querySelector('.stats-matrix td.round-cell.active')?.dataset.roundCell,
+  active_cells: document.querySelectorAll('.stats-matrix td.round-cell.active').length,
   chip: document.querySelector('.round-chip.active')?.textContent.trim(),
   caption: document.querySelector('#stats-round-detail .stats-note')?.textContent || '',
 }))()`);
-check('换回合之后高亮跟着走（第 5 回合那一列）', follow.col === '4', JSON.stringify(follow));
+check('换回合之后高亮跟着走（第 5 回合那一列）',
+  follow.col === '4' && follow.cell_round === '4' && follow.active_cells === nPlayers,
+  JSON.stringify(follow));
 // 明细没有自己的"选中回合"，它跟的就是回放：列头高亮、明细那排数字、表标题三者同步
 check('明细的回合号 / 表标题也跟着换到第 5 回合',
   follow.chip === '5' && follow.caption.includes('第 5 回合'), JSON.stringify(follow));
@@ -411,7 +465,7 @@ await evaluate(`document.querySelectorAll('#stats-body .round-chips .round-chip'
 await sleep(2500);
 const after = await evaluate(`(() => ({
   hidden: document.getElementById('stats-modal').classList.contains('hidden'),
-  round: document.getElementById('round-select').value,
+  round: document.querySelector('#round-grid .round-btn[aria-pressed="true"]')?.dataset.round,
   chip: document.querySelector('#stats-body .round-chips .round-chip.active')?.textContent.trim(),
   col: document.querySelector('th.round-col.active')?.dataset.roundCol,
   caption: document.querySelector('#stats-round-detail .stats-note')?.textContent || '',
@@ -427,7 +481,7 @@ await evaluate(`document.querySelectorAll('th.round-col')[2].click()`);
 await sleep(2500);
 const colClick = await evaluate(`(() => ({
   hidden: document.getElementById('stats-modal').classList.contains('hidden'),
-  round: document.getElementById('round-select').value,
+  round: document.querySelector('#round-grid .round-btn[aria-pressed="true"]')?.dataset.round,
   chip: document.querySelector('#stats-body .round-chips .round-chip.active')?.textContent.trim(),
 }))()`);
 check('点矩阵列头 = 同一个动作（跳第 3 回合，弹窗不关，明细跟着换）',
@@ -485,7 +539,7 @@ await evaluate(`document.querySelector('#stats-body .econ-round[data-round-col="
 await sleep(2500);
 const econClick = await evaluate(`(() => ({
   hidden: document.getElementById('stats-modal').classList.contains('hidden'),
-  round: document.getElementById('round-select').value,
+  round: document.querySelector('#round-grid .round-btn[aria-pressed="true"]')?.dataset.round,
   active_col: document.querySelector('#stats-body .econ-round.active')?.dataset.roundCol,
   detail_round: document.getElementById('stats-economy-round')?.textContent.includes('第 5 回合'),
   active_tab: document.querySelector('.stats-subtab.active')?.textContent.trim(),

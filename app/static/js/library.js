@@ -19,6 +19,14 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/** 地图名旁边的小徽章；没有图就不占位，左右两边都回到纯文字。 */
+function mapIconHTML(map) {
+  const name = String(map || '').trim();
+  if (!name) return '';
+  return `<img class="map-inline-icon" src="/static/assets/maps/${encodeURIComponent(name)}.png"
+    alt="" loading="lazy" onerror="this.remove()">`;
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: options.body ? { 'Content-Type': 'application/json' } : {},
@@ -348,7 +356,7 @@ function cardHTML(d) {
       <div class="hero-top">
         <input type="checkbox" class="card-check" data-check="${d.id}" ${sel ? 'checked' : ''}>
         <span class="src-badge src-${esc(d.source || '本地')}">${esc(sourceText(d.source || '本地'))}</span>
-        ${d.map_name ? `<span class="map-chip">${esc(d.map_name)}</span>` : ''}
+        ${d.map_name ? `<span class="map-chip">${mapIconHTML(d.map_name)}${esc(d.map_name)}</span>` : ''}
       </div>
       <div class="hero-bottom">${scoreHTML(d)}</div>
     </div>
@@ -432,7 +440,7 @@ function rowHTML(d) {
     <div class="row-thumb">${thumbHTML(d)}</div>
     <div class="row-main">
       <div class="line1">
-        <span class="map">${map ? esc(map) : '—'}</span>
+        <span class="map">${map ? `${mapIconHTML(map)}${esc(map)}` : '—'}</span>
         ${scoreHTML2}
       </div>
       <div class="line2">${namesHTML}</div>

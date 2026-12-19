@@ -768,6 +768,235 @@ body { background: var(--ink-0); }
 .econ-item b { color: var(--t3); font-family: var(--mono); font-size: 9px; font-weight: 400; }
 .econ-none { color: var(--t3); }
 
+/* ── 统计弹窗 · 可读性整理 v3 ─────────────────────────────────────────────
+   弹窗是拿来做判断的，不是放大的仪表盘。这里把操作区和内容区的间距拉开，
+   表格正文与说明文字抬到可读字号；逐回合矩阵和 AI 表吃满可用宽度，当前
+   回合的整列也跟着列头一起亮起来。 */
+
+.stats-card { width: min(1440px, calc(100vw - 40px)); }
+.stats-head { align-items: center; gap: 16px; padding: 22px 26px 14px; }
+.stats-heading { gap: 6px; }
+.stats-title { display: flex; align-items: center; gap: 9px; font-size: 21px; line-height: 1.25; }
+.stats-title-icon {
+  flex: none; width: 18px; height: 18px; color: var(--stat-rating);
+  fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.stats-sub { color: var(--t2); font-size: var(--fs-2); line-height: 1.45; font-variant-numeric: tabular-nums; }
+.stats-share {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; font-size: var(--fs-2); line-height: 1.25;
+}
+.stats-action-icon {
+  flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+}
+.stats-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+}
+.stats-close-icon {
+  width: 15px; height: 15px; fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linecap: round;
+}
+.stats-nav { gap: 0 22px; padding: 0 26px; }
+.stats-tab { padding: 9px 1px 11px; font-size: 13.5px; }
+.stats-subtab { padding: 6px 12px; font-size: 12.5px; }
+.stats-body { padding: 24px 26px 30px; gap: 26px; }
+.stats-block > .section-title { margin-bottom: 12px; color: var(--t2); font-size: 13px; font-weight: 600; }
+.stats-body .section-title::before { height: 12px; opacity: 1; }
+.stats-note { color: var(--t2); font-size: 12px; line-height: 1.65; }
+
+.stats-table { font-size: 12.5px; }
+.stats-body .stats-table th { color: var(--t2); }
+.stats-body .stats-table td { line-height: 1.4; }
+.stats-team-grid { gap: 16px; }
+.stats-team-card { padding: 16px 18px 9px; }
+.stats-team-card-head { gap: 9px; margin-bottom: 7px; }
+.stats-team-name { font-size: 13.5px; }
+.stats-team-side { color: var(--t2); font-size: 12px; }
+.stats-body .stats-team-table th, .stats-body .stats-team-table td { padding: 7px 6px; font-size: 12.5px; }
+.stats-body .stats-team-table th:first-child, .stats-body .stats-team-table td:first-child { padding-left: 8px; }
+.stats-body .stats-team-table th:last-child, .stats-body .stats-team-table td:last-child { padding-right: 8px; }
+.stats-body .stats-summary-full th, .stats-body .stats-summary-full td { padding: 8px 10px; }
+.stats-body .stats-detail th, .stats-body .stats-detail td { padding: 7px 10px; }
+
+.stats-highlight-head { color: var(--t2); font-size: 12px; }
+.stats-highlight-grid { gap: 12px; }
+.stats-highlight { padding: 13px 16px 12px 18px; }
+.stats-highlight-top { flex-direction: column; align-items: flex-start; gap: 5px; }
+.stats-highlight-top span { color: var(--t2); font-size: var(--fs-2); line-height: 1.35; }
+.stats-highlight-top strong { font-size: 24px; line-height: 1.05; }
+.stats-highlight-name { margin-top: 6px; font-size: 12.5px; line-height: 1.45; }
+
+.stats-body .stats-ai { width: 100%; }
+.stats-body .stats-ai th, .stats-body .stats-ai td { padding: 7px 10px; }
+.stats-body .stats-table-scroll,
+.stats-body .stats-team-scroll,
+.stats-body .stats-matrix-scroll,
+.stats-body .econ-scroll { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
+.stats-body .stats-matrix { width: 100%; font-size: 11.5px; }
+.stats-body .stats-matrix th, .stats-body .stats-matrix td { padding: 6px 4px; }
+.stats-body .stats-matrix th.round-col { min-width: 30px; font-size: 11px; }
+.stats-body .stats-matrix td.round-cell { min-width: 30px; }
+.stats-body .stats-matrix td.rname { min-width: 116px; max-width: 150px; padding-left: 10px; }
+.stats-body .stats-matrix thead th:first-child { padding-left: 10px; }
+.stats-body .stats-matrix td.sum, .stats-body .stats-matrix th:last-child {
+  min-width: 52px; padding-right: 8px; padding-left: 8px;
+}
+#stats-body .stats-matrix td.round-cell.active {
+  color: var(--t1); background: rgba(184, 177, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(184, 177, 255, 0.12), inset 0 -1px 0 rgba(184, 177, 255, 0.12);
+}
+.stats-body .round-chip { min-width: 26px; padding: 4px 7px; font-size: 11px; }
+.stats-body .stats-rounds-head { margin-bottom: 12px; }
+
+/* 经济页的标签很多，单位不需要抢正文，但必须在 1440 宽下读得出来。 */
+.econ-type-chips { gap: 4px; }
+.econ-type-chip { padding: 5px 6px; font-size: 11px; }
+.econ-type-chip b { font-size: 12px; }
+.econ-type-unit, .econ-type-wins { font-size: 10px; }
+.econ-team-avg span { color: var(--t2); font-size: 12px; }
+.econ-yaxis { font-size: 10.5px; }
+.econ-round-tags .econ-type-tag { font-size: 10px; }
+.econ-round-no { font-size: 10.5px; }
+.econ-round-teamvalue small { font-size: 10.5px; }
+.econ-loadout-table { font-size: 12px; }
+.econ-loadout-table th, .econ-loadout-table td { padding: 6px 8px; }
+.econ-item { font-size: 11px; }
+.econ-item b { font-size: 10px; }
+.econ-win { font-size: 10.5px; }
+
+/* ── 地图徽章 / 回合按钮 / 右栏速览 ─────────────────────────────────────── */
+
+.map-logo { flex: none; width: 30px; height: 30px; object-fit: contain; }
+.map-logo[hidden], .stats-map-logo[hidden] { display: none !important; }
+.stats-map-logo { flex: none; width: 42px; height: 42px; object-fit: contain; }
+
+.round-strip {
+  flex: none; display: flex; align-items: flex-start; gap: 14px;
+  padding: 8px 22px 9px;
+  background: var(--ink-1);
+  border-bottom: 1px solid var(--rule);
+}
+.round-strip-head {
+  flex: none; display: flex; flex-direction: column; gap: 3px;
+  width: 52px; padding-top: 4px;
+}
+.round-strip-title { color: var(--t3); font-size: var(--fs-1); line-height: 1.2; }
+.round-current {
+  color: var(--t2); font-family: var(--mono); font-size: var(--fs-1);
+  line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.round-grid {
+  flex: 1; min-width: 0; display: grid; gap: 4px;
+  grid-template-columns: repeat(var(--round-cols, 12), minmax(0, 1fr));
+}
+.round-btn {
+  --winner: var(--t3);
+  position: relative; display: flex; align-items: center; justify-content: space-between;
+  gap: 4px; min-width: 0; height: 31px;
+  padding: 3px 7px 3px 10px;
+  border: 1px solid var(--rule); border-radius: 4px;
+  background: var(--ink-0); color: var(--t2);
+  font-family: var(--mono); cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.round-btn::before {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  border-radius: 3px 0 0 3px; background: var(--winner); opacity: 0.78;
+}
+.round-btn.ct { --winner: var(--ct); }
+.round-btn.t { --winner: var(--tt); }
+.round-btn:hover { background: var(--ink-2); border-color: var(--rule-strong); color: var(--t1); }
+.round-btn.active {
+  background: var(--ink-2); border-color: var(--t1); color: var(--t1);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+.round-btn.active::before { opacity: 1; }
+.round-btn:focus-visible { outline: 2px solid var(--t1); outline-offset: 2px; }
+.round-btn-no { font-size: 12px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.round-btn-win {
+  flex: none; padding: 2px 4px; border: 1px solid currentColor; border-radius: 3px;
+  color: var(--winner); font-size: 9px; font-weight: 700; line-height: 1;
+}
+.round-btn.none .round-btn-win { color: var(--t3); border-color: var(--rule); }
+
+.right-heading { margin-bottom: 10px; }
+.quick-stats { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.quick-placeholder { color: var(--t3); font-size: var(--fs-2); line-height: 1.6; padding: 4px 0; }
+.quick-placeholder:not(.error)::before {
+  content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 7px;
+  border: 1px solid var(--t3); border-top-color: var(--stat-rating);
+  border-radius: 50%; vertical-align: -1px; animation: quick-spin 0.9s linear infinite;
+}
+@keyframes quick-spin { to { transform: rotate(360deg); } }
+.quick-placeholder.error { color: var(--warn); }
+.quick-teams { display: flex; flex-direction: column; gap: 4px; }
+.quick-team {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  padding: 6px 8px; border: 1px solid var(--rule); border-radius: 5px;
+  background: var(--ink-0);
+}
+.quick-team-name {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0;
+  color: var(--t1); font-size: var(--fs-2); font-weight: 600; white-space: nowrap;
+}
+.quick-team-name i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
+.quick-team.ct .quick-team-name i { background: var(--ct); }
+.quick-team.t .quick-team-name i { background: var(--tt); }
+.quick-team-side { flex: none; color: var(--t3); font-size: 10.5px; }
+.quick-team-score {
+  margin-left: auto; font-family: var(--mono); font-size: 18px; font-weight: 600;
+  line-height: 1; color: var(--t1); font-variant-numeric: tabular-nums;
+}
+.quick-team.ct .quick-team-score { color: var(--ct); }
+.quick-team.t .quick-team-score { color: var(--tt); }
+.quick-leaders { display: flex; flex-direction: column; }
+.quick-leader {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline;
+  gap: 7px; padding: 5px 0; border-bottom: 1px solid var(--rule);
+}
+.quick-leader:last-child { border-bottom: 0; }
+.quick-leader-label { color: var(--t3); font-size: var(--fs-1); white-space: nowrap; }
+.quick-leader-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--t2); font-size: 11.5px;
+}
+.quick-leader-value { color: var(--t1); font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.stats-open {
+  display: flex; align-items: center; justify-content: center;
+  margin: 0 0 12px; min-height: 32px; padding: 6px 12px;
+  font-size: var(--fs-2);
+}
+
+.inspector-details { border-top: 1px solid var(--rule); }
+.inspector-toggle {
+  display: flex; align-items: center; gap: 7px; list-style: none;
+  padding: 8px 0 7px; color: var(--t2); font-size: var(--fs-2);
+  font-weight: 600; cursor: pointer; user-select: none;
+}
+.inspector-toggle::-webkit-details-marker { display: none; }
+.inspector-toggle:hover { color: var(--t1); }
+.inspector-toggle:focus-visible { outline: 2px solid var(--t1); outline-offset: 3px; border-radius: 2px; }
+.inspector-chevron {
+  width: 15px; height: 15px; margin-left: auto;
+  fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s;
+}
+.inspector-details[open] .inspector-chevron { transform: rotate(180deg); }
+.inspector-details-body { padding-top: 7px; }
+.inspector-details-body > .panel-title { margin-bottom: 12px; }
+
+/* 回合胜率搬进右栏后不再覆盖 3D 视口，也不再穿透鼠标。 */
+#right-panel .ai-panel {
+  position: static; inset: auto; transform: none; width: auto; z-index: auto;
+  margin: 0 0 12px; padding: 10px 12px 11px; border-radius: 8px;
+  background: var(--ink-0); box-shadow: none; backdrop-filter: none;
+  pointer-events: auto;
+}
+#right-panel .ai-panel .ai-head { gap: 6px; }
+
 @media (max-width: 1080px) {
   .stats-team-grid { grid-template-columns: 1fr; }
   .stats-highlight-grid { grid-template-columns: 1fr; }
@@ -797,4 +1026,18 @@ body { background: var(--ink-0); }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
+}
+
+@media (max-width: 900px) {
+  .round-strip { gap: 10px; padding-left: 14px; padding-right: 14px; }
+  .round-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .round-strip { flex-wrap: wrap; gap: 6px; }
+  .round-strip-head { flex-direction: row; align-items: baseline; gap: 8px; width: 100%; padding-top: 0; }
+  .round-grid { flex-basis: 100%; grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .stats-map-logo { width: 34px; height: 34px; }
+}
+@media (max-width: 520px) {
+  .round-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }

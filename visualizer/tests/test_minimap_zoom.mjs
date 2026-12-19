@@ -527,9 +527,7 @@ if (!smokeRound) {
   skip('小地图里的烟被压暗', '这场比赛没有烟');
 } else {
   await evaluate(`(() => {
-    const sel = document.getElementById('round-select');
-    sel.value = '${smokeRound.idx}';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#round-grid .round-btn[data-round="${smokeRound.idx}"]').click();
     return true;
   })()`);
   let roundReady = false;

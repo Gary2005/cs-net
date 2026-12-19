@@ -119,6 +119,16 @@ function escHtml(s) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+/** 地图徽章：文件不存在时把图片藏掉，地图名文字仍保留。 */
+function setMapLogo(img, map) {
+  if (!img) return;
+  img.onerror = () => { img.hidden = true; };
+  const name = String(map || '').trim();
+  if (!name) { img.hidden = true; img.removeAttribute('src'); return; }
+  img.hidden = false;
+  img.src = `/static/assets/maps/${encodeURIComponent(name)}.png`;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // 粒子背景
 // ═══════════════════════════════════════════════════════════════════════
@@ -177,6 +187,7 @@ function initParticles() {
 let loadedSource = '';
 let activeRoundIdx = 0;
 let roundLoadSeq = 0;
+let roundSummaries = [];
 /**
  * 本回合的开火事件（`events.sound` 里 `ty === "fire"`，按 tick 升序）。
  * 有精确 tick，所以能一发一发地生成曳光。老 `.csz` 没有这个字段 → null，
@@ -443,6 +454,8 @@ function onDataReady(summary) {
   // 换了一场比赛：上一场的统计和那个弹窗都不算数了。缓存清掉，下次开弹窗
   // 会重新拉 /api/stats（服务端那边换了会话自然也是新的一份）。
   statsPayload = null;
+  statsLoadSeq++;
+  statsLoading = false;
   statsView = 'overview';
   statsMetric = 'kills';
   // AI 统计是另一条请求：序号 +1 让还没回来的那条结果直接作废（服务端会自己
@@ -461,11 +474,13 @@ function onDataReady(summary) {
   $('empty').classList.add('hidden');
   $('app').classList.remove('hidden');
 
-  // 顶栏右侧那一排（地图 / 回合 / 采样 / 下载）只有真有数据时才成立
+  // 顶栏右侧那一排（地图 / 采样 / 下载）只有真有数据时才成立
   $('tb-info').classList.remove('hidden');
   $('btn-download').classList.remove('hidden');
 
   $('map-name').textContent = summary.map || 'unknown';
+  setMapLogo($('map-logo'), summary.map);
+  setMapLogo($('stats-map-logo'), '');
   $('source-name').textContent = loadedSource;
   $('sampling-badge').textContent = summary.sampling || '';
 
@@ -480,18 +495,9 @@ function onDataReady(summary) {
     showToast(t('replay.toast.mapFail'), true);
   });
 
-  // 回合下拉
-  const sel = $('round-select');
-  sel.disabled = false;
-  sel.innerHTML = '';
-  (summary.rounds || []).forEach((r, i) => {
-    const opt = document.createElement('option');
-    opt.value = String(i);
-    opt.textContent = t('replay.round.option', { n: i + 1, samples: r.sample_count });
-    sel.appendChild(opt);
-  });
-
+  renderRoundPicker(summary.rounds || []);
   renderExtractionInspector(summary);
+  renderQuickStats(null);
 
   showLoading(false);
   showToast(t('replay.toast.loaded', {
@@ -501,14 +507,64 @@ function onDataReady(summary) {
     fire: summary.totals.fire,
   }));
 
+  // 顺手把传统统计拉好：右栏的「本场速览」马上就能用，打开详细统计时不用等。
+  loadStats();
+
   // 第一回合
   setRound(0);
 }
 
+/** 一个回合按钮的可访问名称：数字和胜方都在纸面上，不能只靠颜色。 */
+function roundButtonLabel(r, i) {
+  const w = r && (r.winner === 'CT' || r.winner === 'T') ? r.winner : '';
+  if (!w) return t('replay.rounds.ariaUnknown', { n: i + 1 });
+  return t('replay.rounds.aria', {
+    n: i + 1, winner: w, seconds: Math.max(0, Math.round(Number(r.duration) || 0)),
+  });
+}
+
+/** 回合按钮网格：最多一行 16 个；更多就平分两行（24 → 12+12，30 → 15+15）。 */
+function renderRoundPicker(rounds) {
+  roundSummaries = Array.isArray(rounds) ? rounds : [];
+  const grid = $('round-grid');
+  const strip = $('round-strip');
+  if (!grid || !strip) return;
+  if (!roundSummaries.length) {
+    grid.innerHTML = '';
+    strip.classList.add('hidden');
+    return;
+  }
+  const cols = roundSummaries.length <= 16
+    ? roundSummaries.length : Math.ceil(roundSummaries.length / 2);
+  grid.style.setProperty('--round-cols', String(cols));
+  grid.innerHTML = roundSummaries.map((r, i) => {
+    const w = r.winner === 'CT' || r.winner === 'T' ? r.winner : '';
+    const cls = w === 'CT' ? 'ct' : w === 'T' ? 't' : 'none';
+    const label = roundButtonLabel(r, i);
+    return `<button type="button" class="round-btn ${cls}" data-round="${i}"
+      aria-pressed="false" aria-label="${escHtml(label)}" title="${escHtml(label)}">
+      <span class="round-btn-no">${String(i + 1).padStart(2, '0')}</span>
+      <span class="round-btn-win">${w || '—'}</span>
+    </button>`;
+  }).join('');
+  strip.classList.remove('hidden');
+}
+
+/** 只换选中态，不重建按钮（快速连点时按钮不会丢焦点）。 */
+function paintRoundPicker(idx) {
+  for (const btn of document.querySelectorAll('#round-grid .round-btn')) {
+    const on = Number(btn.dataset.round) === Number(idx);
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
+  const total = roundSummaries.length;
+  const now = $('round-current');
+  if (now) now.textContent = total ? `${Number(idx) + 1} / ${total}` : '';
+}
+
 async function setRound(idx) {
   const seq = ++roundLoadSeq;
-  const sel = $('round-select');
-  if (sel) sel.value = String(idx);
+  paintRoundPicker(idx);
   showLoading(true, t('replay.load.round', { n: idx + 1 }));
   try {
     const round = await loadRound(idx);
@@ -665,6 +721,8 @@ function renderRoundInspector() {
 
 /** 传统统计。换比赛时清掉（onDataReady），下次开弹窗重新拉。 */
 let statsPayload = null;
+let statsLoading = false;
+let statsLoadSeq = 0;
 /** AI 统计。同上，但**切到 AI 页签才拉**。 */
 let aiStatsPayload = null;
 let aiStatsError = null;
@@ -816,15 +874,24 @@ function switchStatsTab(tab) {
 }
 
 async function loadStats() {
+  if (statsLoading) return;
+  const seq = ++statsLoadSeq;
+  statsLoading = true;
   try {
     const res = await fetch('/api/stats');
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+    if (seq !== statsLoadSeq) return;
     statsPayload = data;
+    renderQuickStats(data);
     renderStats();
   } catch (err) {
+    if (seq !== statsLoadSeq) return;
+    renderQuickStats(null, err);
     $('stats-body').innerHTML =
       `<div class="placeholder-text">${t('replay.stats.loadFail', { msg: escHtml(err.message) })}</div>`;
+  } finally {
+    if (seq === statsLoadSeq) statsLoading = false;
   }
 }
 
@@ -982,9 +1049,9 @@ function teamOverviewTable(team) {
   </section>`;
 }
 
-/** 只从本场已有的合计里取最高项，不写主观结论。 */
-function statsHighlights(players) {
-  if (!players.length) return '';
+/** 只从本场已有的合计里取最高项，不写主观结论。详情弹窗和右栏速览共用。 */
+function statsLeaderItems(players) {
+  if (!players.length) return [];
   const items = [
     { key: 'rating', label: t('replay.stats.highlight.rating'), accent: 'rating',
       fmt: (p) => Number(p.rating).toFixed(2) },
@@ -993,21 +1060,60 @@ function statsHighlights(players) {
     { key: 'first_kills', label: t('replay.stats.highlight.firstKills'), accent: 'first-kills',
       fmt: (p) => String(Number(p.first_kills) || 0) },
   ];
-  const cards = items.map((item) => {
+  return items.map((item) => {
     const best = [...players]
       .filter((p) => Number.isFinite(Number(p[item.key])))
       .sort((a, b) => Number(b[item.key]) - Number(a[item.key])
         || Number(b.rating) - Number(a.rating) || Number(a.idx) - Number(b.idx))[0];
-    if (!best) return '';
+    if (!best) return null;
+    return {
+      label: item.label, accent: item.accent, value: item.fmt(best),
+      name: best.name || `P${best.idx + 1}`,
+    };
+  }).filter(Boolean);
+}
+
+function statsHighlights(players) {
+  const leaders = statsLeaderItems(players);
+  if (!leaders.length) return '';
+  const cards = leaders.map((item) => {
     return `<div class="stats-highlight accent-${item.accent}">
       <div class="stats-highlight-top">
-        <span>${escHtml(item.label)}</span><strong>${escHtml(item.fmt(best))}</strong>
+        <span>${escHtml(item.label)}</span><strong>${escHtml(item.value)}</strong>
       </div>
-      <div class="stats-highlight-name">${escHtml(best.name || `P${best.idx + 1}`)}</div>
+      <div class="stats-highlight-name">${escHtml(item.name)}</div>
     </div>`;
   }).join('');
   return `<div class="stats-highlight-head">${t('replay.stats.highlight.title')}</div>
     <div class="stats-highlight-grid">${cards}</div>`;
+}
+
+/** 右栏的本场速览：比分 + 三条本场领先。数据来自同一份 /api/stats。 */
+function renderQuickStats(s, err = null) {
+  const host = $('quick-stats');
+  if (!host) return;
+  if (!s) {
+    host.innerHTML = err
+      ? `<div class="quick-placeholder error" title="${escHtml(err.message || String(err))}">`
+        + `${t('replay.sidebar.loadFail')}</div>`
+      : `<div class="quick-placeholder">${t('replay.sidebar.loading')}</div>`;
+    return;
+  }
+  const teams = statsTeamOrder(s).map((team) => {
+    const cls = statsTeamClass(team);
+    return `<div class="quick-team ${cls}">
+      <span class="quick-team-name"><i aria-hidden="true"></i>${escHtml(statsTeamLabel(team))}</span>
+      <span class="quick-team-side">${escHtml(statsTeamSide(team))}</span>
+      <b class="quick-team-score">${escHtml(team.score ?? '—')}</b>
+    </div>`;
+  }).join('');
+  const leaders = statsLeaderItems(s.players || []).map((item) => `<div class="quick-leader">
+      <span class="quick-leader-label">${escHtml(item.label)}</span>
+      <span class="quick-leader-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
+      <b class="quick-leader-value">${escHtml(item.value)}</b>
+    </div>`).join('');
+  host.innerHTML = `<div class="quick-teams">${teams}</div>
+    <div class="quick-leaders">${leaders}</div>`;
 }
 
 function statsOverviewBody(s, teams) {
@@ -1034,7 +1140,7 @@ function matrixTable(s, teams, key) {
       const cells = rounds.map((r) => {
         const v = (r[key] || [])[p.idx] || 0;
         total += v;
-        return `<td class="${v ? '' : 'zero'}">${v}</td>`;
+        return `<td class="round-cell${v ? '' : ' zero'}" data-round-cell="${r.idx}">${v}</td>`;
       }).join('');
       const name = p.name || `P${p.idx + 1}`;
       return `<tr><td class="rname ${cls}" title="${escHtml(name)}">`
@@ -1464,10 +1570,12 @@ function aiBody(s, teams) {
   return `
     <div class="stats-block">
       <div class="section-title">${t('replay.stats.ai.title')}<span class="hint">${t('replay.stats.ai.sub')}</span></div>
-      <table class="stats-table stats-ai">
-        <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
-        <tbody>${body}</tbody>
-      </table>
+      <div class="stats-table-scroll">
+        <table class="stats-table stats-ai">
+          <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
       <div class="stats-note">${meta.join(' · ')}</div>
     </div>
     <div class="stats-block">
@@ -1509,6 +1617,7 @@ function switchStatsView(view) {
 function renderStats() {
   const s = statsPayload;
   if (!s) return;
+  setMapLogo($('stats-map-logo'), s.map);
   const teams = statsTeamOrder(s);
   const nPlayers = (s.players || []).length;
   const scores = (s.teams || []).map((team) => Number(team.score));
@@ -1563,10 +1672,10 @@ function paintAiRoundDetail() {
     return statsTeamHead(team, AI_COLS.length + 1) + rows;
   }).join('');
   host.innerHTML = roundCaption(rounds[idx])
-    + `<table class="stats-table stats-ai">
+    + `<div class="stats-table-scroll"><table class="stats-table stats-ai">
         <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
         <tbody>${body}</tbody>
-      </table>`;
+      </table></div>`;
   paintAiRoundKills(idx);
 }
 
@@ -1628,7 +1737,7 @@ function paintAiRoundKills(idx) {
       <td class="num">${Number.isFinite(pWin) ? aiPct(pWin) : '—'}</td>
     </tr>`;
   }).join('');
-  host.innerHTML = `<table class="stats-table stats-ai stats-kills">
+  host.innerHTML = `<div class="stats-table-scroll"><table class="stats-table stats-ai stats-kills">
       <thead><tr>
         <th>${t('replay.stats.ai.killTime')}</th>
         <th>${t('replay.stats.ai.killer')}</th>
@@ -1637,7 +1746,7 @@ function paintAiRoundKills(idx) {
         <th>${t('replay.stats.ai.killDifficultyCol')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table></div>`;
 }
 
 /** 把"当前回合"在弹窗里标出来。弹窗开着时换回合也会跟着动。 */
@@ -1659,6 +1768,9 @@ function markActiveStatsColumn() {
 function paintActiveRound(idx) {
   $('stats-modal')?.querySelectorAll('[data-round-col]').forEach((el) => {
     el.classList.toggle('active', Number(el.dataset.roundCol) === idx);
+  });
+  $('stats-modal')?.querySelectorAll('[data-round-cell]').forEach((el) => {
+    el.classList.toggle('active', Number(el.dataset.roundCell) === idx);
   });
 }
 
@@ -2691,7 +2803,7 @@ function updateAllVisuals() {
 
   updateAimRays(playerStates);
   updatePlayerPanelFrame();
-  // AI 预测：插值 + 3D 覆盖层 + 顶部面板。没有数据时它只是把开关对应的东西藏掉。
+  // AI 预测：插值 + 3D 覆盖层 + 右栏 AI 面板。没有数据时它只是把开关对应的东西藏掉。
   updateAiFrame(playerStates);
 }
 
@@ -2707,7 +2819,7 @@ function updateAllVisuals() {
 //
 //   1. 按 `currentSampleIdx` 在相邻两个预测点之间**线性插值**，60 fps 的画面
 //      就不会一跳一跳；"是谁"这种量（对枪的两个人）没法插值，取最近的点。
-//   2. 顶部面板 = 赢面（+ 进度条）；左下表格 = 每个选手的五项概率。
+//   2. 右栏 AI 面板 = 赢面（+ 进度条）；左下表格 = 每个选手的五项概率。
 //   3. 3D 覆盖层（ai-overlay.js）= 只有对枪弧线（只在死前 3 秒里出现）。
 //   4. 表格上的交互：悬停表头看释义（`#ai-tip`）、点名字跳人（复用卡片那套
 //      选中 + 跟随）、点数字看整回合曲线（ai-chart.js，点曲线上任意一点 =
@@ -3286,7 +3398,7 @@ function updateAiProgress(analyzing) {
 }
 
 /**
- * 顶部面板：**只放赢面** + 进度条。
+ * 右栏 AI 面板：**只放赢面** + 进度条。
  *
  * 只开了「AI 对枪」时面板照样出现（进度条总得有地方显示），但加上
  * `progress-only` 把赢面那行藏掉 —— 那个开关本来就没要 win_ct。
@@ -3420,7 +3532,7 @@ function updateAiTable(frame, playerStates) {
   }
 }
 
-/** 每帧：插值 → 3D 覆盖层 + 顶部面板 + 左下表格 + 曲线上的播放头。 */
+/** 每帧：插值 → 3D 覆盖层 + 右栏 AI 面板 + 左下表格 + 曲线上的播放头。 */
 function updateAiFrame(playerStates) {
   const frame = aiFrameAt(currentSampleIdx);
   // 3D 里只有对枪弧线；存活率、下一杀 / 下一死这些都在左下表格里。
@@ -3520,7 +3632,12 @@ function bindEvents() {
   $('btn-next-round').addEventListener('click', () => {
     if (activeRoundIdx < totalRounds - 1) setRound(activeRoundIdx + 1);
   });
-  $('round-select').addEventListener('change', (e) => setRound(parseInt(e.target.value)));
+  $('round-grid').addEventListener('click', (e) => {
+    const btn = e.target.closest('.round-btn');
+    if (!btn) return;
+    const idx = Number(btn.dataset.round);
+    if (Number.isInteger(idx) && idx !== activeRoundIdx) setRound(idx);
+  });
 
   // 重置视角 = 退出第一人称（如果有）并回到默认 orbit 机位
   $('btn-reset-cam').addEventListener('click', () => {
@@ -3697,8 +3814,7 @@ function bindEvents() {
     if (aiChart && aiChart.state.open) aiChart.place();
   });
 
-  // ── 顶部面板的胜率：同一张曲线卡，不锁镜头 ─────────────────────────────
-  // 两个数字是 `.ai-panel` 里**唯一**接鼠标的元素（面板本身 pointer-events:none）。
+  // ── 右栏 AI 面板的胜率：同一张曲线卡，不锁镜头 ─────────────────────────
   const aiWin = document.querySelector('#ai-panel .ai-win');
   aiWin?.addEventListener('pointerover', (e) => {
     const el = e.target.closest('.ai-pct[data-metric]');
