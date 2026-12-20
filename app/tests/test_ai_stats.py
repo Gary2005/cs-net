@@ -543,7 +543,7 @@ def test_routes() -> None:
              "filename": "b.dem", "total_rounds": 2, "csz_path": "",
              "error_msg": "源文件不存在"},
         ]
-        stats_api.demo_trad_stats = lambda csz, refresh=False, progress=None: fake_stats
+        stats_api.demo_trad_stats = lambda csz, refresh=False, progress=None, demo_id=None: fake_stats
         try:
             r = client.get("/api/library/players/id0/stats")
             check("玩家传统统计 → 200", r.status_code == 200, str(r.status_code))

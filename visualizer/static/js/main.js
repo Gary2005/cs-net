@@ -6,7 +6,7 @@
  *   2. 逐 tick 平滑回放玩家（切回合时按需拉那一回合的紧凑载荷）
  *   3. 画**真实烟雾体素**和**真实火焰格子**
  *
- * 另外把 `app/ai` 的两份模型预测画到场景里（只有对枪弧线，数字在左下表格），见
+ * 另外把 `app/ai` 的两份模型预测画到场景里（只有对枪弧线，数字在右栏表格），见
  * ai-overlay.js 和本文件「AI 预测」那一段。旧的路径预测 / 低概率扫描那套
  * 依赖 demo_parser 的东西已经删干净了。
  */
@@ -100,10 +100,33 @@ function fmtInt(n) {
   return (n == null) ? '—' : Number(n).toLocaleString('en-US');
 }
 
+/** $1,250 / $4,750；队伍平均值保留服务器给的一位小数，整数项不带小数。 */
+function fmtMoney(n) {
+  return (n == null || !Number.isFinite(Number(n)))
+    ? '—' : '$' + Number(n).toLocaleString('en-US');
+}
+
+/** 坐标轴刻度：$8k / $1.5k；不要带小数零的 $4.0k。 */
+function fmtMoneyShort(n) {
+  const v = Number(n) || 0;
+  if (v >= 1000) return '$' + (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k';
+  return '$' + Math.round(v);
+}
+
 /** 转义要插进 innerHTML 的文本（选手名是 demo 给的，可能有 < & 之类）。 */
 function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** 地图徽章：文件不存在时把图片藏掉，地图名文字仍保留。 */
+function setMapLogo(img, map) {
+  if (!img) return;
+  img.onerror = () => { img.hidden = true; };
+  const name = String(map || '').trim();
+  if (!name) { img.hidden = true; img.removeAttribute('src'); return; }
+  img.hidden = false;
+  img.src = `/static/assets/maps/${encodeURIComponent(name)}.png`;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -164,6 +187,7 @@ function initParticles() {
 let loadedSource = '';
 let activeRoundIdx = 0;
 let roundLoadSeq = 0;
+let roundSummaries = [];
 /**
  * 本回合的开火事件（`events.sound` 里 `ty === "fire"`，按 tick 升序）。
  * 有精确 tick，所以能一发一发地生成曳光。老 `.csz` 没有这个字段 → null，
@@ -430,6 +454,10 @@ function onDataReady(summary) {
   // 换了一场比赛：上一场的统计和那个弹窗都不算数了。缓存清掉，下次开弹窗
   // 会重新拉 /api/stats（服务端那边换了会话自然也是新的一份）。
   statsPayload = null;
+  statsLoadSeq++;
+  statsLoading = false;
+  statsView = 'overview';
+  statsMetric = 'kills';
   // AI 统计是另一条请求：序号 +1 让还没回来的那条结果直接作废（服务端会自己
   // 算完并写进磁盘缓存，不白跑）
   aiStatsPayload = null;
@@ -446,11 +474,13 @@ function onDataReady(summary) {
   $('empty').classList.add('hidden');
   $('app').classList.remove('hidden');
 
-  // 顶栏右侧那一排（地图 / 回合 / 采样 / 下载）只有真有数据时才成立
+  // 顶栏右侧那一排（地图 / 采样 / 下载）只有真有数据时才成立
   $('tb-info').classList.remove('hidden');
   $('btn-download').classList.remove('hidden');
 
   $('map-name').textContent = summary.map || 'unknown';
+  setMapLogo($('map-logo'), summary.map);
+  setMapLogo($('stats-map-logo'), '');
   $('source-name').textContent = loadedSource;
   $('sampling-badge').textContent = summary.sampling || '';
 
@@ -465,18 +495,9 @@ function onDataReady(summary) {
     showToast(t('replay.toast.mapFail'), true);
   });
 
-  // 回合下拉
-  const sel = $('round-select');
-  sel.disabled = false;
-  sel.innerHTML = '';
-  (summary.rounds || []).forEach((r, i) => {
-    const opt = document.createElement('option');
-    opt.value = String(i);
-    opt.textContent = t('replay.round.option', { n: i + 1, samples: r.sample_count });
-    sel.appendChild(opt);
-  });
-
+  renderRoundPicker(summary.rounds || []);
   renderExtractionInspector(summary);
+  renderQuickStats(null);
 
   showLoading(false);
   showToast(t('replay.toast.loaded', {
@@ -486,14 +507,64 @@ function onDataReady(summary) {
     fire: summary.totals.fire,
   }));
 
+  // 顺手把传统统计拉好：右栏的「本场速览」马上就能用，打开详细统计时不用等。
+  loadStats();
+
   // 第一回合
   setRound(0);
 }
 
+/** 一个回合按钮的可访问名称：数字和胜方都在纸面上，不能只靠颜色。 */
+function roundButtonLabel(r, i) {
+  const w = r && (r.winner === 'CT' || r.winner === 'T') ? r.winner : '';
+  if (!w) return t('replay.rounds.ariaUnknown', { n: i + 1 });
+  return t('replay.rounds.aria', {
+    n: i + 1, winner: w, seconds: Math.max(0, Math.round(Number(r.duration) || 0)),
+  });
+}
+
+/** 回合按钮网格：最多一行 16 个；更多就平分两行（24 → 12+12，30 → 15+15）。 */
+function renderRoundPicker(rounds) {
+  roundSummaries = Array.isArray(rounds) ? rounds : [];
+  const grid = $('round-grid');
+  const strip = $('round-strip');
+  if (!grid || !strip) return;
+  if (!roundSummaries.length) {
+    grid.innerHTML = '';
+    strip.classList.add('hidden');
+    return;
+  }
+  const cols = roundSummaries.length <= 16
+    ? roundSummaries.length : Math.ceil(roundSummaries.length / 2);
+  grid.style.setProperty('--round-cols', String(cols));
+  grid.innerHTML = roundSummaries.map((r, i) => {
+    const w = r.winner === 'CT' || r.winner === 'T' ? r.winner : '';
+    const cls = w === 'CT' ? 'ct' : w === 'T' ? 't' : 'none';
+    const label = roundButtonLabel(r, i);
+    return `<button type="button" class="round-btn ${cls}" data-round="${i}"
+      aria-pressed="false" aria-label="${escHtml(label)}" title="${escHtml(label)}">
+      <span class="round-btn-no">${String(i + 1).padStart(2, '0')}</span>
+      <span class="round-btn-win">${w || '—'}</span>
+    </button>`;
+  }).join('');
+  strip.classList.remove('hidden');
+}
+
+/** 只换选中态，不重建按钮（快速连点时按钮不会丢焦点）。 */
+function paintRoundPicker(idx) {
+  for (const btn of document.querySelectorAll('#round-grid .round-btn')) {
+    const on = Number(btn.dataset.round) === Number(idx);
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
+  const total = roundSummaries.length;
+  const now = $('round-current');
+  if (now) now.textContent = total ? `${Number(idx) + 1} / ${total}` : '';
+}
+
 async function setRound(idx) {
   const seq = ++roundLoadSeq;
-  const sel = $('round-select');
-  if (sel) sel.value = String(idx);
+  paintRoundPicker(idx);
   showLoading(true, t('replay.load.round', { n: idx + 1 }));
   try {
     const round = await loadRound(idx);
@@ -650,6 +721,8 @@ function renderRoundInspector() {
 
 /** 传统统计。换比赛时清掉（onDataReady），下次开弹窗重新拉。 */
 let statsPayload = null;
+let statsLoading = false;
+let statsLoadSeq = 0;
 /** AI 统计。同上，但**切到 AI 页签才拉**。 */
 let aiStatsPayload = null;
 let aiStatsError = null;
@@ -662,6 +735,10 @@ let aiStatsSeq = 0;
 
 /** 当前页签：'trad' | 'ai'。关掉弹窗再打开时保留（用户刚才看的是哪一页）。 */
 let statsTab = 'trad';
+/** 传统页签内的视图：概览 → 对枪细节 → 逐回合 → 经济。AI 页签不使用这一层。 */
+let statsView = 'overview';
+/** 逐回合视图当前展示的那一张矩阵（击杀 / 死亡 / 造成伤害 / 承受伤害）。 */
+let statsMetric = 'kills';
 // 单回合明细没有自己的"选中回合"了：它永远显示 `activeRoundIdx`，也就是正在
 // 回放的那一回合。点明细上方的回合号 = 跳回放（和矩阵表头同一个动作），所以
 // 一个回合只有一个真相，不存在"选择器说 5、回放停在 3"这种两套状态。
@@ -772,6 +849,7 @@ function openStats() {
     renderStats();
     return;
   }
+  syncStatsSubnav(false);
   $('stats-body').innerHTML = `<div class="placeholder-text">${t('replay.stats.loading')}</div>`;
   loadStats();
 }
@@ -796,15 +874,24 @@ function switchStatsTab(tab) {
 }
 
 async function loadStats() {
+  if (statsLoading) return;
+  const seq = ++statsLoadSeq;
+  statsLoading = true;
   try {
     const res = await fetch('/api/stats');
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+    if (seq !== statsLoadSeq) return;
     statsPayload = data;
+    renderQuickStats(data);
     renderStats();
   } catch (err) {
+    if (seq !== statsLoadSeq) return;
+    renderQuickStats(null, err);
     $('stats-body').innerHTML =
       `<div class="placeholder-text">${t('replay.stats.loadFail', { msg: escHtml(err.message) })}</div>`;
+  } finally {
+    if (seq === statsLoadSeq) statsLoading = false;
   }
 }
 
@@ -880,14 +967,22 @@ function statsTeamClass(team) {
   return team.side0 === 'CT' ? 'ct' : team.side0 === 'T' ? 't' : '';
 }
 
-function statsTeamHead(team, colspan) {
-  const cls = statsTeamClass(team);
-  const side = team.side0 === 'CT' ? t('replay.stats.side.ctStart')
+function statsTeamSide(team) {
+  return team.side0 === 'CT' ? t('replay.stats.side.ctStart')
     : team.side0 === 'T' ? t('replay.stats.side.tStart') : t('replay.stats.side.unknown');
+}
+
+function statsTeamLabel(team) {
   // 「队伍 A / B」是服务端 stats.py 给的 label（数据），显示时翻一层：英文界面
   // 不该在这一行冒中文。认不出的 label 原样显示。
-  const label = team.label === '队伍 A' ? t('replay.stats.teamA')
+  return team.label === '队伍 A' ? t('replay.stats.teamA')
     : team.label === '队伍 B' ? t('replay.stats.teamB') : team.label;
+}
+
+function statsTeamHead(team, colspan) {
+  const cls = statsTeamClass(team);
+  const side = statsTeamSide(team);
+  const label = statsTeamLabel(team);
   return `<tr class="team-row ${cls}"><td colspan="${colspan}">${escHtml(label)}`
     + `<span class="dim"> · ${side} · ${team.score} ${t('replay.stats.points')}</span></td></tr>`;
 }
@@ -918,6 +1013,154 @@ function summaryTable(teams) {
   }).join('');
 }
 
+/**
+ * 概览的紧凑选手榜：一队一张卡，只留最先要比较的几列。
+ * 完整的 13 列合计表在「对枪细节」里，不把宽表直接堆到默认视图。
+ */
+function teamOverviewTable(team) {
+  const cls = statsTeamClass(team);
+  const label = statsTeamLabel(team);
+  const side = statsTeamSide(team);
+  const rows = team.rows.map((p) => {
+    const rcls = p.rating >= 1.05 ? ' good' : p.rating < 0.9 ? ' bad' : '';
+    return `<tr>${statsNameCell(p, cls)}
+      <td>${p.kills}</td><td>${p.deaths}</td><td>${p.assists}</td>
+      <td>${p.kd}</td><td>${p.adr}</td><td class="key">${p.kast_pct}%</td>
+      <td class="rating${rcls}">${p.rating}</td>
+    </tr>`;
+  }).join('');
+  return `<section class="stats-team-card ${cls}">
+    <header class="stats-team-card-head">
+      <span class="stats-team-name">${escHtml(label)}</span>
+      <span class="stats-team-side">${escHtml(side)}</span>
+      <span class="stats-team-score">${team.score ?? '—'}</span>
+    </header>
+    <div class="stats-team-scroll">
+      <table class="stats-table stats-team-table">
+        <thead><tr>
+          <th>${t('replay.stats.player')}</th>
+          <th>K</th><th>D</th><th>A</th><th>K/D</th><th>ADR</th>
+          ${tipTh(t('replay.stats.col.kast'), 'replay.stats.tip.kast')}
+          ${tipTh(t('replay.stats.col.rating'), 'replay.stats.tip.rating')}
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+/** 只从本场已有的合计里取最高项，不写主观结论。详情弹窗和右栏速览共用。 */
+function statsLeaderItems(players) {
+  if (!players.length) return [];
+  const items = [
+    { key: 'rating', label: t('replay.stats.highlight.rating'), accent: 'rating',
+      fmt: (p) => Number(p.rating).toFixed(2) },
+    { key: 'adr', label: t('replay.stats.highlight.adr'), accent: 'adr',
+      fmt: (p) => Number(p.adr).toFixed(1) },
+    { key: 'first_kills', label: t('replay.stats.highlight.firstKills'), accent: 'first-kills',
+      fmt: (p) => String(Number(p.first_kills) || 0) },
+  ];
+  return items.map((item) => {
+    const best = [...players]
+      .filter((p) => Number.isFinite(Number(p[item.key])))
+      .sort((a, b) => Number(b[item.key]) - Number(a[item.key])
+        || Number(b.rating) - Number(a.rating) || Number(a.idx) - Number(b.idx))[0];
+    if (!best) return null;
+    return {
+      label: item.label, accent: item.accent, value: item.fmt(best),
+      name: best.name || `P${best.idx + 1}`,
+    };
+  }).filter(Boolean);
+}
+
+function statsHighlights(players) {
+  const leaders = statsLeaderItems(players);
+  if (!leaders.length) return '';
+  const cards = leaders.map((item) => {
+    return `<div class="stats-highlight accent-${item.accent}">
+      <div class="stats-highlight-top">
+        <span>${escHtml(item.label)}</span><strong>${escHtml(item.value)}</strong>
+      </div>
+      <div class="stats-highlight-name">${escHtml(item.name)}</div>
+    </div>`;
+  }).join('');
+  return `<div class="stats-highlight-head">${t('replay.stats.highlight.title')}</div>
+    <div class="stats-highlight-grid">${cards}</div>`;
+}
+
+/** 右栏传统数据小面板的一队：队伍分组行 + 5 名选手的合计数据。 */
+function quickTeamRows(team) {
+  const cls = statsTeamClass(team);
+  const rows = team.rows.map((p) => {
+    const name = p.name || `P${p.idx + 1}`;
+    const rating = Number(p.rating);
+    const rcls = rating >= 1.05 ? ' good' : rating < 0.9 ? ' bad' : '';
+    const one = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(1) : '—');
+    return `<tr class="quick-player ${cls}" data-player="${p.idx}">
+      <td class="quick-player-name"><div class="quick-player-inner"><i aria-hidden="true"></i><span title="${escHtml(name)}">${escHtml(name)}</span></div></td>
+      <td>${p.kills}/${p.deaths}/${p.assists}</td>
+      <td>${one(p.adr)}</td>
+      <td>${one(p.hs_pct)}%</td>
+      <td class="quick-rating${rcls}">${Number.isFinite(rating) ? rating.toFixed(2) : '—'}</td>
+    </tr>`;
+  }).join('');
+  return `<tr class="quick-team-row ${cls}"><th colspan="5" scope="rowgroup">
+      <span class="quick-team-tag"><i aria-hidden="true"></i>${escHtml(statsTeamLabel(team))}</span>
+      <span class="quick-team-side">${escHtml(statsTeamSide(team))}</span>
+    </th></tr>${rows}`;
+}
+
+/**
+ * 右栏的本场速览：比分 + 传统数据小面板（每人 K/D/A、ADR、爆头率、评分）。
+ * 数据来自同一份 /api/stats；三条「本场领先」留在详细统计的概览里，不再重复。
+ */
+function renderQuickStats(s, err = null) {
+  const host = $('quick-stats');
+  if (!host) return;
+  if (!s) {
+    host.innerHTML = err
+      ? `<div class="quick-placeholder error" title="${escHtml(err.message || String(err))}">`
+        + `${t('replay.sidebar.loadFail')}</div>`
+      : `<div class="quick-placeholder">${t('replay.sidebar.loading')}</div>`;
+    return;
+  }
+  const ordered = statsTeamOrder(s);
+  const teams = ordered.map((team) => {
+    const cls = statsTeamClass(team);
+    return `<div class="quick-team ${cls}">
+      <span class="quick-team-name"><i aria-hidden="true"></i>${escHtml(statsTeamLabel(team))}</span>
+      <span class="quick-team-side">${escHtml(statsTeamSide(team))}</span>
+      <b class="quick-team-score">${escHtml(team.score ?? '—')}</b>
+    </div>`;
+  }).join('');
+  const rows = ordered.map(quickTeamRows).join('');
+  const roster = rows ? `<div class="quick-roster">
+      <div class="quick-roster-head">
+        <span id="quick-roster-title">${escHtml(t('replay.sidebar.trad'))}</span>
+        <span class="quick-roster-hint">${escHtml(t('replay.stats.matchTotal'))}</span>
+      </div>
+      <table class="quick-table" aria-labelledby="quick-roster-title">
+        <thead><tr>
+          <th scope="col">${escHtml(t('replay.stats.player'))}</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.kdaTip'))}">${escHtml(t('replay.sidebar.kda'))}</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.adrTip'))}">ADR</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.hsTip'))}">${escHtml(t('replay.stats.hs'))}</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.ratingTip'))}">${escHtml(t('replay.stats.col.rating'))}</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>` : '';
+  host.innerHTML = `<div class="quick-teams">${teams}</div>
+    ${roster}`;
+}
+
+function statsOverviewBody(s, teams) {
+  return `<div class="stats-overview">
+    <div class="stats-team-grid">${teams.map(teamOverviewTable).join('')}</div>
+    ${statsHighlights(s.players || [])}
+  </div>`;
+}
+
 /** 一张矩阵：行 = 选手，列 = 回合，最右是合计。 */
 function matrixTable(s, teams, key) {
   const label = (STATS_METRICS.find(([k]) => k === key) || [key, key])[1];
@@ -935,7 +1178,7 @@ function matrixTable(s, teams, key) {
       const cells = rounds.map((r) => {
         const v = (r[key] || [])[p.idx] || 0;
         total += v;
-        return `<td class="${v ? '' : 'zero'}">${v}</td>`;
+        return `<td class="round-cell${v ? '' : ' zero'}" data-round-cell="${r.idx}">${v}</td>`;
       }).join('');
       const name = p.name || `P${p.idx + 1}`;
       return `<tr><td class="rname ${cls}" title="${escHtml(name)}">`
@@ -1014,7 +1257,8 @@ function roundCaption(r) {
     + `<span class="dim">${w} · ${r.duration}s</span></div>`;
 }
 
-function tradBody(s, teams) {
+/** 对枪与完整合计：默认概览不把 13 列宽表直接铺出来，需要时才进这一层。 */
+function tradDuelBody(s, teams) {
   // 平台把赛前热身也录进 demo 时（5E 就是），热身击杀曾经算进第一回合，
   // K/D 因此偏高。服务端现在把它们剔掉了，这里明说剔掉了多少 —— 否则用户
   // 只会看到"这里的 K/D 和对战平台对不上"，而不知道该信哪个。
@@ -1023,30 +1267,44 @@ function tradBody(s, teams) {
     : '';
   return `
     <div class="stats-block">
-      <div class="section-title">${t('replay.stats.matchTotal')}</div>
-      <table class="stats-table stats-summary">
-        <thead><tr>
-          <th>${t('replay.stats.player')}</th><th>K</th><th>D</th><th>A</th><th>+/-</th><th>K/D</th>
-          <th>ADR</th><th>KPR</th>
-          <th ${tipAttr('replay.stats.tip.kast')} class="key">${t('replay.stats.col.kast')}%</th>
-          <th ${tipAttr('replay.stats.tip.rating')} class="key">${t('replay.stats.col.rating')}</th>
-          <th>${t('replay.stats.hs')}</th><th>${t('replay.stats.damage')}</th><th>${t('replay.stats.damageTaken')}</th>
-        </tr></thead>
-        <tbody>${summaryTable(teams)}</tbody>
-      </table>
-      ${warm}
-      <div class="stats-note">${t('replay.stats.note')}</div>
-    </div>
-    <div class="stats-block">
       <div class="section-title">${t('replay.stats.extra')}<span class="hint">${t('replay.stats.extraHint')}</span></div>
-      ${detailTable(s, teams, -1)}
+      <div class="stats-table-scroll">${detailTable(s, teams, -1)}</div>
       <div class="stats-note">${t('replay.stats.extraNote')}</div>
     </div>
     <div class="stats-block">
-      <div class="section-title">${t('replay.stats.rounds')}<span class="hint">${t('replay.stats.roundsHint')}</span></div>
-      <div class="stats-grid">
-        ${STATS_METRICS.map(([key]) => matrixTable(s, teams, key)).join('')}
+      <div class="section-title">${t('replay.stats.matchTotal')}<span class="hint">${t('replay.stats.fullSummaryHint')}</span></div>
+      <div class="stats-table-scroll">
+        <table class="stats-table stats-summary stats-summary-full">
+          <thead><tr>
+            <th>${t('replay.stats.player')}</th><th>K</th><th>D</th><th>A</th><th>+/-</th><th>K/D</th>
+            <th>ADR</th><th>KPR</th>
+            <th ${tipAttr('replay.stats.tip.kast')} class="key">${t('replay.stats.col.kast')}%</th>
+            <th ${tipAttr('replay.stats.tip.rating')} class="key">${t('replay.stats.col.rating')}</th>
+            <th>${t('replay.stats.hs')}</th><th>${t('replay.stats.damage')}</th><th>${t('replay.stats.damageTaken')}</th>
+          </tr></thead>
+          <tbody>${summaryTable(teams)}</tbody>
+        </table>
       </div>
+      ${warm}
+      <div class="stats-note">${t('replay.stats.note')}</div>
+    </div>
+  `;
+}
+
+/** 逐回合：一次只看一张矩阵；四个指标用一组按钮切换，不把页面拉长四倍。 */
+function tradRoundsBody(s, teams) {
+  const key = STATS_METRICS.some(([k]) => k === statsMetric) ? statsMetric : 'kills';
+  const metricButtons = STATS_METRICS.map(([k, label]) =>
+    `<button type="button" class="stats-metric-tab${k === key ? ' active' : ''}"`
+    + ` data-stats-metric="${k}" aria-pressed="${k === key}">${escHtml(label)}</button>`
+  ).join('');
+  return `
+    <div class="stats-block">
+      <div class="stats-rounds-head">
+        <div class="section-title">${t('replay.stats.rounds')}<span class="hint">${t('replay.stats.roundsHint')}</span></div>
+        <div class="stats-metric-tabs" role="group" aria-label="${escHtml(t('replay.stats.metricGroup'))}">${metricButtons}</div>
+      </div>
+      ${matrixTable(s, teams, key)}
     </div>
     <div class="stats-block">
       <div class="stats-detail-head">
@@ -1055,6 +1313,252 @@ function tradBody(s, teams) {
       </div>
       <div id="stats-round-detail"></div>
     </div>`;
+}
+
+// ── 经济：回合分类 + 装备价值时间线 ─────────────────────────────────────────
+//
+// 服务端 `stats.economy` 给的是「回合开局每队人均装备价值」和按五档算好的
+// 分类。前端不重算价格或门槛：门槛和价目表版本也从响应里读，别让 JS 和
+// Python 各有一份会漂移的价目表。
+
+const ECON_DISPLAY_TYPES = ['full', 'half', 'force', 'eco', 'pistol'];
+const ECON_TYPE_KEYS = {
+  pistol: 'replay.stats.economy.type.pistol',
+  eco: 'replay.stats.economy.type.eco',
+  force: 'replay.stats.economy.type.force',
+  half: 'replay.stats.economy.type.half',
+  full: 'replay.stats.economy.type.full',
+};
+
+function econTypeLabel(type) {
+  if (type === 'pistol') return t('replay.stats.economy.type.pistol');
+  if (type === 'eco') return t('replay.stats.economy.type.eco');
+  if (type === 'force') return t('replay.stats.economy.type.force');
+  if (type === 'half') return t('replay.stats.economy.type.half');
+  if (type === 'full') return t('replay.stats.economy.type.full');
+  return '—';
+}
+
+function econTypeTag(type) {
+  if (!ECON_TYPE_KEYS[type]) return '';
+  return `<span class="econ-type-tag econ-type-${type}">${escHtml(econTypeLabel(type))}</span>`;
+}
+
+function tradEconomySummary(e, teams) {
+  const totalsByTeam = new Map((e.totals || []).map((row) => [Number(row.team), row]));
+  return teams.map((team) => {
+    const cls = statsTeamClass(team);
+    const totals = totalsByTeam.get(Number(team.idx)) || {avg_value: 0, types: {}};
+    const chips = ECON_DISPLAY_TYPES.map((type) => {
+      const bucket = (totals.types || {})[type] || {rounds: 0, wins: 0};
+      return `<span class="econ-type-chip econ-type-${type}">
+        <span class="econ-type-name">${escHtml(econTypeLabel(type))}</span>
+        <b>${Number(bucket.rounds) || 0}</b>
+        <span class="econ-type-unit">${escHtml(t('replay.stats.economy.roundsUnit'))}</span>
+        ${(Number(bucket.rounds) || 0) ? `<span class="econ-type-wins">${escHtml(
+          t('replay.stats.economy.wins', {
+            w: Number(bucket.wins) || 0, n: Number(bucket.rounds) || 0,
+          }),
+        )}</span>` : ''}
+      </span>`;
+    }).join('');
+    return `<div class="stats-team-card econ-team-card ${cls}">
+      <div class="econ-team-head">
+        <div class="econ-team-id">
+          <span class="stats-team-name">${escHtml(statsTeamLabel(team))}</span>
+          <span class="stats-team-side">${escHtml(statsTeamSide(team))}</span>
+        </div>
+        <div class="econ-team-avg">
+          <b>${fmtMoney(totals.avg_value)}</b>
+          <span>${t('replay.stats.economy.avg')}</span>
+        </div>
+      </div>
+      <div class="econ-type-chips">${chips}</div>
+    </div>`;
+  }).join('');
+}
+
+function tradEconomyTimeline(e, teams) {
+  const rounds = e.rounds || [];
+  const teamMetas = teams.slice(0, 2).map((team) => ({
+    idx: Number(team.idx), cls: statsTeamClass(team), label: statsTeamLabel(team),
+  }));
+  let maxRaw = 0;
+  for (const r of rounds) {
+    for (const t of r.teams || []) maxRaw = Math.max(maxRaw, Number(t.avg) || 0);
+  }
+  const maxValue = Math.max(8000, Math.ceil(maxRaw / 2000) * 2000);
+  // 五条线能读出台阶，又不至于像网格噪声：0 / 25% / 50% / 75% / 100%。
+  const fractions = [0, 0.25, 0.5, 0.75, 1];
+  const axis = fractions.map((f) => `<span style="top:${(1 - f) * 100}%">${
+    escHtml(fmtMoneyShort(maxValue * f))
+  }</span>`).join('');
+  const grid = fractions.map((f) => `<i style="bottom:${f * 100}%"></i>`).join('');
+
+  const columns = rounds.map((r) => {
+    const byTeam = new Map((r.teams || []).map((t) => [Number(t.team), t]));
+    const entries = teamMetas.map((m) => byTeam.get(m.idx) || {avg: 0, buy_type: null});
+    const bars = entries.map((entry, ti) => {
+      const pct = Math.min(100, Math.max(0, (Number(entry.avg) || 0) / maxValue * 100));
+      const height = entry.avg > 0 ? Math.max(1.5, pct) : 0;
+      return `<span class="econ-bar ${teamMetas[ti].cls}" style="height:${height}%"></span>`;
+    }).join('');
+    const tags = entries.map((entry, ti) =>
+      `<span class="econ-round-tag">
+        <i class="econ-mini-team ${teamMetas[ti].cls}"></i>
+        <span class="econ-type-tag econ-type-${
+          ECON_TYPE_KEYS[entry.buy_type] ? entry.buy_type : ''
+        }">${escHtml(econTypeLabel(entry.buy_type))}</span>
+      </span>`).join('');
+    const a = entries[0] || {}, b = entries[1] || {};
+    const aria = t('replay.stats.economy.roundAria', {
+      n: r.idx + 1,
+      a: teamMetas[0]?.label || '—', av: fmtMoney(a.avg),
+      b: teamMetas[1]?.label || '—', bv: fmtMoney(b.avg),
+    });
+    return `<button type="button" class="econ-round" data-round-col="${r.idx}"
+        title="${escHtml(aria)}" aria-label="${escHtml(aria)}">
+      <span class="econ-bars">${bars}</span>
+      <span class="econ-round-tags">${tags}</span>
+      <span class="econ-round-no">${r.idx + 1}</span>
+    </button>`;
+  }).join('');
+
+  const legend = teamMetas.map((m) =>
+    `<span class="econ-team-legend-item"><i class="econ-swatch ${m.cls}"></i>${
+      escHtml(m.label)
+    }</span>`).join('');
+
+  return `<div class="econ-chart">
+      <div class="econ-yaxis" aria-hidden="true">${axis}</div>
+      <div class="econ-scroll">
+        <div class="econ-timeline" style="--econ-cols:${rounds.length};min-width:${
+          Math.max(720, rounds.length * 44)
+        }px">
+          <div class="econ-gridlines" aria-hidden="true">${grid}</div>
+          <div class="econ-rounds">${columns}</div>
+        </div>
+      </div>
+    </div>
+    <div class="econ-team-legend">${legend}</div>`;
+}
+
+function tradEconomyBody(s, teams) {
+  const e = s.economy;
+  if (!e || !e.available) {
+    return `<div class="stats-block">
+      <div class="section-title">${t('replay.stats.economy.title')}<span class="hint">${
+        t('replay.stats.economy.hint')
+      }</span></div>
+      <div class="stats-empty">${t('replay.stats.economy.unavailable')}</div>
+    </div>`;
+  }
+  const th = e.thresholds || {force: 1000, half: 2500, full: 4000};
+  const unpriced = (e.unpriced || []).length
+    ? `<div class="stats-note econ-unpriced">${escHtml(t('replay.stats.economy.unpriced', {
+      items: (e.unpriced || []).join(', '),
+    }))}</div>`
+    : '';
+  return `
+    <div class="stats-block">
+      <div class="section-title">${t('replay.stats.economy.title')}<span class="hint">${
+        t('replay.stats.economy.hint')
+      }</span></div>
+      <div class="stats-team-grid econ-team-grid">${tradEconomySummary(e, teams)}</div>
+      <div class="stats-note">${escHtml(t('replay.stats.economy.rule', {
+        force: fmtMoney(th.force), half: fmtMoney(th.half), full: fmtMoney(th.full),
+      }))}</div>
+      <div class="stats-note">${escHtml(t('replay.stats.economy.note', {
+        version: e.price_version || '—',
+      }))}</div>
+      ${unpriced}
+    </div>
+    <div class="stats-block">
+      <div class="stats-rounds-head">
+        <div class="section-title">${t('replay.stats.economy.timeline')}<span class="hint">${
+          t('replay.stats.economy.timelineHint')
+        }</span></div>
+      </div>
+      ${tradEconomyTimeline(e, teams)}
+    </div>
+    <div class="stats-block">
+      <div class="section-title">${t('replay.stats.economy.loadout')}<span class="hint">${
+        t('replay.stats.economy.loadoutHint')
+      }</span></div>
+      <div id="stats-economy-round"></div>
+    </div>`;
+}
+
+/** 单回合装备明细：跟 `activeRoundIdx` 走（换回合时由 markActiveStatsColumn 重画）。 */
+function paintEconomyRound() {
+  const host = $('stats-economy-round');
+  const s = statsPayload;
+  if (!host || !s) return;
+  const e = s.economy;
+  if (!e || !e.available) { host.innerHTML = ''; return; }
+  const er = (e.rounds || [])[activeRoundIdx];
+  if (!er) {
+    host.innerHTML = `<div class="stats-empty">${t('replay.stats.economy.empty')}</div>`;
+    return;
+  }
+  const byPlayer = new Map((s.players || []).map((p) => [Number(p.idx), p]));
+  const cards = statsTeamOrder(s).map((team) => {
+    const tc = (er.teams || []).find((row) => Number(row.team) === Number(team.idx));
+    if (!tc) return '';
+    const cls = statsTeamClass(team);
+    const rows = (tc.players || []).map((pl) => {
+      const p = byPlayer.get(Number(pl.idx)) || {};
+      const name = p.name || `P${Number(pl.idx) + 1}`;
+      const itemHtml = pl.value == null
+        ? '<span class="econ-none">—</span>'
+        : (pl.items || []).length
+          ? (pl.items || []).map((it) =>
+            `<span class="econ-item" title="${escHtml(it.name)} · ${fmtMoney(it.price)}">${
+              escHtml(it.name)
+            }<b>${fmtMoney(it.price)}</b></span>`).join('')
+          : `<span class="econ-none">${t('replay.stats.economy.noItems')}</span>`;
+      return `<tr>
+        <td class="pname ${cls}" title="${escHtml(name)}">${escHtml(name)}</td>
+        <td class="econ-items">${itemHtml}</td>
+        <td class="num">${pl.value == null ? '—' : fmtMoney(pl.value)}</td>
+      </tr>`;
+    }).join('');
+    const typeTag = econTypeTag(tc.buy_type);
+    const winTag = tc.won
+      ? `<span class="econ-win">${t('replay.stats.economy.winner')}</span>` : '';
+    return `<section class="econ-round-card ${cls}">
+      <header class="econ-round-card-head">
+        <div class="econ-round-team">
+          <span class="stats-team-name">${escHtml(statsTeamLabel(team))}</span>
+          <span class="econ-side-badge">${escHtml(tc.side || '—')}</span>
+          ${typeTag}${winTag}
+        </div>
+        <div class="econ-round-teamvalue">
+          <b>${fmtMoney(tc.avg)}</b>
+          <span>${t('replay.stats.economy.perPlayer')}</span>
+          <small>${escHtml(t('replay.stats.economy.count', {n: Number(tc.count) || 0}))}
+            · ${escHtml(t('replay.stats.economy.teamTotal'))} ${fmtMoney(tc.value)}</small>
+        </div>
+      </header>
+      <table class="stats-table econ-loadout-table">
+        <thead><tr>
+          <th>${t('replay.stats.player')}</th>
+          <th>${t('replay.stats.economy.items')}</th>
+          <th class="num">${t('replay.stats.economy.value')}</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </section>`;
+  }).join('');
+  const round = (s.per_round || [])[activeRoundIdx];
+  host.innerHTML = roundCaption(round) + `<div class="econ-round-grid">${cards}</div>`;
+}
+
+function tradBody(s, teams) {
+  if (statsView === 'duels') return tradDuelBody(s, teams);
+  if (statsView === 'rounds') return tradRoundsBody(s, teams);
+  if (statsView === 'economy') return tradEconomyBody(s, teams);
+  return statsOverviewBody(s, teams);
 }
 
 function aiBody(s, teams) {
@@ -1104,10 +1608,12 @@ function aiBody(s, teams) {
   return `
     <div class="stats-block">
       <div class="section-title">${t('replay.stats.ai.title')}<span class="hint">${t('replay.stats.ai.sub')}</span></div>
-      <table class="stats-table stats-ai">
-        <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
-        <tbody>${body}</tbody>
-      </table>
+      <div class="stats-table-scroll">
+        <table class="stats-table stats-ai">
+          <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
       <div class="stats-note">${meta.join(' · ')}</div>
     </div>
     <div class="stats-block">
@@ -1124,23 +1630,53 @@ function aiBody(s, teams) {
     </div>`;
 }
 
+/** 第二层导航只在传统数据里出现；切到 AI 时藏起来，回来时恢复上次的子视图。 */
+function syncStatsSubnav(visible) {
+  const nav = $('stats-subtabs');
+  if (!nav) return;
+  nav.hidden = !(visible && statsTab === 'trad');
+  nav.querySelectorAll('.stats-subtab').forEach((btn) => {
+    const on = btn.dataset.statsView === statsView;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+}
+
+function switchStatsView(view) {
+  if (!['overview', 'duels', 'rounds', 'economy'].includes(view)) return;
+  statsView = view;
+  renderStats();
+  const body = $('stats-body');
+  if (body) body.scrollTop = 0;
+  const btn = document.querySelector(`.stats-subtab[data-stats-view="${view}"]`);
+  if (btn) btn.focus({ preventScroll: true });
+}
+
 function renderStats() {
   const s = statsPayload;
   if (!s) return;
+  setMapLogo($('stats-map-logo'), s.map);
   const teams = statsTeamOrder(s);
   const nPlayers = (s.players || []).length;
-  $('stats-subtitle').textContent = t('replay.stats.subtitle', {
-    map: s.map || '—',
-    rounds: s.rounds || 0,
-    players: nPlayers,
-  });
+  const scores = (s.teams || []).map((team) => Number(team.score));
+  const hasScore = scores.length === 2 && scores.every(Number.isFinite);
+  $('stats-subtitle').textContent = hasScore
+    ? t('replay.stats.subtitleScore', {
+      map: s.map || '—', a: scores[0], b: scores[1],
+      rounds: s.rounds || 0, players: nPlayers,
+    })
+    : t('replay.stats.subtitle', {
+      map: s.map || '—', rounds: s.rounds || 0, players: nPlayers,
+    });
 
   if (!nPlayers) {
     $('stats-body').innerHTML = `<div class="placeholder-text">${t('replay.stats.empty')}</div>`;
+    syncStatsSubnav(false);
     return;
   }
 
   $('stats-body').innerHTML = statsTab === 'trad' ? tradBody(s, teams) : aiBody(s, teams);
+  syncStatsSubnav(true);
   if (statsTab === 'ai') paintAiRoundDetail();
   markActiveStatsColumn();
 }
@@ -1174,10 +1710,10 @@ function paintAiRoundDetail() {
     return statsTeamHead(team, AI_COLS.length + 1) + rows;
   }).join('');
   host.innerHTML = roundCaption(rounds[idx])
-    + `<table class="stats-table stats-ai">
+    + `<div class="stats-table-scroll"><table class="stats-table stats-ai">
         <thead><tr><th>${t('replay.stats.player')}</th>${head}</tr></thead>
         <tbody>${body}</tbody>
-      </table>`;
+      </table></div>`;
   paintAiRoundKills(idx);
 }
 
@@ -1239,7 +1775,7 @@ function paintAiRoundKills(idx) {
       <td class="num">${Number.isFinite(pWin) ? aiPct(pWin) : '—'}</td>
     </tr>`;
   }).join('');
-  host.innerHTML = `<table class="stats-table stats-ai stats-kills">
+  host.innerHTML = `<div class="stats-table-scroll"><table class="stats-table stats-ai stats-kills">
       <thead><tr>
         <th>${t('replay.stats.ai.killTime')}</th>
         <th>${t('replay.stats.ai.killer')}</th>
@@ -1248,7 +1784,7 @@ function paintAiRoundKills(idx) {
         <th>${t('replay.stats.ai.killDifficultyCol')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table></div>`;
 }
 
 /** 把"当前回合"在弹窗里标出来。弹窗开着时换回合也会跟着动。 */
@@ -1257,8 +1793,12 @@ function markActiveStatsColumn() {
   if (!modal || modal.classList.contains('hidden')) return;
   paintActiveRound(activeRoundIdx);
   // 单回合明细永远跟着当前回放走
-  if (statsTab === 'trad') paintRoundDetail();
-  else paintAiRoundDetail();
+  if (statsTab === 'trad') {
+    paintRoundDetail();
+    paintEconomyRound();
+  } else {
+    paintAiRoundDetail();
+  }
 }
 
 /** 只挪高亮、不动表格内容：换回合是异步的（round 要重新取），点下去先把高亮
@@ -1266,6 +1806,9 @@ function markActiveStatsColumn() {
 function paintActiveRound(idx) {
   $('stats-modal')?.querySelectorAll('[data-round-col]').forEach((el) => {
     el.classList.toggle('active', Number(el.dataset.roundCol) === idx);
+  });
+  $('stats-modal')?.querySelectorAll('[data-round-cell]').forEach((el) => {
+    el.classList.toggle('active', Number(el.dataset.roundCell) === idx);
   });
 }
 
@@ -2298,7 +2841,7 @@ function updateAllVisuals() {
 
   updateAimRays(playerStates);
   updatePlayerPanelFrame();
-  // AI 预测：插值 + 3D 覆盖层 + 顶部面板。没有数据时它只是把开关对应的东西藏掉。
+  // AI 预测：插值 + 3D 覆盖层 + 右栏 AI 面板和选手指标。没有数据时它只是把开关对应的东西藏掉。
   updateAiFrame(playerStates);
 }
 
@@ -2314,7 +2857,7 @@ function updateAllVisuals() {
 //
 //   1. 按 `currentSampleIdx` 在相邻两个预测点之间**线性插值**，60 fps 的画面
 //      就不会一跳一跳；"是谁"这种量（对枪的两个人）没法插值，取最近的点。
-//   2. 顶部面板 = 赢面（+ 进度条）；左下表格 = 每个选手的五项概率。
+//   2. 右栏 AI 区块 = 回合赢面（+ 进度条）+ 每个选手的五项概率。
 //   3. 3D 覆盖层（ai-overlay.js）= 只有对枪弧线（只在死前 3 秒里出现）。
 //   4. 表格上的交互：悬停表头看释义（`#ai-tip`）、点名字跳人（复用卡片那套
 //      选中 + 跟随）、点数字看整回合曲线（ai-chart.js，点曲线上任意一点 =
@@ -2352,6 +2895,8 @@ let aiStage = '';
 let aiElapsed = 0;
 /** 正在算（进度条 / 面板跟着它显示）。 */
 let aiAnalyzing = false;
+/** 用户刚打开 AI 开关、等表格出现后还要再对齐一次右栏视野。 */
+let aiRevealPending = false;
 /** 表格的行属于哪个回合（换了回合要重建行，因为队名 / 名字可能变）。 */
 let aiTableFor = -1;
 /** 每行上一次写进去的内容，没变就不动 DOM。 */
@@ -2364,10 +2909,9 @@ let aiChart = null;
 /**
  * 表头释义：悬停 `.ai-col` 时由 `#ai-tip` 显示。
  *
- * 为什么不用 `title` 属性：`.ai-table` 整块是 `pointer-events:none`（不能挡住
- * 3D 视口的拖拽），原生 title 在这种元素上根本不会出现；而且原生的要等半秒、
- * 字体和配色也不受控。这套文案只在这里维护一份：列头文字、曲线卡标题、悬停
- * 说明用的是同一组名字（列头本身写在 index.html 里，改的时候两边一起改）。
+ * 为什么不用 `title` 属性：原生的要等半秒才出现，字体和配色也不受控；这套
+ * 文案只在这里维护一份：列头文字、曲线卡标题、悬停说明用的是同一组名字
+ * （列头本身写在 index.html 里，改的时候两边一起改）。
  */
 const AI_METRIC_HELP = {
   win_ct: {
@@ -2443,6 +2987,15 @@ function showAiPanel(on, progressOnly = false) {
   panel.classList.toggle('hidden', !on);
   // 只开了「AI 对枪」时，面板只用来放进度条：赢面那行没有意义。
   panel.classList.toggle('progress-only', !!progressOnly);
+}
+
+/** 把 AI 面板对齐到右栏视野顶部；不够高时浏览器会把 scrollTop 夹到最大值。 */
+function revealAiPanel() {
+  const panel = $('ai-panel');
+  const host = $('right-panel');
+  if (!panel || !host || panel.classList.contains('hidden')) return;
+  const delta = panel.getBoundingClientRect().top - host.getBoundingClientRect().top - 10;
+  host.scrollTop = Math.max(0, host.scrollTop + delta);
 }
 
 /** 启动时问一次模型在不在（不会加载权重，毫秒级）。不可用就把两个开关禁掉。 */
@@ -2565,9 +3118,15 @@ async function ensureAiRound(force = false) {
       detail: json.cached ? t('replay.ai.cacheHit') : (ms / 1000).toFixed(1) + ' s',
     }));
     updateAllVisuals();
+    // 打开开关时先把面板滚进来；预测算完后表格才长出来，这时再对齐一次。
+    if (aiRevealPending) {
+      aiRevealPending = false;
+      revealAiPanel();
+    }
   } catch (err) {
     if (seq !== aiLoadSeq || ac.signal.aborted) return;
     aiAnalyzing = false;
+    aiRevealPending = false;
     aiLoadingFor = -1;
     aiRound = null;
     aiRoundFor = -1;
@@ -2584,6 +3143,7 @@ function resetAiRound() {
   aiAbort?.abort();
   aiAbort = null;
   aiAnalyzing = false;
+  aiRevealPending = false;
   aiLoadingFor = -1;
   aiRound = null;
   aiRoundFor = -1;
@@ -2649,7 +3209,7 @@ function aiFrameAt(sampleIdx) {
     };
   }
   if (duel) {
-    // 名字只给左下角表格的悬停提示用（3D 里不写字了，见 ai-overlay.js）
+    // 名字只给右栏指标表的悬停提示用（3D 里不写字了，见 ai-overlay.js）
     duel.names = [
       playerName(duel.a) || `P${duel.a + 1}`,
       playerName(duel.b) || `P${duel.b + 1}`,
@@ -2727,6 +3287,9 @@ function showAiTip(col) {
   left = Math.max(8, Math.min(window.innerWidth - w - 8, left));
   let top = rect.top - h - 9;
   if (top < 8) top = rect.bottom + 9;
+  // 表在右栏滚动区里：列头贴着底边（或这一行暂时在视口外）时，优先放上面，
+  // 实在放不下就夹进视口 —— 不能让释义卡被窗口裁掉。
+  top = Math.max(8, Math.min(window.innerHeight - h - 8, top));
   tip.style.left = `${Math.round(left)}px`;
   tip.style.top = `${Math.round(top)}px`;
 }
@@ -2893,7 +3456,7 @@ function updateAiProgress(analyzing) {
 }
 
 /**
- * 顶部面板：**只放赢面** + 进度条。
+ * 右栏 AI 面板：**只放赢面** + 进度条。
  *
  * 只开了「AI 对枪」时面板照样出现（进度条总得有地方显示），但加上
  * `progress-only` 把赢面那行藏掉 —— 那个开关本来就没要 win_ct。
@@ -2923,7 +3486,7 @@ function updateAiPanel(frame) {
 }
 
 /**
- * 左下角的选手指标表：每行一个选手、五格概率。
+ * 右栏的选手指标表：每行一个选手、五格概率。
  *
  * 行只在**换回合 / 换比赛**时重建（队名、选手名、左右分组都可能变），之后每帧
  * 只改数字和细条宽度 —— 而且只有取整后的百分比变了才动 DOM。
@@ -3027,10 +3590,10 @@ function updateAiTable(frame, playerStates) {
   }
 }
 
-/** 每帧：插值 → 3D 覆盖层 + 顶部面板 + 左下表格 + 曲线上的播放头。 */
+/** 每帧：插值 → 3D 覆盖层 + 右栏 AI 面板与指标表 + 曲线上的播放头。 */
 function updateAiFrame(playerStates) {
   const frame = aiFrameAt(currentSampleIdx);
-  // 3D 里只有对枪弧线；存活率、下一杀 / 下一死这些都在左下表格里。
+  // 3D 里只有对枪弧线；存活率、下一杀 / 下一死这些都在右栏指标表里。
   updateAiOverlay({
     players: playerStates,
     duel: frame ? frame.duel : null,
@@ -3127,7 +3690,12 @@ function bindEvents() {
   $('btn-next-round').addEventListener('click', () => {
     if (activeRoundIdx < totalRounds - 1) setRound(activeRoundIdx + 1);
   });
-  $('round-select').addEventListener('change', (e) => setRound(parseInt(e.target.value)));
+  $('round-grid').addEventListener('click', (e) => {
+    const btn = e.target.closest('.round-btn');
+    if (!btn) return;
+    const idx = Number(btn.dataset.round);
+    if (Number.isInteger(idx) && idx !== activeRoundIdx) setRound(idx);
+  });
 
   // 重置视角 = 退出第一人称（如果有）并回到默认 orbit 机位
   $('btn-reset-cam').addEventListener('click', () => {
@@ -3259,14 +3827,25 @@ function bindEvents() {
   // AI 预测：打开任意一个就把**当前回合**的预测拉下来（已经算过就是读缓存）。
   // 关掉只是不画，`aiRound` 留着 —— 再打开不用重新等。
   for (const id of ['toggle-ai-spatial', 'toggle-ai-duel']) {
-    $(id).addEventListener('change', () => {
+    $(id).addEventListener('change', (e) => {
       if (aiWanted()) ensureAiRound();
       updateAllVisuals();
+      // AI 区在传统数据下面：刚打开时如果右栏还停在顶部，会看不到反馈。
+      // 先滚到面板（此时表格还没数据）；预测到了以后 ensureAiRound 再滚一次，
+      // 把整张选手指标表一起露出来。只在上勾时滚，关的时候不抢用户的位置。
+      if (e.target.checked) {
+        // 表格已显示（缓存回合再开开关）就一次到位，不用等下一次成功回调。
+        aiRevealPending = $('ai-table').classList.contains('hidden');
+        revealAiPanel();
+      } else if (!aiWanted()) {
+        aiRevealPending = false;
+      }
     });
   }
+  // 等待分析时用户自己滚了右栏：别等算完再把他拽回来。
+  $('right-panel').addEventListener('wheel', () => { aiRevealPending = false; }, { passive: true });
 
-  // ── 左下指标表上的三种交互 ────────────────────────────────────────────
-  // `.ai-table` 整块 pointer-events:none，事件只从列头 / 名字 / 数字上冒上来。
+  // ── 右栏指标表上的三种交互 ────────────────────────────────────────────
   const aiCols = document.querySelector('#ai-table .ai-table-cols');
   aiCols?.addEventListener('pointerover', (e) => {
     const col = e.target.closest('.ai-col, .ai-col-name');
@@ -3300,12 +3879,11 @@ function bindEvents() {
   });
   window.addEventListener('resize', () => {
     hideAiTip();
-    // 曲线是贴着表格上方摆的：窗口一变就得重新量一次
+    // 侧栏宽度会随断点变：重算 canvas 的后备分辨率
     if (aiChart && aiChart.state.open) aiChart.place();
   });
 
-  // ── 顶部面板的胜率：同一张曲线卡，不锁镜头 ─────────────────────────────
-  // 两个数字是 `.ai-panel` 里**唯一**接鼠标的元素（面板本身 pointer-events:none）。
+  // ── 右栏 AI 面板的胜率：同一张曲线卡，不锁镜头 ─────────────────────────
   const aiWin = document.querySelector('#ai-panel .ai-win');
   aiWin?.addEventListener('pointerover', (e) => {
     const el = e.target.closest('.ai-pct[data-metric]');
@@ -3345,6 +3923,9 @@ function bindEvents() {
   document.querySelectorAll('.stats-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchStatsTab(btn.dataset.tab));
   });
+  document.querySelectorAll('.stats-subtab').forEach((btn) => {
+    btn.addEventListener('click', () => switchStatsView(btn.dataset.statsView));
+  });
   // 点回合号 = 跳到那一回合。矩阵表头和单回合明细上面那排数字是同一个东西，
   // 点谁都是"回放跳过去 + 所有表跟着换"。弹窗**不关**：关掉就看不到"一起变"
   // 了，而且明细表就是拿来一回合回合翻的。要看画面按 ✕ / Esc。
@@ -3355,6 +3936,17 @@ function bindEvents() {
       // 先挪高亮（round 加载是异步的），再把回放跳过去
       paintActiveRound(idx);
       if (idx !== activeRoundIdx) setRound(idx);
+      return;
+    }
+    const metric = e.target.closest('[data-stats-metric]');
+    if (metric) {
+      statsMetric = metric.dataset.statsMetric;
+      const body = $('stats-body');
+      const top = body ? body.scrollTop : 0;
+      renderStats();
+      if (body) body.scrollTop = top;
+      const next = document.querySelector(`#stats-body [data-stats-metric="${statsMetric}"]`);
+      if (next) next.focus({ preventScroll: true });
       return;
     }
     if (e.target.closest('#stats-ai-retry')) loadAiStats(true);
@@ -3388,8 +3980,6 @@ function bindEvents() {
       // 第一人称的准星 / 血量 HUD 是压在 3D 视野上的，2D 地图一打开就没意义了 ——
       // 先退出去（机位不还原，收起来还是刚才那个位置）。
       if (isFirstPerson()) exitFirstPerson({ restore: false, toast: false, refresh: false });
-      // 曲线卡也贴在视口里，放大后会被地图整块盖住 —— 先收掉，别留一张看不见的卡
-      if (aiChart && aiChart.state.open) aiChart.close();
       layoutMinimap();
     } else {
       mmBox.style.width = '';
@@ -3451,7 +4041,7 @@ function bindEvents() {
     if (e.code === 'Escape' && isFirstPerson()) { exitFirstPerson({ toast: true }); return; }
     // 再其次是放大成 2D 回放的小地图：它盖住了大半个视口
     if (e.code === 'Escape' && mmIsExpanded()) { setMinimapExpanded(false); return; }
-    // 最后是曲线卡：它盖在 3D 视口上，Esc 关掉比去够右上角的 ✕ 快
+    // 最后是右栏里的曲线卡：Esc 关掉比去够卡片右上角的 ✕ 快
     if (e.code === 'Escape' && aiChart && aiChart.state.open) { aiChart.close(); return; }
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     if (e.code === 'ArrowLeft' && currentRound) seekTo(Math.max(0, currentTime - 1));
@@ -3671,7 +4261,7 @@ function init() {
      *
      * `frame.duel = {a, b, p, t0, t1, fade, names}`，其中 `a` 是**这场对枪
      * 会死的那个**（弧线靠近他的那一端）、`p = P(a 赢)` —— 弧线就是从 a 到 b
-     * 按它切成两段落色的，数字在左下表格的「对枪」那一格。
+     * 按它切成两段落色的，数字在右栏指标表的「对枪」那一格。
      * `frame.players[p] = {alive, canKill, nextDeath, nextKill}` 是指标表的五列。
      */
     get ai() {

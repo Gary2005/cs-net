@@ -27,9 +27,10 @@
 Σ承伤 / 真实掉血（逐采样 hp 下降量）= 1.02 ~ 1.05。游戏内记分板也是这个口径。
 
 口径与本仓库其他两处的关系
---------------------------
-* ``app/metadata.py`` 存进库的 ``adr_damage`` 用 ``kills[].dmg``（只有致命那一枪），
-  比真实伤害低一个量级，见 ``visualizer/README.md`` §3.5 的对照表。
+---------------------------
+* ``app/metadata.py`` 的记分板也用同一份「实际扣血」口径：读取 ``events.damage``，
+  每回合从 100 血槽开始逐枪截断。老库里的 ``adr_damage`` 会在传统统计算好时
+  通过 ``db.sync_scoreboard_damage`` 自动修正，两边可以直接对账。
 * HLTV 系的 ADR 把名义伤害**原样累加**，不截断。所以本面板的 ADR 会比 HLTV 口径低
   20% 左右（anubis 15604 → 12377），换来的是「每回合每条命最多 100」这个能对账的
   事实，以及「造成之和 + 世界伤害 == 承受之和」的守恒。两种口径都合理，这里选了后者。
@@ -112,6 +113,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from . import economy as economy_mod
 from . import rating as rating_formula
 
 #: 空手/世界造成的伤害在事件里没有攻击者（``a == -1``）；自伤（``a == v``，自己的
@@ -1024,6 +1026,13 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
             "players": list(group),
         })
 
+    # 经济局分类只读每回合第一个采样点的库存 / 护甲 / 拆弹器，旧 .csz 只要
+    # 带 inventory 也能算，不用重新提取。没有 inventory 列时 available=False，
+    # 前端给一行说明，不影响其他统计。
+    econ = economy_mod.build_economy(
+        rounds, n, groups, pistol_set, data.get("weapons")
+    )
+
     meta = data.get("meta") or {}
     return {
         "map": meta.get("map"),
@@ -1040,5 +1049,6 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
         # 的平台录了热身，前端拿它解释"为什么我这里的 K/D 和对战平台不一样"。
         "warmup_kills": warmup["kills"],
         "warmup_damage": warmup["damage"],
+        "economy": econ,
         "ms": round((time.perf_counter() - t_start) * 1000.0, 1),
     }

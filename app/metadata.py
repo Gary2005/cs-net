@@ -258,6 +258,10 @@ def build_metadata(
         # 就是它的 freeze_end，比它早的一律不是这一回合的击杀。
         ticks = rnd.get("ticks") or []
         lo = int(ticks[0]) if ticks else None
+        # 和 visualizer/stats.py 的“实际扣血”同口径：伤害事件报的是武器名义值，
+        # 一枪打到只剩 10 血的人可能报 100，最多只能记剩余血槽里的 10。每回合
+        # 重置 100 血槽；Warmup 事件和击杀一样按回合第一个采样 tick 裁掉。
+        slot = [100] * n
         for k in events.get("kills") or []:
             t = k.get("t")
             if lo is not None and t is not None and int(t) < lo:
@@ -267,7 +271,6 @@ def build_metadata(
             # 同理。`post` 事件是两个回合之间的有效交火，正常计入 KDA。
             if 0 <= a < n and a != v:
                 kills[a] += 1
-                damage[a] += int(k.get("dmg") or 0)
                 if k.get("hs"):
                     headshots[a] += 1
             if 0 <= v < n:
@@ -276,6 +279,27 @@ def build_metadata(
             # 有人，但游戏记分板不算这种助攻。自杀同理。
             if 0 <= s < n and s != v and team_of[s] != team_of[v]:
                 assists[s] += 1
+
+        # 不能用 kills[].dmg：那是致命一击那一枪的伤害，不是整回合的伤害。
+        # 这里读所有 player_hurt 事件，并把每次命中截到受害者当时的剩余血量。
+        for d in events.get("damage") or []:
+            t = d.get("t")
+            if lo is not None and t is not None and int(t) < lo:
+                continue
+            try:
+                a = int(d.get("a"))
+            except (TypeError, ValueError):
+                a = -1
+            try:
+                v = int(d.get("v"))
+            except (TypeError, ValueError):
+                v = -1
+            if a == v or not (0 <= v < n):
+                continue
+            take = min(int(d.get("hp") or 0), slot[v])
+            slot[v] -= take
+            if 0 <= a < n:
+                damage[a] += take
 
     scoreboard = []
     for i, p in enumerate(roster):

@@ -130,7 +130,8 @@ def trad_cached(csz_path: str | Path | None) -> bool:
 
 
 def demo_trad_stats(
-    csz_path: str | Path, *, refresh: bool = False, progress=None
+    csz_path: str | Path, *, refresh: bool = False, progress=None,
+    demo_id: Optional[int] = None,
 ) -> dict:
     """一场比赛的传统统计（`visualizer.stats.build_stats` 的结果 + 磁盘缓存）。
 
@@ -147,6 +148,8 @@ def demo_trad_stats(
         hit = _read(path)
         if hit is not None:
             hit["cached"] = True
+            if demo_id is not None:
+                db.sync_scoreboard_damage(demo_id, hit.get("players") or [])
             return hit
     from demo_extract import codec
     from visualizer.stats import build_stats
@@ -160,6 +163,10 @@ def demo_trad_stats(
     payload.update({"ok": True, "version": TRAD_VERSION,
                     "demo": _demo_key(csz_path), "cached": False})
     _write(path, payload)
+    if demo_id is not None:
+        # 旧库的 scoreboard 仍可能存着「只看致命一击」的旧 ADR；传统统计一算好
+        # 就把它修回与详情相同的「实际扣血」口径，后续玩家索引也不再读到旧值。
+        db.sync_scoreboard_damage(demo_id, payload.get("players") or [])
     return payload
 
 
@@ -391,7 +398,10 @@ def api_player_stats(steamid: str):
                 _fail(matches, errors, base, _no_extract_msg(demo))
                 continue
             try:
-                st = demo_trad_stats(csz, refresh=refresh, progress=sub)
+                st = demo_trad_stats(
+                    csz, refresh=refresh, progress=sub,
+                    demo_id=demo.get("id") if demo.get("id") is not None else None,
+                )
             except Exception as exc:                  # noqa: BLE001
                 _log(f"{label} 统计失败：{type(exc).__name__}: {exc}")
                 _fail(matches, errors, base,

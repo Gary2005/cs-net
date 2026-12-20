@@ -188,7 +188,7 @@ def fake_trad(fail: tuple[str, ...] = ()):
     saved = stats_api.demo_trad_stats
     TRAD_CALLS.clear()
 
-    def fake(csz_path, *, refresh=False, progress=None):
+    def fake(csz_path, *, refresh=False, progress=None, demo_id=None):
         name = Path(csz_path).name
         TRAD_CALLS.append(name)
         if name in fail:

@@ -5,8 +5,9 @@
  * 数据层的对错归 `app/tests/test_ai_stats.py`（AI 那五个数的手算用例）和
  * `visualizer/tests/test_stats.py`（传统指标 + 恒等式）管。这里只管**接线和渲染**：
  *
- *   * 页面打开后传统统计自己就拉回来了（合计卡片 + 每场一行），
- *     比例类都显示成百分比、悬停给样本数，卡片上的数就是端点返回的合计换算来的
+ *   * 页面打开后传统统计自己就拉回来了：评分 + 五个核心指标、按场趋势
+ *     （至少两场时）、对枪 / 关键局面 / 双边卡片和每场明细；默认 10 列明细，
+ *     “显示进阶指标”展开到原来的 16 列
  *   * 两个页签在、切换真的换内容
  *   * 表头 / 卡片上的 `?` 悬停能弹出口径解释
  *   * 点 AI 页签「有反应」：有进度条（冷启动要跑模型）或者直接出表（缓存命中）
@@ -136,7 +137,7 @@ await send('Page.navigate', { url: `${BASE}/players/${SID}` });
 let ready = false;
 for (let i = 0; i < 120 && !ready; i++) {
   await sleep(500);
-  ready = await evaluate(`!!document.querySelector('#profile-stats .tile')`).catch(() => false);
+  ready = await evaluate(`!!document.querySelector('#profile-stats .profile-meta-item')`).catch(() => false);
 }
 check('玩家页起来了', ready);
 
@@ -161,7 +162,7 @@ const shape = await evaluate(`(() => {
     tile_tips: tiles.filter(t => t.hasAttribute('data-tip')).length,
     first_tip: (tiles[0] && tiles[0].getAttribute('data-tip')) || '',
     row_cells: firstRow
-      ? [...firstRow.querySelectorAll('td')].slice(9).map(td => ({
+      ? [...firstRow.querySelectorAll('td')].slice(3).map(td => ({
         text: td.textContent.trim(),
         tip: td.querySelector('[data-tip]')?.getAttribute('data-tip') || '',
       }))
@@ -169,14 +170,22 @@ const shape = await evaluate(`(() => {
     heads: [...host.querySelectorAll('.pstats-table thead th')].map(t => t.textContent.replace('?','').trim()),
     rows: [...host.querySelectorAll('.pstats-table tbody tr')].length,
     note: document.getElementById('pstats-note').textContent,
+    trend: host.querySelector('.pstats-trend') ? {
+      chips: [...host.querySelectorAll('.trend-chip')].map(b => b.textContent.trim()),
+      dots: host.querySelectorAll('.trend-dot').length,
+      svg: !!host.querySelector('.pstats-trend svg'),
+    } : null,
   };
 })()`);
 
 const pctOf = (a, b) => (b ? `${(Math.round(((a || 0) * 1000) / b) / 10).toFixed(1)}%` : '—');
 const expectTiles = [
-  String(totals.rating),
+  Number(totals.rating).toFixed(2),
   pctOf(totals.kast_num, totals.kast_rounds),
+  String(totals.adr),
+  String(totals.kd),
   String(totals.impact),
+  pctOf(totals.headshots, totals.kills),
   pctOf(totals.first_kills, totals.rounds),
   pctOf(totals.first_deaths, totals.rounds),
   pctOf(totals.openers, totals.duels),
@@ -191,12 +200,12 @@ const expectTiles = [
 check('两个页签：传统数据 / AI 数据',
   JSON.stringify(shape.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
   JSON.stringify(shape.tabs));
-check('十二张合计卡片（评分 / KAST / Impact / 首杀 / 首死 / 先手 / 侧背身 / 穿烟 / 多杀 / 残局 / 补枪）',
+check('十五张合计卡片（评分 / KAST / ADR / K/D / Impact / 爆头率 + 对枪 / 关键局面）',
   JSON.stringify(shape.labels)
-  === JSON.stringify(['评分', 'KAST', 'Impact', '首杀率', '首死率', '先手开枪',
-    '侧背身击杀', '侧背身被击杀', '穿烟击杀', '多杀', '残局胜率', '补枪率']),
+  === JSON.stringify(['评分', 'KAST', 'ADR', 'K/D', 'Impact', '爆头率', '首杀率', '首死率',
+    '先手开枪', '侧背身击杀', '侧背身被击杀', '穿烟击杀', '多杀', '残局胜率', '补枪率']),
   JSON.stringify(shape.labels));
-check('每张卡片都能悬停看口径', shape.tile_tips === (stats.smoke_ok === false ? 11 : 12),
+check('每张卡片都能悬停看口径', shape.tile_tips === (stats.smoke_ok === false ? 14 : 15),
   String(shape.tile_tips));
 check('每场一行，和接口一致', shape.rows === (stats.matches || []).length,
   `${shape.rows} vs ${(stats.matches || []).length}`);
@@ -204,17 +213,50 @@ check('卡片显示的值就是接口合计换算来的',
   JSON.stringify(shape.tiles) === JSON.stringify(expectTiles),
   `${JSON.stringify(shape.tiles)} vs ${JSON.stringify(expectTiles)}`);
 check('卡片悬停带样本数', /样本数\s*\d+/.test(shape.first_tip), shape.first_tip);
-check('明细表里的比例列也是百分比 + 悬停样本数',
-  shape.row_cells.length === 7
-  && shape.row_cells.every((c) => /^(\d+\.\d%|—)$/.test(c.text))
-  && (stats.smoke_ok === false
-    ? shape.row_cells.slice(0, 6).every((c) => /样本数/.test(c.tip))
-    : shape.row_cells.every((c) => /样本数/.test(c.tip))),
-  JSON.stringify(shape.row_cells));
-check('明细表头是「比赛 / 地图 / 回合 + 新指标」',
-  shape.heads.slice(-6).join(',') === '首杀率,首死率,先手开枪,侧背身击杀,侧背身被击杀,穿烟击杀',
+check('默认明细只显示核心列（比赛 / 地图 / 回合 + K / D / A / K/D / ADR / 评分 / KAST）',
+  shape.heads.length === 10
+  && JSON.stringify(shape.heads) === JSON.stringify(
+    ['比赛', '地图', '回合', 'K', 'D', 'A', 'K/D', 'ADR', '评分', 'KAST']),
   JSON.stringify(shape.heads));
+check('默认明细的 KAST 列是百分比 + 悬停样本数',
+  shape.row_cells.length === 7
+  && /^\d+\.\d%$/.test(shape.row_cells[6].text)
+  && /样本数/.test(shape.row_cells[6].tip),
+  JSON.stringify(shape.row_cells));
 check('副标题写了场次数', /\d+/.test(shape.note), shape.note);
+const validMatches = (stats.matches || []).filter((m) => m.stats).length;
+check('按场趋势只在至少两场有数据时出现',
+  validMatches >= 2
+    ? !!shape.trend && shape.trend.dots === validMatches
+      && JSON.stringify(shape.trend.chips) === JSON.stringify(['评分', 'ADR', 'KAST', 'K/D'])
+      && shape.trend.svg
+    : shape.trend === null,
+  JSON.stringify(shape.trend));
+
+await evaluate(`document.querySelector('#player-stats [data-pstats-more]').click()`);
+await sleep(100);
+const expanded = await evaluate(`(() => {
+  const host = document.getElementById('player-stats');
+  const row = host.querySelector('.pstats-table tbody tr');
+  return {
+    heads: [...host.querySelectorAll('.pstats-table thead th')].map(t => t.textContent.replace('?','').trim()),
+    cells: row ? [...row.querySelectorAll('td')] : [],
+    expanded: document.querySelector('#player-stats [data-pstats-more]').getAttribute('aria-expanded'),
+  };
+})()`);
+check('进阶按钮展开 16 列，补齐六个对枪/站位指标',
+  expanded.expanded === 'true' && expanded.cells.length === 16
+  && expanded.heads.slice(-6).join(',') === '首杀率,首死率,先手开枪,侧背身击杀,侧背身被击杀,穿烟击杀',
+  JSON.stringify(expanded.heads));
+check('进阶比例列带悬停样本数',
+  expanded.cells.length === 16
+  && (stats.smoke_ok === false ? expanded.cells[15].textContent.trim() === '—' : true)
+  && expanded.cells.slice(10, stats.smoke_ok === false ? 15 : 16)
+    .every((td) => /^\d+\.\d%$/.test(td.textContent.trim())
+    && td.querySelector('[data-tip]')),
+  JSON.stringify(expanded.cells.slice(10).map((td) => td.textContent.trim())));
+await evaluate(`document.querySelector('#player-stats [data-pstats-more]').click()`);
+await sleep(100);
 
 // 表头和数值必须共用同一条右边线。这张表是 `.mtable` + 自己一套对齐：`.mtable
 // th` 左对齐，数值从第 4 列起右对齐。只改 td 的话（曾经就是这样），窗口一宽
@@ -248,7 +290,7 @@ const align = await evaluate(`(() => {
 })()`);
 const numeric = align.cols.slice(3);
 check('数值列的表头和数值同一条右边线',
-  numeric.length === 13
+  numeric.length === 7
   && numeric.every((c) => c.tdAlign === 'right' && c.thAlign === 'right' && Math.abs(c.delta) <= 1),
   JSON.stringify(numeric.filter((c) => Math.abs(c.delta) > 1 || c.thAlign !== 'right')));
 check('「比赛 / 地图 / 回合」三列仍是左对齐的表头',

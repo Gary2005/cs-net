@@ -23,6 +23,13 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+function mapIconHTML(map) {
+  const name = String(map || '').trim();
+  if (!name) return '';
+  return `<img class="map-inline-icon" src="/static/assets/maps/${encodeURIComponent(name)}.png"
+    alt="" loading="lazy" onerror="this.remove()">`;
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: options.body ? { 'Content-Type': 'application/json' } : {},
@@ -114,22 +121,21 @@ function renderHead() {
     : t('player.common.watch.add');
 }
 
-function renderStats() {
+function renderProfileMeta() {
   const p = S.detail || {};
   const win = p.win_pct == null ? 0 : p.win_pct;
-  const kd = p.kd == null ? 0 : p.kd;
-  const tiles = [
-    [t('player.common.matches'), p.matches, ''],
+  // 这里只放身份/范围元数据。K/D、ADR 等表现数据统一由下方传统统计的
+  // totals 出数：入库时的 scoreboard 只保存击杀伤害，和详细统计的实际扣血
+  // 不是同一口径，同页放两份 ADR 只会互相打架（见 app/README.md「数据统计」）。
+  const items = [
+    [t('player.common.matches'), p.matches ?? '—', ''],
+    [t('player.profile.stats.maps'), p.map_count ?? '—', ''],
     [t('player.common.winRate'), `${win}%`, win >= 50 ? 'good' : 'bad'],
-    ['K/D', kd, kd >= 1 ? 'good' : 'bad'],
-    ['KPR', p.kpr, ''],
-    ['ADR', p.adr, ''],
-    [t('player.profile.stats.headshot'), `${p.hs_pct}%`, ''],
-    [t('player.profile.stats.maps'), p.map_count, ''],
     [t('player.profile.stats.last'), (p.last_seen || '').slice(0, 10) || '—', ''],
   ];
-  $('profile-stats').innerHTML = tiles.map(([label, value, cls]) =>
-    `<div class="tile ${cls}"><div class="v">${esc(value)}</div><div class="l">${label}</div></div>`
+  $('profile-stats').innerHTML = items.map(([label, value, cls]) =>
+    `<span class="profile-meta-item ${cls}"><span class="l">${esc(label)}</span>`
+    + `<strong>${esc(value)}</strong></span>`
   ).join('');
 }
 
@@ -160,22 +166,28 @@ function renderMaps() {
       `<div class="dim" style="font-size:12.5px">${t('player.common.noData')}</div>`;
     return;
   }
+  // 关键数字优先读详细传统统计。入库 scoreboard 的 adr_damage 记的是击杀伤害，
+  // 和详细统计“按剩余血量截断后的实际伤害”不是同一个口径；同一页不能一处一个数。
+  const detailed = detailedMapTotals();
   $('map-table').innerHTML = `
   <table class="mtable">
     <thead><tr>
       <th>${t('player.profile.maps.col.map')}</th><th>${t('player.common.matches')}</th><th>${t('player.common.winRate')}</th><th>K</th><th>D</th><th>A</th><th>K/D</th><th>ADR</th>
     </tr></thead>
-    <tbody>${maps.map((m) => `
+    <tbody>${maps.map((m) => {
+      const d = detailed[m.map_name] || {};
+      return `
       <tr>
-        <td class="name">${esc(m.map_name || t('player.common.unknownMap'))}</td>
+        <td class="name"><span class="map-name-cell">${mapIconHTML(m.map_name)}${esc(m.map_name || t('player.common.unknownMap'))}</span></td>
         <td>${m.matches}</td>
         <td>${m.win_pct}%</td>
-        <td>${m.kills}</td>
-        <td>${m.deaths}</td>
-        <td>${m.assists}</td>
-        <td>${m.kd}</td>
-        <td>${m.adr}</td>
-      </tr>`).join('')}
+        <td>${d.kills ?? m.kills}</td>
+        <td>${d.deaths ?? m.deaths}</td>
+        <td>${d.assists ?? m.assists}</td>
+        <td>${d.kd ?? m.kd}</td>
+        <td>${d.adr ?? m.adr}</td>
+      </tr>`;
+    }).join('')}
     </tbody>
   </table>`;
 }
@@ -187,17 +199,46 @@ function statFor(d) {
   return rows.find((r) => String(r.steamid) === SID) || null;
 }
 
+function detailedStatFor(d) {
+  if (!PS.trad || !PS.trad.ok) return null;
+  const hit = (PS.trad.matches || [])
+    .find((m) => Number(m.demo_id) === Number(d.id));
+  return hit && hit.stats ? hit.stats : null;
+}
+
+function detailedMapTotals() {
+  const out = {};
+  if (!PS.trad || !PS.trad.ok) return out;
+  for (const m of PS.trad.matches || []) {
+    if (!m.stats) continue;
+    const k = m.map || '';
+    const g = out[k] || (out[k] = { kills: 0, deaths: 0, assists: 0, damage: 0, rounds: 0 });
+    g.kills += Number(m.stats.kills) || 0;
+    g.deaths += Number(m.stats.deaths) || 0;
+    g.assists += Number(m.stats.assists) || 0;
+    g.damage += Number(m.stats.damage) || 0;
+    g.rounds += Number(m.rounds || m.stats.rounds) || 0;
+  }
+  for (const g of Object.values(out)) {
+    g.adr = g.rounds ? Math.round((g.damage / g.rounds) * 10) / 10 : 0;
+    g.kd = g.deaths ? Math.round((g.kills / g.deaths) * 100) / 100 : g.kills;
+  }
+  return out;
+}
+
 function matchHTML(d) {
   const st = statFor(d);
+  const det = detailedStatFor(d);
   const title = d.display_name || d.filename;
   const a = d.team_a_score, b = d.team_b_score;
   const score = a == null ? 'vs' : `${a} : ${b}`;
   const thumb = d.thumb_path
     ? `<img src="/api/library/thumb/${d.id}" alt="" loading="lazy">` : '';
-  const line = st
-    ? `${st.kills} / ${st.deaths} / ${st.assists}`
+  const line = det || st
+    ? `${det ? det.kills : st.kills} / ${det ? det.deaths : st.deaths} / ${det ? det.assists : st.assists}`
     : t('player.profile.match.noStats');
-  const adr = st && d.total_rounds ? (st.adr_damage / d.total_rounds).toFixed(1) : null;
+  const adr = det ? det.adr
+    : st && d.total_rounds ? (st.adr_damage / d.total_rounds).toFixed(1) : null;
 
   return `
   <div class="mrow" data-id="${d.id}">
@@ -291,7 +332,7 @@ async function loadPlayer() {
     S.watched = !!r.player.watched;
     $('btn-share').disabled = false;
     renderHead();
-    renderStats();
+    renderProfileMeta();
     renderNames();
     renderMaps();
   } catch (err) {
@@ -503,6 +544,9 @@ const PS = {
   // 进度和「最新一次请求」的序号都各存一份，互不覆盖。
   trad: null, tradErr: null, tradLoading: false, tradPct: 0, tradStage: '', tradSeq: 0,
   ai: null, aiErr: null, aiLoading: false, aiPct: 0, aiStage: '', aiSeq: 0,
+  // 概览页的展示状态：只影响本地渲染，不发请求，换地图也不丢。
+  trendMetric: 'rating',
+  showAllCols: false,
 };
 
 /** 比例 → 百分比文本（1 位小数，和 AI 那一栏一致）；没有样本时给 —。 */
@@ -542,7 +586,8 @@ function psTile(value, label, tip, samples, opts = {}) {
     ? [t(tip), samples == null ? '' : t('replay.stats.ai.samples', { n: samples })]
       .filter(Boolean).join(' · ')
     : '';
-  const cls = ['tile', opts.cls || '', text ? 'has-tip' : ''].filter(Boolean).join(' ');
+  const cls = ['tile', opts.cls || '', opts.accent ? `accent-${opts.accent}` : '',
+    text ? 'has-tip' : ''].filter(Boolean).join(' ');
   const meter = opts.meter == null ? '' : `<div class="meter" aria-hidden="true">
       <i style="width:${Math.round(Math.max(0, Math.min(1, opts.meter)) * 100)}%"></i>
       <span class="meter-tick"></span>
@@ -623,23 +668,122 @@ function statsCounts(d) {
   return { ok: ms.filter((m) => m && m.stats).length, n: ms.length };
 }
 
+// 按场趋势：只用当前筛选后、已经成功算出的传统统计，不新增后端指标。
+// 每个点来自一场比赛，因此 1 场时不画线（没有趋势）而是直接隐藏整块。
+const PST_TREND = {
+  rating: { labelKey: 'player.stats.trend.rating', field: 'rating', fmt: (v) => Number(v).toFixed(2) },
+  adr: { labelKey: 'player.stats.trend.adr', field: 'adr', fmt: (v) => Number(v).toFixed(1) },
+  kast: { labelKey: 'player.stats.trend.kast', field: 'kast_pct', fmt: (v) => `${Number(v).toFixed(1)}%` },
+  kd: { labelKey: 'player.stats.trend.kd', field: 'kd', fmt: (v) => Number(v).toFixed(2) },
+};
+
+function trendValue(m, def) {
+  const raw = m && m.stats ? m.stats[def.field] : null;
+  if (raw == null || raw === '') return null;
+  const v = Number(raw);
+  return Number.isFinite(v) ? v : null;
+}
+
+function trendHTML(d) {
+  const key = PST_TREND[PS.trendMetric] ? PS.trendMetric : 'rating';
+  const def = PST_TREND[key];
+  const pts = (d.matches || [])
+    .map((m, seq) => ({
+      seq, date: m.date || '', demo_id: Number(m.demo_id) || 0,
+      value: trendValue(m, def),
+    }))
+    .filter((p) => p.value != null)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date))
+      || a.demo_id - b.demo_id || a.seq - b.seq);
+  if (pts.length < 2) return '';
+
+  const vals = pts.map((p) => p.value);
+  const loRaw = Math.min(...vals);
+  const hiRaw = Math.max(...vals);
+  const span = hiRaw - loRaw;
+  const pad = span > 0 ? span * 0.18 : Math.max(Math.abs(hiRaw) * 0.05, 0.1);
+  const lo = loRaw >= 0 ? Math.max(0, loRaw - pad) : loRaw - pad;
+  const hi = hiRaw + pad;
+
+  // 固定 viewBox，宽度跟着卡片走。SVG 里只放线、点和刻度；文案仍由 i18n 管。
+  const W = 1280, H = 190, L = 50, R = 18, T = 18, B = 32;
+  const iw = W - L - R;
+  const ih = H - T - B;
+  const x = (i) => L + (iw * i) / (pts.length - 1);
+  const y = (v) => T + ih * (1 - (v - lo) / (hi - lo || 1));
+  const xy = pts.map((pt, i) => `${x(i).toFixed(1)},${y(pt.value).toFixed(1)}`);
+  const grid = [0, 0.5, 1].map((frac) => {
+    const gy = T + ih * frac;
+    const gv = hi - (hi - lo) * frac;
+    return `<line x1="${L}" y1="${gy.toFixed(1)}" x2="${W - R}" y2="${gy.toFixed(1)}" class="trend-grid"/>`
+      + `<text x="${L - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" class="trend-axis">${esc(def.fmt(gv))}</text>`;
+  }).join('');
+  const labelIdx = [...new Set([0, Math.floor((pts.length - 1) / 2), pts.length - 1])];
+  const xlabels = labelIdx.map((i) => `<text x="${x(i).toFixed(1)}" y="${H - 10}"`
+    + ` text-anchor="${i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle'}"`
+    + ` class="trend-axis">${esc(pts[i].date || `#${pts[i].demo_id || i + 1}`)}</text>`).join('');
+  const dots = pts.map((pt, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(pt.value).toFixed(1)}"`
+    + ` r="${pts.length > 32 ? 2.4 : 3.3}" class="trend-dot${i === pts.length - 1 ? ' latest' : ''}">`
+    + `<title>${esc(pts[i].date || '')} ${esc(def.fmt(pt.value))}</title></circle>`).join('');
+  const area = `M ${x(0).toFixed(1)} ${(T + ih).toFixed(1)} L ${xy.join(' L ')}`
+    + ` L ${x(pts.length - 1).toFixed(1)} ${(T + ih).toFixed(1)} Z`;
+  const last = vals[vals.length - 1];
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const summary = t('player.stats.trend.summary', { latest: def.fmt(last), avg: def.fmt(avg) });
+  const metricLabel = t(def.labelKey);
+  const chips = Object.entries(PST_TREND).map(([k, m]) =>
+    `<button type="button" class="trend-chip${k === key ? ' active' : ''}"`
+    + ` data-trend-metric="${k}" aria-pressed="${k === key}">${esc(t(m.labelKey))}</button>`
+  ).join('');
+
+  return `<section class="pstats-trend" data-trend-key="${key}">
+    <div class="pstats-trend-head">
+      <div class="pstats-trend-title">
+        <span class="t">${esc(t('player.stats.trend.title'))}</span>
+        <span class="hint">${esc(t('player.stats.trend.sub', { n: pts.length }))}</span>
+      </div>
+      <div class="trend-chips" role="group" aria-label="${esc(t('player.stats.trend.metricGroup'))}">${chips}</div>
+    </div>
+    <div class="pstats-trend-plot">
+      <svg viewBox="0 0 ${W} ${H}" role="img"
+           aria-label="${esc(`${metricLabel} · ${summary}`)}">
+        ${grid}
+        <path d="${area}" class="trend-area"/>
+        <polyline points="${xy.join(' ')}" class="trend-line"/>
+        ${dots}
+        ${xlabels}
+      </svg>
+    </div>
+    <div class="pstats-trend-foot">
+      <span><span class="dim">${esc(t('player.stats.trend.latest'))}</span><strong>${esc(def.fmt(last))}</strong></span>
+      <span><span class="dim">${esc(t('player.stats.trend.avg'))}</span><strong>${esc(def.fmt(avg))}</strong></span>
+      <span class="pstats-trend-note">${esc(t('player.stats.trend.hint'))}</span>
+    </div>
+  </section>`;
+}
+
 function tradHTML(d) {
   const tot = d.totals || {};
   const noSmoke = d.smoke_ok === false;
-  const rating = Number(tot.rating) || 0;
   const ms = d.matches || [];
   const { ok: okN } = statsCounts(d);
 
-  // 版式上分三层：头条（评分 + 量程条）、整体（KAST / Impact）、行为（对枪、
-  // 关键局面）。数字小的指标不再和评分一样大，一眼能看出主次。
-  const hero = psTile(String(tot.rating ?? '—'), t('replay.stats.col.rating'),
+  // 第一层只回答“整体打得怎么样”：评分是主视觉，另外五个核心指标和它同一行。
+  const ratingValue = tot.rating == null ? '—' : Number(tot.rating).toFixed(2);
+  const hero = psTile(ratingValue, t('replay.stats.col.rating'),
     'replay.stats.tip.rating', tot.rounds,
-    { cls: `hero${rating >= 1.05 ? ' up' : rating < 0.9 ? ' down' : ''}`, meter: rating / 2 });
-  const heroSide = [
+    { cls: 'hero accent-rating', meter: (Number(tot.rating) || 0) / 2 });
+  const core = [
     psTile(pctText(tot.kast_num, tot.kast_rounds), t('replay.stats.col.kast'),
-      'replay.stats.tip.kast', tot.kast_rounds, { cls: 'mini' }),
+      'replay.stats.tip.kast', tot.kast_rounds, { cls: 'kpi', accent: 'kast' }),
+    psTile(String(tot.adr ?? '—'), t('player.stats.col.adr'),
+      'player.stats.tip.adr', null, { cls: 'kpi', accent: 'adr' }),
+    psTile(String(tot.kd ?? '—'), t('player.stats.col.kd'),
+      'player.stats.tip.kd', null, { cls: 'kpi', accent: 'kd' }),
     psTile(String(tot.impact ?? '—'), t('replay.stats.col.impact'),
-      'replay.stats.tip.impact', tot.rounds, { cls: 'mini' }),
+      'replay.stats.tip.impact', tot.rounds, { cls: 'kpi', accent: 'impact' }),
+    psTile(pctText(tot.headshots, tot.kills), t('player.profile.stats.headshot'),
+      'player.stats.tip.headshot', null, { cls: 'kpi', accent: 'hs' }),
   ].join('');
 
   const aimTiles = [
@@ -668,12 +812,12 @@ function tradHTML(d) {
       'replay.stats.tip.trade', tot.deaths),
   ].join('');
 
-  // 两列关键指标：表头带 `?`，数值加色，和旁边那些"参考列"分开。
+  // 每场明细的列定义放在一起：默认只出核心 10 列，进阶的六列按需展开。
   const keyTh = (label, tipKey) =>
     `<th class="has-tip key" data-tip="${esc(t(tipKey))}">${esc(label)}`
     + `<span class="tip-q">?</span></th>`;
 
-  const head = [
+  const heads = [
     `<th>${esc(t('player.stats.col.match'))}</th>`,
     `<th>${esc(t('player.profile.maps.col.map'))}</th>`,
     `<th>${esc(t('player.stats.col.rounds'))}</th>`,
@@ -686,35 +830,39 @@ function tradHTML(d) {
     tipTh(t('replay.stats.col.sideKill'), 'replay.stats.tip.sideKill'),
     tipTh(t('replay.stats.col.sideDeath'), 'replay.stats.tip.sideDeath'),
     tipTh(t('replay.stats.col.smokeKill'), 'replay.stats.tip.smokeKill'),
-  ].join('');
-
-  // 表格一共 16 列；出错的那些行只写前 3 列，剩下的必须一次跨完，否则列会错位。
-  const REST_COLS = 13;
-
+  ];
+  const cells = [
+    (m) => `<td class="name">${esc(m.label)}</td>`,
+    (m) => `<td>${esc(m.map || '—')}</td>`,
+    (m) => `<td>${m.rounds || (m.stats && m.stats.rounds) || 0}</td>`,
+    (m) => `<td>${m.stats.kills}</td>`,
+    (m) => `<td>${m.stats.deaths}</td>`,
+    (m) => `<td>${m.stats.assists}</td>`,
+    (m) => `<td>${m.stats.kd}</td>`,
+    (m) => `<td>${m.stats.adr}</td>`,
+    (m) => {
+      const rcls = m.stats.rating >= 1.05 ? ' good' : m.stats.rating < 0.9 ? ' bad' : '';
+      return `<td class="rating${rcls}">${m.stats.rating}</td>`;
+    },
+    (m) => `<td class="key">${rateCell(m.stats.kast_num, m.stats.kast_rounds)}</td>`,
+    (m) => `<td>${rateCell(m.stats.first_kills, m.rounds || m.stats.rounds || 0)}</td>`,
+    (m) => `<td>${rateCell(m.stats.first_deaths, m.rounds || m.stats.rounds || 0)}</td>`,
+    (m) => `<td>${rateCell(m.stats.openers, m.stats.duels)}</td>`,
+    (m) => `<td>${rateCell(m.stats.side_kills, m.stats.enemy_kills)}</td>`,
+    (m) => `<td>${rateCell(m.stats.side_deaths, m.stats.enemy_deaths)}</td>`,
+    (m) => `<td>${noSmoke ? '—' : rateCell(m.stats.smoke_kills, m.stats.enemy_kills)}</td>`,
+  ];
+  const shown = PS.showAllCols ? heads.map((_, i) => i) : heads.slice(0, 10).map((_, i) => i);
+  const head = shown.map((i) => heads[i]).join('');
   const rows = ms.map((m) => {
     const s = m.stats;
     const rounds = m.rounds || (s && s.rounds) || 0;
     if (!s) {
+      const span = Math.max(1, shown.length - 3);
       return `<tr><td class="name">${esc(m.label)}</td><td>${esc(m.map || '—')}</td>
-        <td>${rounds}</td><td colspan="${REST_COLS}" class="dim err">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
+        <td>${rounds}</td><td colspan="${span}" class="dim err">${esc(m.error || t('player.stats.noData'))}</td></tr>`;
     }
-    // 评分和回放页一样按好坏上色，KAST 用"关键指标"的青色。
-    const rcls = s.rating >= 1.05 ? ' good' : s.rating < 0.9 ? ' bad' : '';
-    return `<tr>
-      <td class="name">${esc(m.label)}</td>
-      <td>${esc(m.map || '—')}</td>
-      <td>${rounds}</td>
-      <td>${s.kills}</td><td>${s.deaths}</td><td>${s.assists}</td>
-      <td>${s.kd}</td><td>${s.adr}</td>
-      <td class="rating${rcls}">${s.rating}</td>
-      <td class="key">${rateCell(s.kast_num, s.kast_rounds)}</td>
-      <td>${rateCell(s.first_kills, rounds)}</td>
-      <td>${rateCell(s.first_deaths, rounds)}</td>
-      <td>${rateCell(s.openers, s.duels)}</td>
-      <td>${rateCell(s.side_kills, s.enemy_kills)}</td>
-      <td>${rateCell(s.side_deaths, s.enemy_deaths)}</td>
-      <td>${noSmoke ? '—' : rateCell(s.smoke_kills, s.enemy_kills)}</td>
-    </tr>`;
+    return `<tr>${shown.map((i) => cells[i](m)).join('')}</tr>`;
   }).join('');
 
   // 平台把热身录进 demo 时，服务端已经把热身击杀剔掉了；这里说一声，
@@ -724,10 +872,8 @@ function tradHTML(d) {
     : '';
 
   return `
-    <div class="pstats-hero">
-      ${hero}
-      <div class="pstats-hero-side">${heroSide}</div>
-    </div>
+    <div class="pstats-overview">${hero}${core}</div>
+    ${trendHTML(d)}
     <div class="pstats-group">
       <div class="pstats-group-head">
         <span class="t">${esc(t('player.stats.group.aim'))}</span><span class="rule"></span>
@@ -743,9 +889,12 @@ function tradHTML(d) {
     ${sidesHTML(tot)}
     <div class="pstats-table-head">
       <span class="t">${esc(t('player.stats.perMatch'))}</span><span class="rule"></span>
+      <button type="button" class="pstats-linkbtn" data-pstats-more
+              aria-expanded="${PS.showAllCols}">${esc(t(PS.showAllCols
+        ? 'player.stats.cols.less' : 'player.stats.cols.more'))}</button>
     </div>
-    <div class="pstats-scroll">
-      <table class="mtable pstats-table">
+    <div class="pstats-scroll${PS.showAllCols ? ' expanded' : ''}">
+      <table class="mtable pstats-table${PS.showAllCols ? ' is-expanded' : ''}">
         <thead><tr>${head}</tr></thead>
         <tbody>${rows}</tbody>
       </table>
@@ -812,7 +961,7 @@ function aiHTML(d) {
   }).join('');
 
   return `
-    <div class="stat-grid pstats-tiles">${tiles.join('')}</div>
+    <div class="stat-grid pstats-tiles pstats-tiles-ai">${tiles.join('')}</div>
     <div class="pstats-scroll">
       <table class="mtable pstats-table">
         <thead><tr>${head}</tr></thead>
@@ -927,6 +1076,11 @@ async function runStats(kind) {
     if (stale()) return;
     PS[kind] = payload;
     renderMapOptions(payload);
+    if (kind === 'trad') {
+      // 详细统计回来之后，地图分布和比赛列表里的 ADR 也统一到同一口径。
+      renderMaps();
+      renderDemos();
+    }
   } catch (err) {
     if (stale()) return;
     PS[errKey] = err;
@@ -961,9 +1115,25 @@ function bindStatsTabs() {
   }
   $('player-stats').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-ps-retry]');
-    if (!btn) return;
-    if (btn.dataset.psRetry === 'trad') { PS.tradErr = null; loadTradStats(); }
-    else { PS.aiErr = null; loadAiStats(); }
+    if (btn) {
+      if (btn.dataset.psRetry === 'trad') { PS.tradErr = null; loadTradStats(); }
+      else { PS.aiErr = null; loadAiStats(); }
+      return;
+    }
+    const metric = e.target.closest('[data-trend-metric]');
+    if (metric) {
+      PS.trendMetric = metric.dataset.trendMetric;
+      renderStatsSection();
+      const next = document.querySelector(`#player-stats .trend-chip[data-trend-metric="${PS.trendMetric}"]`);
+      if (next) next.focus({ preventScroll: true });
+      return;
+    }
+    if (e.target.closest('[data-pstats-more]')) {
+      PS.showAllCols = !PS.showAllCols;
+      renderStatsSection();
+      const next = document.querySelector('#player-stats [data-pstats-more]');
+      if (next) next.focus({ preventScroll: true });
+    }
   });
   mountTips();
 }

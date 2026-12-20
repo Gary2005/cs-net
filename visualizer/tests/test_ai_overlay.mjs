@@ -8,16 +8,16 @@
  *   * 两个开关都在、而且可用（服务端 `/api/ai/status` 认为模型在）
  *   * 勾上「AI 对枪」→ 当前回合的预测被拉下来（服务端已经算过，走缓存）
  *   * 挑一个预测点，弧线真的画出来了：两段、都有顶点、颜色不一样、两段首尾
- *     相接（中间**没有游标点**）、**3D 里一个文字 sprite 都没有**（数字只在左下表格）
+ *     相接（中间**没有游标点**）、**3D 里一个文字 sprite 都没有**（数字只在右栏表格）
  *   * 3D 层里没有光环 / 没有别的杂项：除了这条弧线什么都不画
- *   * 顶部面板的 CT / T 两个数加起来是 100
- *   * 左下表格 10 行 × 5 格、对枪那两行带 ⚔ 且胜率互补、悬停写着两位对手的名字
+ *   * 右栏回合胜率面板的 CT / T 两个数加起来是 100
+ *   * 右栏的选手指标表 10 行 × 5 格、对枪那两行带 ⚔ 且胜率互补、悬停写着两位对手的名字
  *   * 表头悬停会解释这一项（各项各不相同、卡完整落在视口里）
  *   * 点名字 = 点左边卡片（选中 + 跟随），表格里那一行也亮起来
- *   * 点数字打开这一项整回合的曲线；点曲线任意一点跳到那一刻并锁定镜头；
- *     ✕ / Esc 关掉；点对枪那一格不会打开曲线
- *   * 点顶部的胜率也打开曲线（win_ct / win_t，T = 100% − CT）；点曲线只跳时间，
- *     不抢镜头；悬停胜率也有释义
+ *   * 点数字在右栏指标表下方打开这一项整回合的曲线（不进入或覆盖 3D 视口）；
+ *     点曲线任意一点跳到那一刻并锁定镜头；✕ / Esc 关掉；点对枪那一格不会打开曲线
+ *   * 点右栏胜率在回合胜率面板下方打开曲线（win_ct / win_t，T = 100% − CT）；
+ *     点曲线只跳时间，不抢镜头；悬停胜率也有释义
  *   * 「选手 ID」开关默认勾选、每人头顶一个写名字的 Sprite，关掉后整批消失
  *   * 关掉开关 → 3D 层立刻隐藏
  *   * 全程没有 JS 异常
@@ -240,6 +240,19 @@ for (let i = 0; i < 320 && !loaded; i++) {
 }
 check('勾上开关后当前回合的预测就绪（服务端缓存）', loaded);
 
+const aiRevealed = await evaluate(`(() => {
+  const panel = document.getElementById('ai-panel').getBoundingClientRect();
+  const table = document.getElementById('ai-table').getBoundingClientRect();
+  const host = document.getElementById('right-panel');
+  const hr = host.getBoundingClientRect();
+  return { scrollTop: Math.round(host.scrollTop),
+    visible: panel.top < hr.bottom && panel.bottom > hr.top,
+    tableVisible: table.top < hr.bottom && table.bottom > hr.top };
+})()`);
+check('打开 AI 时右栏自动滚到 AI 区（在传统数据下面）',
+  aiRevealed.scrollTop > 0 && aiRevealed.visible && aiRevealed.tableVisible,
+  JSON.stringify(aiRevealed));
+
 // 逐步试候选采样点，直到弧线真的画出来（有人死了的时候它是藏着的）。
 // 同时记下"两人离得多近"——截图要挑一对靠近的，不然相机得拉到几十米外。
 const spread = [];
@@ -281,9 +294,9 @@ if (hit) {
   check('两侧颜色不同（一边偏绿、一边偏红）', arcs[0].color !== arcs[1].color,
     `${arcs[0].color} vs ${arcs[1].color}`);
   const pct = Math.round((frame.duel?.p ?? 0) * 100);
-  // 头顶的百分比标签撤掉之后，3D 层里应当**一个文字对象都没有**：数字只在左下
+  // 头顶的百分比标签撤掉之后，3D 层里应当**一个文字对象都没有**：数字只在右栏
   // 表格里。这条是防回归的（谁把文字加回去，这里立刻红）。
-  check('3D 层不画文字（数字只在左下角表格里）',
+  check('3D 层不画文字（数字只在右栏表格里）',
     overlay.labels === undefined && arcs.every((a) => a.label === undefined),
     JSON.stringify({ labels: overlay.labels, arcs: arcs.map((a) => a.label) }));
   // 游标那个白色小球撤掉之后，两段弧必须首尾相接：A 段最后一个顶点 = B 段第一个
@@ -295,7 +308,7 @@ if (hit) {
   check(`两段弧首尾相接（接缝 ${joint.toFixed(2)}），中间没有游标点`, joint < 0.5,
     JSON.stringify({ a: arcs[0].ends, b: arcs[1].ends }));
 
-  // 存活光环整层撤了：3D 里除了这条对枪弧线什么都没画（数字全在左下表格）
+  // 存活光环整层撤了：3D 里除了这条对枪弧线什么都没画（数字全在右栏表格）
   check('3D 层里没有光环 / 没有别的杂项（只剩对枪弧线）',
     overlay.rings === undefined
       && JSON.stringify(Object.keys(overlay).sort())
@@ -312,6 +325,8 @@ if (hit) {
     modelTitle: document.getElementById('ai-model').title,
     state: document.getElementById('ai-state').textContent,
     tableHidden: document.getElementById('ai-table').classList.contains('hidden'),
+    tableParent: document.getElementById('ai-table').parentElement.id,
+    tableInRight: !!document.querySelector('#right-panel #ai-table'),
     rows: Array.from(document.querySelectorAll('#ai-table-body .ai-row')).map((r) => ({
       player: Number(r.dataset.player),
       name: (r.querySelector('.ai-row-nick') || {}).textContent,
@@ -326,7 +341,7 @@ if (hit) {
       })),
     })),
   }))()`);
-  check('顶部 AI 面板显示出来了', panel.hidden === false);
+  check('右栏 AI 面板显示出来了', panel.hidden === false);
   check('开了「AI 预测面板」时不是只剩进度条', panel.progressOnly === false);
   check('CT% + T% == 100', Number(panel.ct.replace('%', '')) + Number(panel.t.replace('%', '')) === 100,
     `${panel.ct} / ${panel.t}`);
@@ -334,10 +349,13 @@ if (hit) {
   check('面板写了用的是哪份权重', panel.model.includes('aim') && panel.model.includes('spatial'),
     panel.model);
   // 权重路径写死（PINNED_WEIGHTS），悬停要能看出到底是哪个文件 —— 版本管理靠它
-  check('悬停显示具体的权重文件名', /last\.pt|best\.pt/.test(panel.modelTitle), panel.modelTitle);
+  check('悬停显示具体的权重文件名',
+    /(?:calibrated|last|best)\.pt/.test(panel.modelTitle), panel.modelTitle);
 
-  // ── 左下角的选手指标表：10 行 × 5 格 ───────────────────────────────────
+  // ── 右栏的选手指标表：10 行 × 5 格 ───────────────────────────────────────
   check('指标表显示出来了', panel.tableHidden === false);
+  check('AI 选手指标表和回合胜率一起放在右栏', panel.tableParent === 'right-panel'
+    && panel.tableInRight);
   check(`指标表有 10 行（${panel.rows.length}）`, panel.rows.length === 10);
   check('每行五个格子（存活 / 可击杀 / 下次击杀 / 下次被击杀 / 对枪）',
     panel.rows.every((r) => r.cells.length === 5
@@ -384,9 +402,8 @@ if (hit) {
 
   // ══ 表格上的三种交互：悬停表头 / 点名字 / 点数字 ══════════════════════
   //
-  // 这三样以前都不存在（`.ai-table` 整块 pointer-events:none，连原生 title 都
-  // 弹不出来），所以每一条都从**真实 DOM 事件**走一遍：PointerEvent 派发到列头 /
-  // 名字 / 数字上，读的是页面里真正显示出来的东西。
+  // 每一条都从**真实 DOM 事件**走一遍：PointerEvent 派发到列头 / 名字 / 数字上，
+  // 读的是页面里真正显示出来的东西。
 
   // ── 1. 悬停表头 ───────────────────────────────────────────────────────
   // 释义卡有 120 ms 的淡入（CSS transition），而 headless 的 rAF 只有 1~3 fps：
@@ -440,7 +457,7 @@ if (hit) {
     for (const m of ['alive', 'can_kill', 'next_kill', 'next_death', 'duel']) {
       read(m, document.querySelector('.ai-col[data-metric="' + m + '"]'));
     }
-    // 顶部两个胜率：悬停弹的是同一张 #ai-tip
+    // 两个胜率：悬停弹的是同一张 #ai-tip
     read('win_ct', document.getElementById('ai-win-ct'));
     read('win_t', document.getElementById('ai-win-t'));
     return out;
@@ -488,19 +505,30 @@ if (hit) {
     const st = window.__v5.ai.chart;
     const box = document.getElementById('ai-chart');
     const c = box.getBoundingClientRect();
-    const t = document.getElementById('ai-table').getBoundingClientRect();
-    const m = document.querySelector('.minimap-container').getBoundingClientRect();
-    // 曲线卡绝不能压着小地图：第一版固定"表格正上方"，在 1440×900 上正好盖住它
-    const overlap = Math.max(0, Math.min(c.right, m.right) - Math.max(c.left, m.left))
-      * Math.max(0, Math.min(c.bottom, m.bottom) - Math.max(c.top, m.top));
+    const vp = document.getElementById('viewport').getBoundingClientRect();
+    const host = document.getElementById('right-panel').getBoundingClientRect();
+    const tableEl = document.getElementById('ai-table');
+    const table = tableEl.getBoundingClientRect();
+    const anchor = document.getElementById(box.dataset.place === 'win' ? 'ai-panel' : 'ai-table');
+    const anchorRect = anchor.getBoundingClientRect();
+    const overlap = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
     return {
       ...st,
       hidden: box.classList.contains('hidden'),
       label: document.getElementById('ai-chart-title').textContent,
       place: box.dataset.place,
-      sameWidth: Math.abs(c.width - t.width) < 2,
-      minimapOverlap: Math.round(overlap),
-      inView: c.top >= 0 && c.left >= 0 && c.right <= innerWidth + 1,
+      parent: box.parentElement && box.parentElement.id,
+      prev: box.previousElementSibling && box.previousElementSibling.id,
+      inRight: !!box.closest('#right-panel'),
+      inViewport: !!box.closest('#viewport'),
+      viewportOverlap: Math.round(overlap(c, vp)),
+      insideRight: c.left >= host.left - 1 && c.right <= host.right + 1
+        && c.top >= host.top - 1 && c.bottom <= host.bottom + 1,
+      inView: c.top >= 0 && c.left >= 0 && c.right <= innerWidth + 1 && c.bottom <= innerHeight + 1,
+      anchorVisible: anchorRect.top >= host.top - 1 && anchorRect.bottom <= host.bottom + 1,
+      sameWidth: Math.abs(c.width - table.width) < 2,
+      tableBeforeChart: !!(tableEl.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING),
     };
   })()`);
   check('点数字打开了曲线卡', chart.open === true && chart.hidden === false, JSON.stringify(chart));
@@ -510,10 +538,16 @@ if (hit) {
   check(`曲线覆盖整回合（${chart.points}/${chart.samples} 个点）`,
     chart.samples === ai.samples.length && chart.points > 50);
   check(`canvas 真的画上了东西（非透明像素 ${chart.ink}）`, chart.ink > 2000, String(chart.ink));
-  check('曲线卡不压小地图、宽度和表格一致、完整在视口里',
-    chart.minimapOverlap === 0 && chart.sameWidth && chart.inView,
-    JSON.stringify({ place: chart.place, overlap: chart.minimapOverlap,
-                     same: chart.sameWidth, inView: chart.inView }));
+  check('曲线卡在右栏指标表下方就地展开，不进入或覆盖 3D 视口',
+    chart.place === 'player' && chart.parent === 'right-panel' && chart.inRight
+      && chart.inViewport === false && chart.prev === 'ai-table' && chart.tableBeforeChart
+      && chart.viewportOverlap === 0 && chart.insideRight && chart.inView,
+    JSON.stringify({ place: chart.place, parent: chart.parent, prev: chart.prev,
+      inViewport: chart.inViewport, overlap: chart.viewportOverlap,
+      insideRight: chart.insideRight, inView: chart.inView }));
+  check('曲线卡和指标表同宽，展开后连同来源表一起滚进右栏视野',
+    chart.sameWidth && chart.insideRight && chart.anchorVisible,
+    JSON.stringify({ sameWidth: chart.sameWidth, anchorVisible: chart.anchorVisible }));
 
   // 点曲线任意一点：跳时间 + 锁定这个选手 + 先暂停播放
   const seeked = await evaluate(`(() => {
@@ -594,7 +628,7 @@ if (hit) {
   check('Esc 也能关掉曲线卡', reopened === true && escClosed === true,
     JSON.stringify({ reopened, escClosed }));
 
-  // ── 顶部「回合胜率」：同一张卡，有曲线、能跳时间、不抢镜头 ──────────────
+  // ── 右栏「回合胜率」：同一张卡，有曲线、能跳时间、不抢镜头 ──────────────
   // 先选中并跟随一个人：胜率曲线不属于任何选手，点它只跳时间，不许把镜头
   // 从这个选手身上甩走。
   await evaluate(`(() => {
@@ -606,17 +640,44 @@ if (hit) {
   await sleep(150);
   const winChart = await evaluate(`(() => {
     const st = window.__v5.ai.chart;
+    const box = document.getElementById('ai-chart');
+    const c = box.getBoundingClientRect();
+    const vp = document.getElementById('viewport').getBoundingClientRect();
+    const host = document.getElementById('right-panel').getBoundingClientRect();
+    const overlap = Math.max(0, Math.min(c.right, vp.right) - Math.max(c.left, vp.left))
+      * Math.max(0, Math.min(c.bottom, vp.bottom) - Math.max(c.top, vp.top));
+    const anchor = document.getElementById(box.dataset.place === 'win' ? 'ai-panel' : 'ai-table');
+    const anchorRect = anchor.getBoundingClientRect();
     return {
       ...st,
       hint: document.getElementById('ai-chart-hint').textContent,
-      aria: document.getElementById('ai-chart').getAttribute('aria-label'),
+      aria: box.getAttribute('aria-label'),
       selected: window.__v5.selectedPlayer,
       follow: window.__v5.cameraFollow.player,
+      place: box.dataset.place,
+      parent: box.parentElement && box.parentElement.id,
+      prev: box.previousElementSibling && box.previousElementSibling.id,
+      inRight: !!box.closest('#right-panel'),
+      inViewport: !!box.closest('#viewport'),
+      anchorVisible: anchorRect.top >= host.top - 1 && anchorRect.bottom <= host.bottom + 1,
+      viewportOverlap: Math.round(overlap),
+      insideRight: c.left >= host.left - 1 && c.right <= host.right + 1
+        && c.top >= host.top - 1 && c.bottom <= host.bottom + 1,
+      inView: c.top >= 0 && c.left >= 0 && c.right <= innerWidth + 1 && c.bottom <= innerHeight + 1,
     };
   })()`);
-  check('点顶部 CT 胜率打开了胜率曲线',
+  check('点右栏 CT 胜率打开了胜率曲线',
     winChart.open === true && winChart.metric === 'win_ct' && winChart.player === -1,
     JSON.stringify({ open: winChart.open, metric: winChart.metric, player: winChart.player }));
+  check('胜率曲线就在回合胜率面板下方展开，不进入或覆盖 3D 视口',
+    winChart.place === 'win' && winChart.parent === 'right-panel' && winChart.inRight
+      && winChart.inViewport === false && winChart.prev === 'ai-panel'
+      && winChart.viewportOverlap === 0 && winChart.insideRight && winChart.inView,
+    JSON.stringify({ place: winChart.place, parent: winChart.parent, prev: winChart.prev,
+      inViewport: winChart.inViewport, overlap: winChart.viewportOverlap,
+      insideRight: winChart.insideRight, inView: winChart.inView }));
+  check('展开胜率曲线后，回合胜率来源面板也还在右栏视野里',
+    winChart.anchorVisible === true, String(winChart.anchorVisible));
   check(`胜率曲线覆盖整回合（${winChart.points}/${winChart.samples} 个点）`,
     winChart.samples === ai.samples.length && winChart.points > 50,
     JSON.stringify({ samples: winChart.samples, want: ai.samples.length }));
@@ -693,7 +754,7 @@ if (hit) {
       JSON.stringify(bothSides));
   }
 
-  // 悬停顶部胜率：和表头共用同一张释义卡
+  // 悬停胜率：和表头共用同一张释义卡
   const winTip = await evaluate(`(() => {
     const el = document.getElementById('ai-win-t');
     el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
@@ -756,7 +817,7 @@ if (hit) {
   // 朝摄像机的翻转不用测旋转：three 的 Sprite 在顶点着色器里用
   // billboard 矩阵，任何父节点旋转都不会改变屏幕上它的朝向。
 
-  // 后面的截图要拍 3D 里的弧线和 ID 牌：先把曲线卡关掉，别让它压住画面
+  // 后面的截图要留干净的 3D 画面：先把曲线卡关掉
   await evaluate(`document.getElementById('ai-chart-close').click()`);
 
 
@@ -865,9 +926,7 @@ if (hit) {
 // 等待预算给到 5 分钟：冷回合在这台机器上能算到 ~180 s（见上面重算那段的注释），
 // 80 s 的预算会假失败 —— 这里只是等，不改变任何断言。
 await evaluate(`(() => {
-  const sel = document.getElementById('round-select');
-  sel.value = '1';
-  sel.dispatchEvent(new Event('change'));
+  document.querySelector('#round-grid .round-btn[data-round="1"]').click();
 })()`);
 let switched = false;
 for (let i = 0; i < 1200 && !switched; i++) {

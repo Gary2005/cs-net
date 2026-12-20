@@ -28,6 +28,11 @@
   --warn: #E5A54B;
   --ok: #7FBF9A;
   --bad: #E5645B;
+  /* 统计数据的语义强调色：只给数字、图线和选中态，不给框线涂满。 */
+  --stat-rating: #B8B1FF;
+  --stat-teal: #78D6C5;
+  --stat-amber: #E8C37B;
+  --stat-rose: #F2A79D;
 
   /* 字号阶梯：只有这六级 */
   --fs-1: 11px;   /* 单位、列名、次要元数据 */
@@ -240,4 +245,3 @@ a.nav-link:hover { color: var(--t1); background: var(--ink-2); }
 
 .chk { font-size: var(--fs-2); color: var(--t2); gap: 6px; }
 .chk input[type="checkbox"] { accent-color: var(--t1); }
-
