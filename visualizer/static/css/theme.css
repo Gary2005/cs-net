@@ -1034,8 +1034,8 @@ body { background: var(--ink-0); }
 .inspector-details-body { padding-top: 7px; }
 .inspector-details-body > .panel-title { margin-bottom: 12px; }
 
-/* AI 回合胜率和选手指标都在右栏，不再覆盖 3D 视口，也不再穿透鼠标。
-   改成普通文档流里的两张卡片；宽度交给侧栏的 340px 列。 */
+/* AI 回合胜率、选手指标和指标曲线都在右栏，不再覆盖 3D 视口，也不再穿透鼠标。
+   它们都是普通文档流里的卡片；宽度交给侧栏的 340px 列。 */
 #right-panel .ai-panel {
   position: static; inset: auto; transform: none; width: auto; z-index: auto;
   margin: 0 0 12px; padding: 10px 12px 11px; border-radius: 8px;
@@ -1059,6 +1059,11 @@ body { background: var(--ink-0); }
   line-height: 1.2; text-align: right; text-wrap: balance; white-space: normal;
 }
 #right-panel .ai-table-cols > .ai-col-name { text-align: left; justify-content: flex-start; }
+#right-panel .ai-chart {
+  position: static; inset: auto; z-index: auto; width: auto;
+  margin: -4px 0 12px; border-color: var(--rule); border-radius: 8px;
+  background: var(--ink-0); box-shadow: none; backdrop-filter: none;
+}
 
 @media (max-width: 1080px) {
   .stats-team-grid { grid-template-columns: 1fr; }

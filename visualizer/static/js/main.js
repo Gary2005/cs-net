@@ -3879,7 +3879,7 @@ function bindEvents() {
   });
   window.addEventListener('resize', () => {
     hideAiTip();
-    // 曲线贴着视口右侧摆放：窗口一变就得重新量一次
+    // 侧栏宽度会随断点变：重算 canvas 的后备分辨率
     if (aiChart && aiChart.state.open) aiChart.place();
   });
 
@@ -3980,8 +3980,6 @@ function bindEvents() {
       // 第一人称的准星 / 血量 HUD 是压在 3D 视野上的，2D 地图一打开就没意义了 ——
       // 先退出去（机位不还原，收起来还是刚才那个位置）。
       if (isFirstPerson()) exitFirstPerson({ restore: false, toast: false, refresh: false });
-      // 曲线卡也贴在视口里，放大后会被地图整块盖住 —— 先收掉，别留一张看不见的卡
-      if (aiChart && aiChart.state.open) aiChart.close();
       layoutMinimap();
     } else {
       mmBox.style.width = '';
@@ -4043,7 +4041,7 @@ function bindEvents() {
     if (e.code === 'Escape' && isFirstPerson()) { exitFirstPerson({ toast: true }); return; }
     // 再其次是放大成 2D 回放的小地图：它盖住了大半个视口
     if (e.code === 'Escape' && mmIsExpanded()) { setMinimapExpanded(false); return; }
-    // 最后是曲线卡：它盖在 3D 视口上，Esc 关掉比去够右上角的 ✕ 快
+    // 最后是右栏里的曲线卡：Esc 关掉比去够卡片右上角的 ✕ 快
     if (e.code === 'Escape' && aiChart && aiChart.state.open) { aiChart.close(); return; }
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     if (e.code === 'ArrowLeft' && currentRound) seekTo(Math.max(0, currentTime - 1));

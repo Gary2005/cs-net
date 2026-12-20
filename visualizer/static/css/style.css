@@ -358,8 +358,8 @@ body {
 .mm-label-2d { display: none; }
 
 /* 放大态：视口正中一块方的 2D 回放视野。宽高由 main.js 写内联（视口短边 - 32），
-   这里的 50% 只是没有 JS 时的兜底。层级压过曲线卡和指标表 —— 它们都贴在视口里，
-   放大后本来就该让位给地图；击杀播报是例外（见下）。 */
+   这里的 50% 只是没有 JS 时的兜底。层级压过击杀播报等视口浮层；AI 曲线和指标表
+   在右栏文档流里，不受它影响。 */
 .minimap-container.mm-expanded {
   top: 50%; left: 50%;
   transform: translate(-50%, -50%);
@@ -778,18 +778,16 @@ body {
 }
 
 /* ── 指标曲线 ──────────────────────────────────────────────────────────
-   点表格里的数字打开，贴在 3D 视口右侧、紧挨右栏（top/left 由 ai-chart.js 算）。
+   点右栏 AI 区块里的数字就地打开：胜率曲线跟在回合胜率下面，选手指标曲线跟在
+   指标表下面（插在哪个兄弟节点由 ai-chart.js 决定），始终在右栏的普通文档流里。
    这里是**唯一**一张会随指针变的图：悬停画游标，播放头跟着 currentTime 走。 */
 .ai-chart {
-  position: absolute;
-  z-index: 7;
-  width: 360px;
-  padding: 8px 10px 6px;
-  border-radius: 12px;
+  margin: -4px 0 12px;
+  padding: 9px 10px 6px;
+  border-radius: 8px;
   background: linear-gradient(180deg, rgba(10, 17, 33, 0.93), rgba(7, 12, 24, 0.9));
   border: 1px solid rgba(120, 170, 255, 0.26);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(180, 210, 255, 0.06);
-  backdrop-filter: blur(8px);
+  box-shadow: inset 0 1px 0 rgba(180, 210, 255, 0.06);
   color: var(--text-dim);
   font-size: 10.5px;
 }
@@ -852,9 +850,6 @@ body {
 }
 /* 第一人称期间自由相机提示没有意义（镜头锁死），换成 HUD 里的说明 */
 #viewport.fp-active .camera-hint { opacity: 0; }
-/* 指标曲线开着的时候，底部那行操作提示会被曲线压住一半：让它淡出 */
-#viewport.chart-open .camera-hint { opacity: 0; }
-
 /* ── 第一人称 HUD ──────────────────────────────────────────────────────
    准星固定在视口正中：scene.js 的第一人称相机就是拿这个选手的 yaw/pitch
    摆朝向的，所以屏幕中心 = 他的瞄准方向，不需要按 FOV 再投影一次。

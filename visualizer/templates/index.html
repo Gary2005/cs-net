@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.replay">cs-net — 可视化回放</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/static/css/style.css?v=20261220c">
-<link rel="stylesheet" href="/static/css/theme.css?v=20261220c">
+<link rel="stylesheet" href="/static/css/style.css?v=20261220d">
+<link rel="stylesheet" href="/static/css/theme.css?v=20261220d">
 
 <script type="importmap">
 {
@@ -136,25 +136,6 @@
       <!-- 回合胜率面板已移到右侧栏，跟本场速览放在一起；打开 AI 开关时在
            那里长出来，3D 视口顶部不再压一块浮层。 -->
 
-      <!-- 指标曲线（点右栏 AI 指标里的数字 / 胜率打开）。canvas 由 ai-chart.js
-           画：整回合的概率折线 + 播放头 + 悬停游标；点任意一点 = seekTo（选手的
-           曲线还会选中并跟随该选手，胜率曲线不锁镜头）。
-           位置由 JS 按视口右侧算，贴着右栏打开，不挡左边的小地图 —— 见
-           ai-chart.js::place()。 -->
-      <div id="ai-chart" class="ai-chart hidden">
-        <div class="ai-chart-head">
-          <i id="ai-chart-dot" class="ai-chart-dot"></i>
-          <span id="ai-chart-title" class="ai-chart-title">—</span>
-          <span id="ai-chart-now" class="ai-chart-now">—</span>
-          <button id="ai-chart-close" class="ai-chart-close" title="关闭曲线（Esc）" data-i18n-title="replay.chart.close.title">✕</button>
-        </div>
-        <canvas id="ai-chart-canvas" height="132"></canvas>
-        <div class="ai-chart-foot">
-          <span id="ai-chart-hint" class="ai-chart-hint" data-i18n="replay.chart.hint.player">点击曲线任意一点：跳到那一刻，镜头锁定这个选手</span>
-          <span id="ai-chart-death" class="ai-chart-death"></span>
-        </div>
-      </div>
-
       <!-- 小地图。点一下放大成一块 2D 回放视野（Esc / 再点一次收起）：放大的是
            同一块画布、同一个正交相机，`scene.js::renderMinimap` 每帧按显示尺寸
            同步后备分辨率，所以位置和朝向不会重算一套。 -->
@@ -279,6 +260,25 @@
         </div>
       </div>
 
+      <!-- 指标曲线（点右栏 AI 指标里的数字 / 胜率打开）。canvas 由 ai-chart.js
+           画：整回合的概率折线 + 播放头 + 悬停游标；点任意一点 = seekTo（选手的
+           曲线还会选中并跟随该选手，胜率曲线不锁镜头）。
+           它也是右栏文档流里的卡片：点胜率时由 JS 插在回合胜率下面，点选手指标时
+           插在指标表下面；不进入 3D 视口，也不占用或覆盖视口。 -->
+      <div id="ai-chart" class="ai-chart hidden">
+        <div class="ai-chart-head">
+          <i id="ai-chart-dot" class="ai-chart-dot"></i>
+          <span id="ai-chart-title" class="ai-chart-title">—</span>
+          <span id="ai-chart-now" class="ai-chart-now">—</span>
+          <button id="ai-chart-close" class="ai-chart-close" title="关闭曲线（Esc）" data-i18n-title="replay.chart.close.title">✕</button>
+        </div>
+        <canvas id="ai-chart-canvas" height="132"></canvas>
+        <div class="ai-chart-foot">
+          <span id="ai-chart-hint" class="ai-chart-hint" data-i18n="replay.chart.hint.player">点击曲线任意一点：跳到那一刻，镜头锁定这个选手</span>
+          <span id="ai-chart-death" class="ai-chart-death"></span>
+        </div>
+      </div>
+
       <!-- AI 选手指标：每个活着的选手一行，五个概率都在这儿。它和回合胜率同在
            右栏，不再压着 3D 视口。行顺序固定（先 CT 后 T，按槽位），不按概率
            排序 —— 每帧跳动的排行榜没法看。两把对枪的人在名字前多一个 ⚔ + 自己
@@ -289,8 +289,9 @@
 
              * 悬停表头 → `#ai-tip` 解释这一列到底在预测什么、该怎么读；
              * 点名字 → 和点左边选手卡片一样：选中他，镜头飞过去并跟随；
-             * 点数字 → 视口右侧长出 `#ai-chart`，画这一项整回合的曲线；点曲线上
-               任意一点 = 跳到那一刻 + 锁定镜头。对枪只有 3 秒窗口，没有曲线。
+             * 点数字 → 本表下方就地展开 `#ai-chart`，画这一项整回合的曲线；点
+               曲线上任意一点 = 跳到那一刻 + 锁定镜头。对枪只有 3 秒窗口，没有
+               曲线。
 
            回合胜率用同一张曲线卡（`aiSeriesFor` 的 win_* 分支）：有曲线、能跳
            时间，但它不属于某一个人，所以跳转不锁镜头。 -->
@@ -478,6 +479,6 @@
   <div id="loading-overlay-text" data-i18n="common.action.loading">加载中…</div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261220c"></script>
+<script type="module" src="/static/js/main.js?v=20261220d"></script>
 </body>
 </html>

@@ -1051,6 +1051,9 @@ def test_replay_ai_overlay() -> None:
     check("the AI win panel and player metrics table both live in the right sidebar",
           'id="ai-panel"' in aside and 'id="ai-table"' in aside
           and aside.index('id="ai-panel"') < aside.index('id="ai-table"'))
+    check("the AI curve starts in the right sidebar (not the 3D viewport)",
+          'id="ai-chart"' in aside
+          and 'id="ai-chart"' not in html[html.index('<div id="viewport"'):aside_start])
     check("main.js binds both AI toggles",
           "['toggle-ai-spatial', 'toggle-ai-duel']" in code)
     check("main.js asks for the model status", "fetch('/api/ai/status')" in code)
@@ -1100,6 +1103,12 @@ def test_replay_ai_overlay() -> None:
               "pointerdown" in ccode and "onSeek" in ccode)
         check("the curve keeps its y axis at 0..100%",
               "Math.round(v * 100)" in ccode)
+        check("the curve expands after the right-sidebar block it belongs to",
+              "document.getElementById('right-panel')" in ccode
+              and "anchor.after(box)" in ccode
+              and "document.getElementById('viewport')" not in ccode
+              and "function reveal(anchor)" in ccode
+              and "host.scrollTop += delta" in ccode)
 
     check("main.js imports the chart module", "from './ai-chart.js'" in code)
     check("main.js explains all eight headers (six columns + two win rates)",
@@ -1120,6 +1129,10 @@ def test_replay_ai_overlay() -> None:
     check("the sidebar win percentages and metrics table accept the mouse",
           re.search(r"#right-panel \.ai-panel\s*\{[^}]*pointer-events:\s*auto", theme_css) is not None
           and re.search(r"#right-panel \.ai-table\s*\{[^}]*pointer-events:\s*auto", theme_css) is not None)
+    check("the curve is an inline sidebar card, not an overlay on the viewport",
+          re.search(r"#right-panel \.ai-chart\s*\{[^}]*position:\s*static", theme_css) is not None
+          and "position: absolute" not in re.search(
+              r"(?m)^\.ai-chart\s*\{[^}]*\}", css).group(0))
     # 选手 ID：头顶写名字的 Sprite（billboard 永远朝向摄像机），开关接在 visuals.js
     check("main.js binds the player-ID toggle",
           "$('toggle-player-ids').addEventListener" in code)

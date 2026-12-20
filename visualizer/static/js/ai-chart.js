@@ -1,5 +1,5 @@
 /**
- * ai-chart.js — 点右栏指标表里的数字，弹出来的「这一项整回合的概率曲线」。
+ * ai-chart.js — 点右栏 AI 数字，在对应区块下面就地展开的「这一项整回合的概率曲线」。
  *
  * 为什么要曲线
  * ------------
@@ -18,7 +18,7 @@
  *     重画（4 Hz 的数据配 60 fps 的回放，每帧重画是白烧 CPU）；
  *   * 悬停时换成虚线游标，右上角的读数变成「悬停 12.4 s · 63%」。
  *
- * 顶部面板那两个「回合胜率」用的是同一张卡（`win_ct` / `win_t`，蓝 / 橙）：
+ * 回合胜率面板那两个「回合胜率」用的是同一张卡（`win_ct` / `win_t`，蓝 / 橙）：
  * 曲线一样画、时间一样跳，但那条线不属于某个人，所以跳转**不锁镜头**；
  * 底部提示文案由数据带进来（`hint`），这里不写死。
  *
@@ -26,7 +26,8 @@
  * ----
  * 点曲线上任意一点 = `onSeek(seconds)`：由 main.js 负责 `seekTo()` + 选中并
  * 跟随这个选手。这里只认 x 轴比例，时间轴就是 `round_seconds`，和顶部时间轴、
- * AI 预测点用的是同一根轴。
+ * AI 预测点用的是同一根轴。曲线只出现在右栏：点胜率时插在回合胜率下面，点选手
+ * 指标时插在指标表下面，不碰 3D 视口的布局。
  *
  * 这个模块只 import i18n 运行时（不碰 three，也不碰 main.js 的状态），DOM id 写死
  * 在 index.html 里 —— 和 ai-overlay.js 一样，它只负责"画出来 + 报状态"。
@@ -37,13 +38,13 @@ import { t } from './i18n/index.js';
 /** 绘图区四周留白（CSS 像素）。左边 30px 放 0 / 50 / 100% 刻度。 */
 const PAD = { l: 30, r: 10, t: 10, b: 16 };
 
-/** 有曲线的指标：颜色和 `.ai-cell[data-metric=...]` / 顶部胜率一一对应。 */
+/** 有曲线的指标：颜色和 `.ai-cell[data-metric=...]` / 回合胜率一一对应。 */
 const METRIC_STYLE = {
   alive: { color: '#7dd3fc', label: t('replay.ai.metric.alive') },
   can_kill: { color: '#b69bff', label: t('replay.ai.metric.can_kill') },
   next_kill: { color: '#34d399', label: t('replay.ai.metric.next_kill') },
   next_death: { color: '#f87171', label: t('replay.ai.metric.next_death') },
-  // 顶部面板的两个胜率：同一根 win_ct 轴，颜色和那两个数字一致
+  // 回合胜率面板的两个胜率：同一根 win_ct 轴，颜色和那两个数字一致
   win_ct: { color: '#8cc2f7', label: t('replay.ai.metric.win_ct') },
   win_t: { color: '#f3b969', label: t('replay.ai.metric.win_t') },
 };
@@ -352,33 +353,44 @@ export function createAiChart({ onSeek, onClose } = {}) {
       : '';
   }
 
-  // ── 布局：贴着 3D 视口右侧、紧挨右栏打开 ────────────────────────────────
+  // ── 展开位置：右栏内、被点的那个 AI 区块正下方 ───────────────────────────
 
   function place() {
-    const table = document.getElementById('ai-table');
-    const vp = document.getElementById('viewport');
-    if (!vp) return;
-    const vr = vp.getBoundingClientRect();
-    if (!vr.width) return;
-    const gap = 10;
-    const width = Math.round(Math.min(360, vr.width - 28));
-    box.style.width = `${Math.max(0, width)}px`;
-    const h = box.offsetHeight;
-    // 锚在视口右边，和右栏里的数字只隔一条边；小地图在左上角，不会相撞。
-    box.style.left = `${Math.round(Math.max(8, vr.width - width - gap))}px`;
-    let top = 14;
-    if (table && table.getBoundingClientRect) {
-      const tr = table.getBoundingClientRect();
-      if (tr.height) {
-        // 尽量跟指标表顶部对齐（跨过右栏滚动后就是"贴着当前视野"），
-        // 上下都夹在视口里，免得曲线被 overflow 裁掉。
-        const wanted = Math.round(tr.top - vr.top);
-        top = Math.min(Math.max(8, wanted), Math.max(8, vr.height - h - gap));
-      }
-    }
-    box.style.top = `${Math.round(top)}px`;
-    box.dataset.place = 'side';
+    if (!data) return;
+    const host = document.getElementById('right-panel');
+    if (!host) return;
+    // 胜率（player = -1）跟在 #ai-panel 后，选手指标跟在 #ai-table 后。
+    const anchor = data.player < 0
+      ? document.getElementById('ai-panel')
+      : document.getElementById('ai-table');
+    if (!anchor || anchor.parentElement !== host) return;
+    // 同一张卡在两种上下文之间切换，只搬这个节点，不重建 canvas / 事件。
+    if (anchor.nextElementSibling !== box) anchor.after(box);
+    box.dataset.place = data.player < 0 ? 'win' : 'player';
     dirty = true;
+    return anchor;
+  }
+
+  /**
+   * 只滚右栏。优先按“来源区块 + 展开的曲线”这个整体取最小滚动量；整体比
+   * 右栏可用高度还大时，至少把曲线完整露出来。不改 3D 视口的 scroll / camera。
+   */
+  function reveal(anchor) {
+    const host = box.closest('#right-panel');
+    if (!host || !anchor) return;
+    const hr = host.getBoundingClientRect();
+    const top = hr.top + host.clientTop;
+    const height = host.clientHeight;
+    const pad = 8;
+    const blockTop = anchor.getBoundingClientRect().top - top;
+    const blockBottom = box.getBoundingClientRect().bottom - top;
+    // scrollTop += delta 后，两个 rect 的 top 都会减去 delta。
+    const lower = blockBottom - height + pad;   // 让曲线底边露出来
+    const upper = blockTop - pad;               // 让来源区块顶边还留在视野里
+    const delta = lower <= upper
+      ? Math.min(Math.max(0, lower), upper)
+      : lower;
+    if (Number.isFinite(delta) && Math.abs(delta) > 0.5) host.scrollTop += delta;
   }
 
   // ── 打开 / 关闭 / 更新 ─────────────────────────────────────────────────
@@ -402,13 +414,13 @@ export function createAiChart({ onSeek, onClose } = {}) {
         || t('replay.chart.hint.player');
     }
     box.classList.remove('hidden');
-    // 曲线会压住视口底部的操作提示（"WASD 移动机位…"）：开着的时候让它淡出，
-    // 和第一人称 HUD 一个处理方式。
-    document.getElementById('viewport')?.classList.add('chart-open');
-    place();
+    const anchor = place();
     refreshDeath();
     draw();
     refreshNow();
+    // 卡片新增在右栏里会把下面的内容往下推；把“来源区块 + 曲线”滚进视野，
+    // 3D 视口和相机完全不用动。
+    reveal(anchor);
   }
 
   function close() {
@@ -416,7 +428,6 @@ export function createAiChart({ onSeek, onClose } = {}) {
     data = null;
     hoverIdx = -1;
     box.classList.add('hidden');
-    document.getElementById('viewport')?.classList.remove('chart-open');
     nowEl.textContent = '—';
     deathEl.textContent = '';
     if (wasOpen) onClose?.();
