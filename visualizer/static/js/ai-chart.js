@@ -1,5 +1,5 @@
 /**
- * ai-chart.js — 点左下指标表里的数字，弹出来的「这一项整回合的概率曲线」。
+ * ai-chart.js — 点右栏指标表里的数字，弹出来的「这一项整回合的概率曲线」。
  *
  * 为什么要曲线
  * ------------
@@ -352,40 +352,32 @@ export function createAiChart({ onSeek, onClose } = {}) {
       : '';
   }
 
-  // ── 布局：优先贴在指标表正上方，放不下就挪到表格右边 ────────────────────
+  // ── 布局：贴着 3D 视口右侧、紧挨右栏打开 ────────────────────────────────
 
   function place() {
     const table = document.getElementById('ai-table');
     const vp = document.getElementById('viewport');
-    if (!table || !vp) return;
-    const tr = table.getBoundingClientRect();
+    if (!vp) return;
     const vr = vp.getBoundingClientRect();
-    if (!tr.width) return;
+    if (!vr.width) return;
     const gap = 10;
-    box.style.width = `${Math.round(Math.min(tr.width, vr.width - 28))}px`;
+    const width = Math.round(Math.min(360, vr.width - 28));
+    box.style.width = `${Math.max(0, width)}px`;
     const h = box.offsetHeight;
-    const left = Math.round(Math.max(14, tr.left - vr.left));
-    const topAbove = Math.round(Math.max(8, tr.top - vr.top - h - gap));
-    // 小地图钉在左上角（200×200，窄屏 140）。表格正上方只剩几十像素时，
-    // 硬塞会正好盖住小地图（第一版就是这么翻车的）—— 那时改成放在表格右边、
-    // 底边对齐，读起来还是"这一行的详情"。
-    const mini = document.querySelector('.minimap-container');
-    const miniBottom = mini ? mini.getBoundingClientRect().bottom - vr.top : 0;
-    const rightLeft = Math.round(tr.right - vr.left + gap);
-    if (topAbove >= miniBottom + 8) {
-      box.style.left = `${left}px`;
-      box.style.top = `${topAbove}px`;
-      box.dataset.place = 'above';
-    } else if (rightLeft + 300 <= vr.width - 8) {
-      box.style.left = `${rightLeft}px`;
-      box.style.top = `${Math.round(Math.max(8, tr.bottom - vr.top - h))}px`;
-      box.dataset.place = 'right';
-    } else {
-      // 窄屏两边都没位置：宁可盖住小地图，也要让曲线完整可见
-      box.style.left = `${left}px`;
-      box.style.top = `${topAbove}px`;
-      box.dataset.place = 'above';
+    // 锚在视口右边，和右栏里的数字只隔一条边；小地图在左上角，不会相撞。
+    box.style.left = `${Math.round(Math.max(8, vr.width - width - gap))}px`;
+    let top = 14;
+    if (table && table.getBoundingClientRect) {
+      const tr = table.getBoundingClientRect();
+      if (tr.height) {
+        // 尽量跟指标表顶部对齐（跨过右栏滚动后就是"贴着当前视野"），
+        // 上下都夹在视口里，免得曲线被 overflow 裁掉。
+        const wanted = Math.round(tr.top - vr.top);
+        top = Math.min(Math.max(8, wanted), Math.max(8, vr.height - h - gap));
+      }
     }
+    box.style.top = `${Math.round(top)}px`;
+    box.dataset.place = 'side';
     dirty = true;
   }
 

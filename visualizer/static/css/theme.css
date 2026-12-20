@@ -952,18 +952,64 @@ body { background: var(--ink-0); }
 }
 .quick-team.ct .quick-team-score { color: var(--ct); }
 .quick-team.t .quick-team-score { color: var(--tt); }
-.quick-leaders { display: flex; flex-direction: column; }
-.quick-leader {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline;
-  gap: 7px; padding: 5px 0; border-bottom: 1px solid var(--rule);
+.quick-roster-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  margin-bottom: 5px; color: var(--t3); font-size: var(--fs-1);
 }
-.quick-leader:last-child { border-bottom: 0; }
-.quick-leader-label { color: var(--t3); font-size: var(--fs-1); white-space: nowrap; }
-.quick-leader-name {
+.quick-roster-hint { color: var(--t3); font-size: 10px; }
+.quick-table {
+  width: 100%; border-collapse: collapse; table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+.quick-table th, .quick-table td {
+  padding: 3px 2px; text-align: right; white-space: nowrap;
+}
+.quick-table th:first-child, .quick-table td:first-child { text-align: left; }
+.quick-table th:last-child, .quick-table td:last-child { padding-right: 0; }
+.quick-table thead th {
+  color: var(--t3); font-size: 10px; font-weight: 500;
+  border-bottom: 1px solid var(--rule);
+}
+.quick-table thead th:nth-child(2) { width: 50px; }
+.quick-table thead th:nth-child(3) { width: 38px; }
+.quick-table thead th:nth-child(4) { width: 46px; }
+.quick-table thead th:nth-child(5) { width: 40px; }
+.quick-table tbody td {
+  color: var(--t2); font-family: var(--mono); font-size: 10.5px;
+  border-bottom: 1px solid var(--rule);
+}
+.quick-table tbody tr:last-child td { border-bottom: 0; }
+.quick-table .quick-team-row th {
+  padding: 8px 0 4px; border: 0;
+  font-family: var(--font); font-size: var(--fs-1); font-weight: 500;
+  color: var(--t3); text-align: left;
+}
+.quick-table .quick-team-row:first-child th { padding-top: 5px; }
+.quick-team-tag { display: inline-flex; align-items: center; gap: 6px; }
+.quick-team-tag i { width: 5px; height: 5px; border-radius: 50%; background: var(--t3); }
+.quick-team-row.ct .quick-team-tag { color: var(--ct); }
+.quick-team-row.t .quick-team-tag { color: var(--tt); }
+.quick-team-row.ct .quick-team-tag i { background: var(--ct); }
+.quick-team-row.t .quick-team-tag i { background: var(--tt); }
+.quick-table .quick-team-row .quick-team-side {
+  margin-left: 5px; color: var(--t3); font-size: 10px;
+}
+.quick-player-inner {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+}
+.quick-player-inner > i {
+  flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--t3);
+}
+.quick-player-inner span {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--t2); font-size: 11.5px;
+  color: var(--t1); font-family: var(--font); font-size: var(--fs-2);
 }
-.quick-leader-value { color: var(--t1); font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.quick-player.ct .quick-player-inner > i { background: var(--ct); }
+.quick-player.t .quick-player-inner > i { background: var(--tt); }
+.quick-table .quick-player td { height: 22px; }
+.quick-table .quick-player:hover td { background: var(--ink-2); }
+.quick-table .quick-rating.good { color: var(--ok); }
+.quick-table .quick-rating.bad { color: var(--bad); }
 .stats-open {
   display: flex; align-items: center; justify-content: center;
   margin: 0 0 12px; min-height: 32px; padding: 6px 12px;
@@ -988,7 +1034,8 @@ body { background: var(--ink-0); }
 .inspector-details-body { padding-top: 7px; }
 .inspector-details-body > .panel-title { margin-bottom: 12px; }
 
-/* 回合胜率搬进右栏后不再覆盖 3D 视口，也不再穿透鼠标。 */
+/* AI 回合胜率和选手指标都在右栏，不再覆盖 3D 视口，也不再穿透鼠标。
+   改成普通文档流里的两张卡片；宽度交给侧栏的 340px 列。 */
 #right-panel .ai-panel {
   position: static; inset: auto; transform: none; width: auto; z-index: auto;
   margin: 0 0 12px; padding: 10px 12px 11px; border-radius: 8px;
@@ -996,6 +1043,22 @@ body { background: var(--ink-0); }
   pointer-events: auto;
 }
 #right-panel .ai-panel .ai-head { gap: 6px; }
+#right-panel .ai-table {
+  position: static; inset: auto; width: auto; z-index: auto;
+  margin: 0 0 12px; padding: 9px 8px 10px; border-radius: 8px;
+  background: var(--ink-0); box-shadow: none; backdrop-filter: none;
+  pointer-events: auto;
+}
+#right-panel .ai-table-head { gap: 5px; }
+#right-panel .ai-table-sub { font-size: 9.5px; }
+#right-panel .ai-table-cols,
+#right-panel .ai-row { grid-template-columns: 92px repeat(5, minmax(0, 1fr)); gap: 4px; }
+#right-panel .ai-table-cols { padding-bottom: 5px; }
+#right-panel .ai-table-cols > span {
+  min-height: 23px; display: flex; align-items: flex-end; justify-content: flex-end;
+  line-height: 1.2; text-align: right; text-wrap: balance; white-space: normal;
+}
+#right-panel .ai-table-cols > .ai-col-name { text-align: left; justify-content: flex-start; }
 
 @media (max-width: 1080px) {
   .stats-team-grid { grid-template-columns: 1fr; }

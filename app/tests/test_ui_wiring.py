@@ -962,6 +962,10 @@ def test_replay_stats_panel() -> None:
     check("main.js opens it from the button",
           "$('btn-stats').addEventListener('click', openStats)" in code)
     check("main.js asks the server for the stats", "fetch('/api/stats')" in code)
+    check("the right sidebar's traditional mini panel lists K/D/A, ADR, headshot rate and rating",
+          "function quickTeamRows(" in code and 'class="quick-table"' in code
+          and "replay.sidebar.kda" in code and "replay.stats.hs" in code
+          and "replay.stats.col.rating" in code)
     check("the modal is a full-page overlay",
           re.search(r"\.stats-overlay\s*\{[^}]*position:\s*fixed", css) is not None)
     check("and it is capped so the tables scroll inside it",
@@ -1042,6 +1046,11 @@ def test_replay_ai_overlay() -> None:
           re.search(r'id="ai-panel"[^>]*class="[^"]*hidden', html) is not None)
     check("the AI table starts hidden",
           re.search(r'id="ai-table"[^>]*class="[^"]*hidden', html) is not None)
+    aside_start = html.index('<aside id="right-panel"')
+    aside = html[aside_start:html.index("</aside>", aside_start)]
+    check("the AI win panel and player metrics table both live in the right sidebar",
+          'id="ai-panel"' in aside and 'id="ai-table"' in aside
+          and aside.index('id="ai-panel"') < aside.index('id="ai-table"'))
     check("main.js binds both AI toggles",
           "['toggle-ai-spatial', 'toggle-ai-duel']" in code)
     check("main.js asks for the model status", "fetch('/api/ai/status')" in code)
@@ -1059,7 +1068,7 @@ def test_replay_ai_overlay() -> None:
             check(f"ai-overlay.js exports {fn.split()[-1]}", fn in ocode)
         check("the arc is split at the probability (two halves)",
               "split" in ocode and "arcB" in ocode)
-        # 数字只在左下角表格里：3D 层不许再画文字 sprite（头顶那排百分比）
+        # 数字只在右栏指标表里：3D 层不许再画文字 sprite（头顶那排百分比）
         check("ai-overlay.js draws no text (every number lives in the table)",
               "makeTextSprite" not in ocode and "drawTextSprite" not in ocode)
         # 弧线上不再挂白色游标点：只留两段按胜率上色的弧线
@@ -1106,8 +1115,11 @@ def test_replay_ai_overlay() -> None:
     check("the win percentages open the same curve card",
           'data-metric="win_ct"' in html and 'data-metric="win_t"' in html
           and "toggleAiChart(-1, el.dataset.metric)" in code)
-    check("the top-panel percentages accept the mouse",
-          re.search(r"\.ai-pct\s*\{[^}]*pointer-events:\s*auto", css) is not None)
+    theme_css = (_ROOT / "visualizer" / "static" / "css" / "theme.css").read_text(
+        encoding="utf-8")
+    check("the sidebar win percentages and metrics table accept the mouse",
+          re.search(r"#right-panel \.ai-panel\s*\{[^}]*pointer-events:\s*auto", theme_css) is not None
+          and re.search(r"#right-panel \.ai-table\s*\{[^}]*pointer-events:\s*auto", theme_css) is not None)
     # 选手 ID：头顶写名字的 Sprite（billboard 永远朝向摄像机），开关接在 visuals.js
     check("main.js binds the player-ID toggle",
           "$('toggle-player-ids').addEventListener" in code)
@@ -1123,10 +1135,9 @@ def test_replay_ai_overlay() -> None:
           "setPlaying(false)" in code and "onSeek:" in code)
     check("the chart is closed when the round changes",
           "aiChart?.close();" in code)
-    check("the AI table cells accept the mouse",
-          re.search(r"\.ai-cell\s*\{[^}]*pointer-events:\s*auto", css) is not None)
-    check("the AI table headers accept the mouse",
-          re.search(r"\.ai-col,[^{]*\{[^}]*pointer-events:\s*auto", css) is not None)
+    check("the old pointer-blocking AI overlay rules are gone",
+          re.search(r"\.ai-panel\s*\{[^}]*pointer-events:\s*none", css) is None
+          and re.search(r"\.ai-table\s*\{[^}]*pointer-events:\s*none", css) is None)
     # 原生 title 和自定义释义卡会同时弹两个框：列头上一律不留 title
     check("native titles are gone from the headers (no double tooltip)",
           'title="spatial · alive' not in html

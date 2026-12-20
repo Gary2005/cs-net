@@ -191,13 +191,24 @@ check('弹窗一开始是关着的',
 let quickReady = false;
 for (let i = 0; i < 80 && !quickReady; i++) {
   await sleep(250);
-  quickReady = await evaluate(`document.querySelectorAll('#quick-stats .quick-team').length === 2`).catch(() => false);
+  quickReady = await evaluate(`document.querySelectorAll('#quick-stats .quick-team').length === 2
+    && document.querySelectorAll('#quick-stats .quick-table tr.quick-player').length === ${nPlayers}`).catch(() => false);
 }
 const replayChrome = await evaluate(`(() => {
   const buttons = [...document.querySelectorAll('#round-grid .round-btn')];
   return {
     quick_ready: document.querySelectorAll('#quick-stats .quick-team').length === 2,
-    quick_leaders: document.querySelectorAll('#quick-stats .quick-leader').length,
+    quick_rows: document.querySelectorAll('#quick-stats .quick-table tr.quick-player').length,
+    quick_groups: [...document.querySelectorAll('#quick-stats .quick-table tr.quick-team-row')]
+      .map((r) => r.textContent.replace(/\\s+/g, ' ').trim()),
+    quick_headers: [...document.querySelectorAll('#quick-stats .quick-table thead th')]
+      .map((th) => th.textContent.trim()),
+    quick_legacy: document.querySelectorAll('#quick-stats .quick-leader').length,
+    quick_data: [...document.querySelectorAll('#quick-stats .quick-table tr.quick-player')].map((r) => ({
+      idx: Number(r.dataset.player),
+      name: r.querySelector('.quick-player-inner span').textContent.trim(),
+      vals: [...r.querySelectorAll('td')].slice(1).map((td) => td.textContent.trim()),
+    })),
     buttons: buttons.length,
     winners: buttons.map((b) => b.querySelector('.round-btn-win').textContent.trim()),
     aria: buttons.every((b) => (b.getAttribute('aria-label') || '').length > 8),
@@ -211,8 +222,21 @@ const replayChrome = await evaluate(`(() => {
     logo_loaded: (() => { const i = document.getElementById('map-logo'); return !!i && !i.hidden && i.naturalWidth > 0; })(),
   };
 })()`);
-check('右栏自动填好本场速览（比分 + 三条本场领先）',
-  replayChrome.quick_ready && replayChrome.quick_leaders === 3, JSON.stringify(replayChrome));
+const quickDataOk = replayChrome.quick_data.every((row) => {
+  const p = stats.players.find((x) => Number(x.idx) === row.idx);
+  return p && row.name === p.name
+    && row.vals[0] === `${p.kills}/${p.deaths}/${p.assists}`
+    && row.vals[1] === Number(p.adr).toFixed(1)
+    && row.vals[2] === `${Number(p.hs_pct).toFixed(1)}%`
+    && row.vals[3] === Number(p.rating).toFixed(2);
+});
+check('右栏自动填好本场速览，传统数据小面板列出全员 K/D/A、ADR、爆头率和评分',
+  replayChrome.quick_ready && replayChrome.quick_rows === nPlayers
+  && replayChrome.quick_groups.length === 2
+  && JSON.stringify(replayChrome.quick_headers) === JSON.stringify(['选手', 'K/D/A', 'ADR', '爆头率', '评分'])
+  && replayChrome.quick_legacy === 0 && quickDataOk,
+  JSON.stringify({ quick: replayChrome.quick_headers, groups: replayChrome.quick_groups,
+    rows: replayChrome.quick_rows, data: replayChrome.quick_data.slice(0, 2) }));
 check('回合选择是一组带 CT/T 获胜方的按钮，旧的回合下拉已移除',
   replayChrome.buttons === stats.rounds && !replayChrome.old_select
   && replayChrome.winners.every((w) => ['CT', 'T', '—'].includes(w))

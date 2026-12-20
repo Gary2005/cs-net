@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.replay">cs-net — 可视化回放</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/static/css/style.css?v=20261212c">
-<link rel="stylesheet" href="/static/css/theme.css?v=20261220b">
+<link rel="stylesheet" href="/static/css/style.css?v=20261220c">
+<link rel="stylesheet" href="/static/css/theme.css?v=20261220c">
 
 <script type="importmap">
 {
@@ -136,45 +136,11 @@
       <!-- 回合胜率面板已移到右侧栏，跟本场速览放在一起；打开 AI 开关时在
            那里长出来，3D 视口顶部不再压一块浮层。 -->
 
-      <!-- AI 选手指标：每个活着的选手一行，五个概率都在这儿。
-           行顺序固定（先 CT 后 T，按槽位），不按概率排序 —— 每帧跳动的排行榜
-           没法看。两把对枪的人在名字前多一个 ⚔ + 自己的对枪胜率。
-
-           这是 AI 的**唯一**数字出口：3D 场景里只有对枪弧线，头顶不挂百分比、
-           脚下不画光环（都挡视线）。三种交互都长在这张表上：
-
-             * 悬停表头 → `#ai-tip` 解释这一列到底在预测什么、该怎么读；
-             * 点名字 → 和点左边选手卡片一样：选中他，镜头飞过去并跟随；
-             * 点数字 → 表格旁边长出 `#ai-chart`，画这一项整回合的曲线；点曲线上
-               任意一点 = 跳到那一刻 + 锁定镜头。对枪只有 3 秒窗口，没有曲线。
-
-           右侧栏 AI 面板里的「CT / T 胜率」用同一张曲线卡（`aiSeriesFor` 的 win_*
-           分支）：有曲线、能跳时间，但它不属于某一个人，所以跳转不锁镜头。
-
-           整块 `.ai-table` 是 `pointer-events:none`（不能挡住 3D 视口的拖拽），
-           只有列头 / 名字 / 数字自己接收鼠标 —— 见 style.css。 -->
-      <div id="ai-table" class="ai-table hidden">
-        <div class="ai-table-head">
-          <span class="ai-tag">AI</span>
-          <span class="ai-table-title" data-i18n="replay.ai.tableTitle">选手指标</span>
-          <span class="ai-table-sub" data-i18n="replay.ai.tableSub">悬停表头看释义 · 点数字看曲线</span>
-        </div>
-        <div class="ai-table-cols">
-          <span class="ai-col-name" data-metric="name" data-i18n="replay.ai.metric.name">选手</span>
-          <span class="ai-col" data-metric="alive" data-i18n="replay.ai.metric.alive">存活</span>
-          <span class="ai-col" data-metric="can_kill" data-i18n="replay.ai.metric.can_kill">可击杀</span>
-          <span class="ai-col" data-metric="next_kill" data-i18n="replay.ai.metric.next_kill">下次击杀</span>
-          <span class="ai-col" data-metric="next_death" data-i18n="replay.ai.metric.next_death">下次被击杀</span>
-          <span class="ai-col ai-col-duel" data-metric="duel" data-i18n="replay.ai.metric.duel">对枪</span>
-        </div>
-        <div id="ai-table-body" class="ai-table-body"></div>
-      </div>
-
-      <!-- 指标曲线（点表格里的数字 / 右栏 AI 面板里的胜率打开）。canvas 由 ai-chart.js
+      <!-- 指标曲线（点右栏 AI 指标里的数字 / 胜率打开）。canvas 由 ai-chart.js
            画：整回合的概率折线 + 播放头 + 悬停游标；点任意一点 = seekTo（选手的
            曲线还会选中并跟随该选手，胜率曲线不锁镜头）。
-           位置由 JS 量 `#ai-table` 算：表格正上方放得下就放上面，否则挪到右边
-           （正上方在 1440×900 上会盖住小地图）—— 见 ai-chart.js::place()。 -->
+           位置由 JS 按视口右侧算，贴着右栏打开，不挡左边的小地图 —— 见
+           ai-chart.js::place()。 -->
       <div id="ai-chart" class="ai-chart hidden">
         <div class="ai-chart-head">
           <i id="ai-chart-dot" class="ai-chart-dot"></i>
@@ -282,8 +248,8 @@
       </button>
 
       <!-- AI 回合胜率（底部的「AI 预测面板」「AI 对枪」开关打开后出现）。
-           数据来自 /api/ai/round/<idx>；只放赢面 + 进度条。选手级五项指标仍在
-          左下角的 #ai-table 里。百分比本身能点，打开整回合胜率曲线。 -->
+           数据来自 /api/ai/round/<idx>；放赢面 + 进度条。选手级五项指标紧跟在
+           下面的 #ai-table 里。百分比本身能点，打开整回合胜率曲线。 -->
       <div id="ai-panel" class="ai-panel hidden">
         <div class="ai-head">
           <span class="ai-tag">AI</span>
@@ -311,6 +277,38 @@
             <span id="ai-progress-time" class="ai-progress-time">0.0 s</span>
           </div>
         </div>
+      </div>
+
+      <!-- AI 选手指标：每个活着的选手一行，五个概率都在这儿。它和回合胜率同在
+           右栏，不再压着 3D 视口。行顺序固定（先 CT 后 T，按槽位），不按概率
+           排序 —— 每帧跳动的排行榜没法看。两把对枪的人在名字前多一个 ⚔ + 自己
+           的对枪胜率。
+
+           这是 AI 的**唯一**数字出口：3D 场景里只有对枪弧线，头顶不挂百分比、
+           脚下不画光环（都挡视线）。三种交互都长在这张表上：
+
+             * 悬停表头 → `#ai-tip` 解释这一列到底在预测什么、该怎么读；
+             * 点名字 → 和点左边选手卡片一样：选中他，镜头飞过去并跟随；
+             * 点数字 → 视口右侧长出 `#ai-chart`，画这一项整回合的曲线；点曲线上
+               任意一点 = 跳到那一刻 + 锁定镜头。对枪只有 3 秒窗口，没有曲线。
+
+           回合胜率用同一张曲线卡（`aiSeriesFor` 的 win_* 分支）：有曲线、能跳
+           时间，但它不属于某一个人，所以跳转不锁镜头。 -->
+      <div id="ai-table" class="ai-table hidden">
+        <div class="ai-table-head">
+          <span class="ai-tag">AI</span>
+          <span class="ai-table-title" data-i18n="replay.ai.tableTitle">选手指标</span>
+          <span class="ai-table-sub" data-i18n="replay.ai.tableSub">悬停表头看释义 · 点数字看曲线</span>
+        </div>
+        <div class="ai-table-cols">
+          <span class="ai-col-name" data-metric="name" data-i18n="replay.ai.metric.name">选手</span>
+          <span class="ai-col" data-metric="alive" data-i18n="replay.ai.metric.alive">存活</span>
+          <span class="ai-col" data-metric="can_kill" data-i18n="replay.ai.metric.can_kill">可击杀</span>
+          <span class="ai-col" data-metric="next_kill" data-i18n="replay.ai.metric.next_kill">下次击杀</span>
+          <span class="ai-col" data-metric="next_death" data-i18n="replay.ai.metric.next_death">下次被击杀</span>
+          <span class="ai-col ai-col-duel" data-metric="duel" data-i18n="replay.ai.metric.duel">对枪</span>
+        </div>
+        <div id="ai-table-body" class="ai-table-body"></div>
       </div>
 
       <details id="inspector-details" class="inspector-details">
@@ -480,6 +478,6 @@
   <div id="loading-overlay-text" data-i18n="common.action.loading">加载中…</div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261220b"></script>
+<script type="module" src="/static/js/main.js?v=20261220c"></script>
 </body>
 </html>

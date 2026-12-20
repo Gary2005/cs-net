@@ -6,7 +6,7 @@
  *   2. 逐 tick 平滑回放玩家（切回合时按需拉那一回合的紧凑载荷）
  *   3. 画**真实烟雾体素**和**真实火焰格子**
  *
- * 另外把 `app/ai` 的两份模型预测画到场景里（只有对枪弧线，数字在左下表格），见
+ * 另外把 `app/ai` 的两份模型预测画到场景里（只有对枪弧线，数字在右栏表格），见
  * ai-overlay.js 和本文件「AI 预测」那一段。旧的路径预测 / 低概率扫描那套
  * 依赖 demo_parser 的东西已经删干净了。
  */
@@ -1088,7 +1088,32 @@ function statsHighlights(players) {
     <div class="stats-highlight-grid">${cards}</div>`;
 }
 
-/** 右栏的本场速览：比分 + 三条本场领先。数据来自同一份 /api/stats。 */
+/** 右栏传统数据小面板的一队：队伍分组行 + 5 名选手的合计数据。 */
+function quickTeamRows(team) {
+  const cls = statsTeamClass(team);
+  const rows = team.rows.map((p) => {
+    const name = p.name || `P${p.idx + 1}`;
+    const rating = Number(p.rating);
+    const rcls = rating >= 1.05 ? ' good' : rating < 0.9 ? ' bad' : '';
+    const one = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(1) : '—');
+    return `<tr class="quick-player ${cls}" data-player="${p.idx}">
+      <td class="quick-player-name"><div class="quick-player-inner"><i aria-hidden="true"></i><span title="${escHtml(name)}">${escHtml(name)}</span></div></td>
+      <td>${p.kills}/${p.deaths}/${p.assists}</td>
+      <td>${one(p.adr)}</td>
+      <td>${one(p.hs_pct)}%</td>
+      <td class="quick-rating${rcls}">${Number.isFinite(rating) ? rating.toFixed(2) : '—'}</td>
+    </tr>`;
+  }).join('');
+  return `<tr class="quick-team-row ${cls}"><th colspan="5" scope="rowgroup">
+      <span class="quick-team-tag"><i aria-hidden="true"></i>${escHtml(statsTeamLabel(team))}</span>
+      <span class="quick-team-side">${escHtml(statsTeamSide(team))}</span>
+    </th></tr>${rows}`;
+}
+
+/**
+ * 右栏的本场速览：比分 + 传统数据小面板（每人 K/D/A、ADR、爆头率、评分）。
+ * 数据来自同一份 /api/stats；三条「本场领先」留在详细统计的概览里，不再重复。
+ */
 function renderQuickStats(s, err = null) {
   const host = $('quick-stats');
   if (!host) return;
@@ -1099,7 +1124,8 @@ function renderQuickStats(s, err = null) {
       : `<div class="quick-placeholder">${t('replay.sidebar.loading')}</div>`;
     return;
   }
-  const teams = statsTeamOrder(s).map((team) => {
+  const ordered = statsTeamOrder(s);
+  const teams = ordered.map((team) => {
     const cls = statsTeamClass(team);
     return `<div class="quick-team ${cls}">
       <span class="quick-team-name"><i aria-hidden="true"></i>${escHtml(statsTeamLabel(team))}</span>
@@ -1107,13 +1133,25 @@ function renderQuickStats(s, err = null) {
       <b class="quick-team-score">${escHtml(team.score ?? '—')}</b>
     </div>`;
   }).join('');
-  const leaders = statsLeaderItems(s.players || []).map((item) => `<div class="quick-leader">
-      <span class="quick-leader-label">${escHtml(item.label)}</span>
-      <span class="quick-leader-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
-      <b class="quick-leader-value">${escHtml(item.value)}</b>
-    </div>`).join('');
+  const rows = ordered.map(quickTeamRows).join('');
+  const roster = rows ? `<div class="quick-roster">
+      <div class="quick-roster-head">
+        <span id="quick-roster-title">${escHtml(t('replay.sidebar.trad'))}</span>
+        <span class="quick-roster-hint">${escHtml(t('replay.stats.matchTotal'))}</span>
+      </div>
+      <table class="quick-table" aria-labelledby="quick-roster-title">
+        <thead><tr>
+          <th scope="col">${escHtml(t('replay.stats.player'))}</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.kdaTip'))}">${escHtml(t('replay.sidebar.kda'))}</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.adrTip'))}">ADR</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.hsTip'))}">${escHtml(t('replay.stats.hs'))}</th>
+          <th scope="col" title="${escHtml(t('replay.sidebar.ratingTip'))}">${escHtml(t('replay.stats.col.rating'))}</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>` : '';
   host.innerHTML = `<div class="quick-teams">${teams}</div>
-    <div class="quick-leaders">${leaders}</div>`;
+    ${roster}`;
 }
 
 function statsOverviewBody(s, teams) {
@@ -2803,7 +2841,7 @@ function updateAllVisuals() {
 
   updateAimRays(playerStates);
   updatePlayerPanelFrame();
-  // AI 预测：插值 + 3D 覆盖层 + 右栏 AI 面板。没有数据时它只是把开关对应的东西藏掉。
+  // AI 预测：插值 + 3D 覆盖层 + 右栏 AI 面板和选手指标。没有数据时它只是把开关对应的东西藏掉。
   updateAiFrame(playerStates);
 }
 
@@ -2819,7 +2857,7 @@ function updateAllVisuals() {
 //
 //   1. 按 `currentSampleIdx` 在相邻两个预测点之间**线性插值**，60 fps 的画面
 //      就不会一跳一跳；"是谁"这种量（对枪的两个人）没法插值，取最近的点。
-//   2. 右栏 AI 面板 = 赢面（+ 进度条）；左下表格 = 每个选手的五项概率。
+//   2. 右栏 AI 区块 = 回合赢面（+ 进度条）+ 每个选手的五项概率。
 //   3. 3D 覆盖层（ai-overlay.js）= 只有对枪弧线（只在死前 3 秒里出现）。
 //   4. 表格上的交互：悬停表头看释义（`#ai-tip`）、点名字跳人（复用卡片那套
 //      选中 + 跟随）、点数字看整回合曲线（ai-chart.js，点曲线上任意一点 =
@@ -2857,6 +2895,8 @@ let aiStage = '';
 let aiElapsed = 0;
 /** 正在算（进度条 / 面板跟着它显示）。 */
 let aiAnalyzing = false;
+/** 用户刚打开 AI 开关、等表格出现后还要再对齐一次右栏视野。 */
+let aiRevealPending = false;
 /** 表格的行属于哪个回合（换了回合要重建行，因为队名 / 名字可能变）。 */
 let aiTableFor = -1;
 /** 每行上一次写进去的内容，没变就不动 DOM。 */
@@ -2869,10 +2909,9 @@ let aiChart = null;
 /**
  * 表头释义：悬停 `.ai-col` 时由 `#ai-tip` 显示。
  *
- * 为什么不用 `title` 属性：`.ai-table` 整块是 `pointer-events:none`（不能挡住
- * 3D 视口的拖拽），原生 title 在这种元素上根本不会出现；而且原生的要等半秒、
- * 字体和配色也不受控。这套文案只在这里维护一份：列头文字、曲线卡标题、悬停
- * 说明用的是同一组名字（列头本身写在 index.html 里，改的时候两边一起改）。
+ * 为什么不用 `title` 属性：原生的要等半秒才出现，字体和配色也不受控；这套
+ * 文案只在这里维护一份：列头文字、曲线卡标题、悬停说明用的是同一组名字
+ * （列头本身写在 index.html 里，改的时候两边一起改）。
  */
 const AI_METRIC_HELP = {
   win_ct: {
@@ -2948,6 +2987,15 @@ function showAiPanel(on, progressOnly = false) {
   panel.classList.toggle('hidden', !on);
   // 只开了「AI 对枪」时，面板只用来放进度条：赢面那行没有意义。
   panel.classList.toggle('progress-only', !!progressOnly);
+}
+
+/** 把 AI 面板对齐到右栏视野顶部；不够高时浏览器会把 scrollTop 夹到最大值。 */
+function revealAiPanel() {
+  const panel = $('ai-panel');
+  const host = $('right-panel');
+  if (!panel || !host || panel.classList.contains('hidden')) return;
+  const delta = panel.getBoundingClientRect().top - host.getBoundingClientRect().top - 10;
+  host.scrollTop = Math.max(0, host.scrollTop + delta);
 }
 
 /** 启动时问一次模型在不在（不会加载权重，毫秒级）。不可用就把两个开关禁掉。 */
@@ -3070,9 +3118,15 @@ async function ensureAiRound(force = false) {
       detail: json.cached ? t('replay.ai.cacheHit') : (ms / 1000).toFixed(1) + ' s',
     }));
     updateAllVisuals();
+    // 打开开关时先把面板滚进来；预测算完后表格才长出来，这时再对齐一次。
+    if (aiRevealPending) {
+      aiRevealPending = false;
+      revealAiPanel();
+    }
   } catch (err) {
     if (seq !== aiLoadSeq || ac.signal.aborted) return;
     aiAnalyzing = false;
+    aiRevealPending = false;
     aiLoadingFor = -1;
     aiRound = null;
     aiRoundFor = -1;
@@ -3089,6 +3143,7 @@ function resetAiRound() {
   aiAbort?.abort();
   aiAbort = null;
   aiAnalyzing = false;
+  aiRevealPending = false;
   aiLoadingFor = -1;
   aiRound = null;
   aiRoundFor = -1;
@@ -3154,7 +3209,7 @@ function aiFrameAt(sampleIdx) {
     };
   }
   if (duel) {
-    // 名字只给左下角表格的悬停提示用（3D 里不写字了，见 ai-overlay.js）
+    // 名字只给右栏指标表的悬停提示用（3D 里不写字了，见 ai-overlay.js）
     duel.names = [
       playerName(duel.a) || `P${duel.a + 1}`,
       playerName(duel.b) || `P${duel.b + 1}`,
@@ -3232,6 +3287,9 @@ function showAiTip(col) {
   left = Math.max(8, Math.min(window.innerWidth - w - 8, left));
   let top = rect.top - h - 9;
   if (top < 8) top = rect.bottom + 9;
+  // 表在右栏滚动区里：列头贴着底边（或这一行暂时在视口外）时，优先放上面，
+  // 实在放不下就夹进视口 —— 不能让释义卡被窗口裁掉。
+  top = Math.max(8, Math.min(window.innerHeight - h - 8, top));
   tip.style.left = `${Math.round(left)}px`;
   tip.style.top = `${Math.round(top)}px`;
 }
@@ -3428,7 +3486,7 @@ function updateAiPanel(frame) {
 }
 
 /**
- * 左下角的选手指标表：每行一个选手、五格概率。
+ * 右栏的选手指标表：每行一个选手、五格概率。
  *
  * 行只在**换回合 / 换比赛**时重建（队名、选手名、左右分组都可能变），之后每帧
  * 只改数字和细条宽度 —— 而且只有取整后的百分比变了才动 DOM。
@@ -3532,10 +3590,10 @@ function updateAiTable(frame, playerStates) {
   }
 }
 
-/** 每帧：插值 → 3D 覆盖层 + 右栏 AI 面板 + 左下表格 + 曲线上的播放头。 */
+/** 每帧：插值 → 3D 覆盖层 + 右栏 AI 面板与指标表 + 曲线上的播放头。 */
 function updateAiFrame(playerStates) {
   const frame = aiFrameAt(currentSampleIdx);
-  // 3D 里只有对枪弧线；存活率、下一杀 / 下一死这些都在左下表格里。
+  // 3D 里只有对枪弧线；存活率、下一杀 / 下一死这些都在右栏指标表里。
   updateAiOverlay({
     players: playerStates,
     duel: frame ? frame.duel : null,
@@ -3769,14 +3827,25 @@ function bindEvents() {
   // AI 预测：打开任意一个就把**当前回合**的预测拉下来（已经算过就是读缓存）。
   // 关掉只是不画，`aiRound` 留着 —— 再打开不用重新等。
   for (const id of ['toggle-ai-spatial', 'toggle-ai-duel']) {
-    $(id).addEventListener('change', () => {
+    $(id).addEventListener('change', (e) => {
       if (aiWanted()) ensureAiRound();
       updateAllVisuals();
+      // AI 区在传统数据下面：刚打开时如果右栏还停在顶部，会看不到反馈。
+      // 先滚到面板（此时表格还没数据）；预测到了以后 ensureAiRound 再滚一次，
+      // 把整张选手指标表一起露出来。只在上勾时滚，关的时候不抢用户的位置。
+      if (e.target.checked) {
+        // 表格已显示（缓存回合再开开关）就一次到位，不用等下一次成功回调。
+        aiRevealPending = $('ai-table').classList.contains('hidden');
+        revealAiPanel();
+      } else if (!aiWanted()) {
+        aiRevealPending = false;
+      }
     });
   }
+  // 等待分析时用户自己滚了右栏：别等算完再把他拽回来。
+  $('right-panel').addEventListener('wheel', () => { aiRevealPending = false; }, { passive: true });
 
-  // ── 左下指标表上的三种交互 ────────────────────────────────────────────
-  // `.ai-table` 整块 pointer-events:none，事件只从列头 / 名字 / 数字上冒上来。
+  // ── 右栏指标表上的三种交互 ────────────────────────────────────────────
   const aiCols = document.querySelector('#ai-table .ai-table-cols');
   aiCols?.addEventListener('pointerover', (e) => {
     const col = e.target.closest('.ai-col, .ai-col-name');
@@ -3810,7 +3879,7 @@ function bindEvents() {
   });
   window.addEventListener('resize', () => {
     hideAiTip();
-    // 曲线是贴着表格上方摆的：窗口一变就得重新量一次
+    // 曲线贴着视口右侧摆放：窗口一变就得重新量一次
     if (aiChart && aiChart.state.open) aiChart.place();
   });
 
@@ -4194,7 +4263,7 @@ function init() {
      *
      * `frame.duel = {a, b, p, t0, t1, fade, names}`，其中 `a` 是**这场对枪
      * 会死的那个**（弧线靠近他的那一端）、`p = P(a 赢)` —— 弧线就是从 a 到 b
-     * 按它切成两段落色的，数字在左下表格的「对枪」那一格。
+     * 按它切成两段落色的，数字在右栏指标表的「对枪」那一格。
      * `frame.players[p] = {alive, canKill, nextDeath, nextKill}` 是指标表的五列。
      */
     get ai() {
