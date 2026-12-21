@@ -35,6 +35,7 @@ const TEMPLATES = [
 // must not be scanned for `t('...')` (they contain the values, not calls).
 const JS_FILES = [
   'visualizer/static/js/main.js',
+  'visualizer/static/js/stats-charts.js',
   'visualizer/static/js/ai-chart.js',
   // 分享图：`t` 是参数（不 import），但键名仍然是字面量，所以要一起查
   'visualizer/static/js/share-card.js',
