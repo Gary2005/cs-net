@@ -128,10 +128,10 @@ def html_ids(text: str) -> set[str]:
 #: the static template.  Registered here so the "every id exists" checks stay
 #: strict for everything else.
 RUNTIME_IDS = {
-    "stats-round-detail",     # replay stats: single-round table body
-    "stats-ai-round-detail",  # replay stats (AI tab): single-round table body
+    "stats-trad-chart",       # replay stats: traditional trend chart host
+    "stats-econ-chart",       # replay stats: economy trend chart host
+    "stats-ai-chart",         # replay stats (AI tab): trend chart host
     "stats-ai-round-kills",   # replay stats (AI tab): per-round kill difficulty list
-    "stats-economy-round",    # replay stats (economy view): single-round loadout body
     "stats-progress-fill",    # replay stats (AI tab): progress bar
     "stats-progress-stage",   # replay stats (AI tab): progress text
     "stats-progress-pct",     # replay stats (AI tab): percentage / elapsed
@@ -973,9 +973,11 @@ def test_replay_stats_panel() -> None:
     check("traditional stats has its own overview / duel / round views",
           "data-stats-view" in html and "statsView" in code
           and "tradDuelBody" in code and "tradRoundsBody" in code)
-    check("round matrices are switched one metric at a time",
-          "data-stats-metric" in code and "statsMetric" in code
-          and "data-stats-view" in html and "stats-subtabs" in html)
+    check("round data is drawn as grouped player-trend charts, not matrices",
+          "renderTrendChart" in code and "statsChartState" in code
+          and "data-stats-chart-group" in code and "data-chart-player" in code
+          and "matrixTable" not in code and "data-stats-view" in html
+          and "stats-subtabs" in html)
     check("the sub-view switcher is hidden on the AI tab",
           "syncStatsSubnav" in code and "nav.hidden = !(visible && statsTab === 'trad')" in code)
 
@@ -994,7 +996,7 @@ def test_replay_stats_panel() -> None:
           "statsPayload = null;" in body and "aiStatsPayload = null;" in body
           and "closeStats();" in body)
 
-    # 每回合矩阵的列头就是"跳到那一回合"的入口
+    # 折线图 / 经济柱状图的回合列就是"跳到那一回合"的入口
     check("round columns carry a round index", "data-round-col" in code)
     check("and clicking one seeks that round",
           re.search(r"closest\('\[data-round-col\]'\)", code) is not None
@@ -1007,7 +1009,7 @@ def test_replay_stats_panel() -> None:
           and "stats-ai-round-kills" in code)
     check("… and it is painted from the payload's kills (no extra request)",
           "paintAiRoundKills(idx)" in code and "p.kills[idx]" in code)
-    check("… with kill chance and difficulty columns",
+    check("… with kill chance and difficulty values",
           "replay.stats.ai.killChance" in code
           and "replay.stats.ai.killDifficultyCol" in code)
 

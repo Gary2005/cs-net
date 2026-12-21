@@ -44,10 +44,10 @@ const js = readFileSync(JS, 'utf8');
  * 明确登记一下。新增动态节点时记得一起加。
  */
 const RUNTIME_IDS = new Set([
-  'stats-round-detail',     // 传统统计 · 单回合明细的表体
-  'stats-ai-round-detail',  // AI 统计 · 单回合明细
+  'stats-trad-chart',       // 传统统计 · 回合折线图宿主
+  'stats-econ-chart',       // 传统统计 · 选手装备折线图宿主
+  'stats-ai-chart',         // AI 统计 · 回合折线图宿主
   'stats-ai-round-kills',   // AI 统计 · 单回合击杀难度（逐击杀列表）
-  'stats-economy-round',    // 传统统计 · 经济视图的单回合装备明细
   'stats-progress-fill',    // AI 统计 · 进度条
   'stats-progress-stage',   // AI 统计 · 进度文案
   'stats-progress-pct',     // AI 统计 · 百分比 / 用时

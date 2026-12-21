@@ -1,0 +1,999 @@
+/* ══════════════════════════════════════════════════════════════════════════
+   cs-net · 比赛统计弹窗
+
+   这一层在 theme.css 之后加载，只接管统计弹窗。视觉主角是「选手 × 回合」
+   折线图：深色舞台 + 十个固定色 + 圆形头像选择器。整场汇总才保留表格。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.sr-only {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* ── 外壳与导航 ─────────────────────────────────────────────────────────── */
+
+.stats-card {
+  /* 弹窗里的说明/辅助文字比全局 t3 提亮半档；小字号在深底上要读得出来。 */
+  --t3: #7F8B9C;
+  width: min(1480px, calc(100vw - 32px));
+  max-height: 93vh;
+  border-radius: 16px;
+  background: #101318;
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.68);
+}
+
+.stats-head { padding: 22px 28px 14px; gap: 16px; }
+.stats-heading { gap: 5px; }
+.stats-title { font-size: 22px; letter-spacing: -0.025em; }
+.stats-sub { color: var(--t2); font-size: 12.5px; }
+.stats-share {
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.stats-close { width: 34px; height: 34px; border-radius: 8px; }
+
+.stats-nav {
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0 28px;
+  gap: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.stats-tabs { gap: 0; }
+.stats-tab {
+  margin-right: 20px;
+  padding: 11px 1px 12px;
+  font-size: 13.5px;
+}
+.stats-tab:last-child { margin-right: 0; }
+.stats-tab.active { border-bottom-color: var(--stat-rating); }
+.stats-subtabs {
+  align-self: flex-start;
+  margin: 10px 0 11px;
+  padding: 3px;
+  gap: 1px;
+  border-radius: 10px;
+  background: #0b0e12;
+}
+.stats-subtab {
+  padding: 7px 14px;
+  border-radius: 7px;
+  color: var(--t2);
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.stats-subtab.active {
+  background: #20252e;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+.stats-body {
+  padding: 26px 28px 34px;
+  gap: 28px;
+  background: #0e1116;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
+}
+.stats-block { min-width: 0; }
+.stats-block > .section-title {
+  margin-bottom: 13px;
+  color: var(--t2);
+  font-size: 13px;
+  gap: 8px;
+}
+.stats-body .section-title .hint {
+  margin-left: 2px;
+  color: var(--t3);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.stats-body .section-title::before { background: var(--stat-rating); opacity: 0.9; }
+.stats-note { margin-bottom: 0; color: var(--t3); font-size: 11.5px; line-height: 1.65; }
+.stats-rounds-head {
+  align-items: flex-end;
+  margin-bottom: 14px;
+  gap: 10px 18px;
+}
+.stats-rounds-head .section-title { gap: 8px; }
+
+/* ── 头像（概览 / 汇总表共用）─────────────────────────────────────────── */
+
+.stats-avatar {
+  --sr-avatar-size: 36px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--sr-avatar-size);
+  height: var(--sr-avatar-size);
+  overflow: hidden;
+  border-radius: 50%;
+  background: #1b2129;
+  color: var(--t2);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+.stats-avatar-fallback {
+  font-size: calc(var(--sr-avatar-size) * 0.36);
+  font-weight: 600;
+  line-height: 1;
+}
+.stats-avatar-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.stats-avatar-img.is-broken { display: none; }
+.stats-highlight-avatar { --sr-avatar-size: 40px; }
+.stats-roster-avatar { --sr-avatar-size: 36px; }
+.stats-table-avatar { --sr-avatar-size: 24px; }
+.stats-highlight-avatar.stats-avatar { box-shadow: inset 0 0 0 1px var(--rule-strong), 0 0 0 1px var(--hl); }
+
+/* ── 概览：比分舞台 / 本场领先 / 队伍名单 ─────────────────────────────── */
+
+.stats-overview { display: flex; flex-direction: column; gap: 24px; }
+.stats-scoreboard {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 22px 30px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #0c0f14;
+}
+.stats-score-team {
+  --team-accent: var(--t2);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.stats-score-team.ct { --team-accent: var(--ct); }
+.stats-score-team.t { --team-accent: var(--tt); }
+.stats-score-team.left {
+  align-items: flex-start;
+  padding-left: 20px;
+  border-left: 3px solid var(--team-accent);
+}
+.stats-score-team.right {
+  align-items: flex-end;
+  padding-right: 20px;
+  border-right: 3px solid var(--team-accent);
+  text-align: right;
+}
+.stats-score-team-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--t1);
+  font-size: 14px;
+  font-weight: 600;
+}
+.stats-score-team-head i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--team-accent);
+}
+.stats-score-team-head small { color: var(--t3); font-size: 11.5px; font-weight: 400; }
+.stats-score-team.right .stats-score-team-head { flex-direction: row-reverse; }
+.stats-score-number {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 6px;
+  color: var(--t1);
+  font-family: "Bahnschrift", "DIN Alternate", var(--font);
+  font-size: clamp(46px, 5vw, 66px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.055em;
+  line-height: 0.92;
+}
+.stats-score-team.right .stats-score-number { flex-direction: row-reverse; }
+.stats-score-team.is-winner .stats-score-number { color: #fff; }
+.stats-score-win {
+  padding: 2px 6px;
+  border: 1px solid rgba(127, 191, 154, 0.36);
+  border-radius: 4px;
+  color: var(--ok);
+  font-family: var(--font);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+.stats-score-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 15px;
+  margin-top: 9px;
+  color: var(--t3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.stats-score-team.right .stats-score-meta { justify-content: flex-end; }
+.stats-score-middle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--t3);
+  font-size: 11.5px;
+  text-align: center;
+}
+.stats-score-colon {
+  color: var(--t2);
+  font-family: "Bahnschrift", var(--font);
+  font-size: 42px;
+  font-weight: 400;
+  line-height: 0.9;
+}
+
+.stats-leaders .section-title { margin-bottom: 10px; }
+.stats-highlight-grid { gap: 12px; }
+.stats-highlight {
+  --hl: var(--t2);
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #0c0f14;
+  box-shadow: none;
+}
+.stats-highlight-who { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.stats-highlight-label { color: var(--t3); font-size: 11.5px; line-height: 1.35; }
+.stats-highlight-name {
+  margin: 0;
+  overflow: hidden;
+  color: var(--t1);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stats-highlight-value {
+  color: var(--hl);
+  font-family: "Bahnschrift", "DIN Alternate", var(--font);
+  font-size: 27px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  line-height: 1;
+}
+
+.stats-roster-section .section-title { margin-bottom: 10px; }
+.stats-roster-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.stats-roster-panel {
+  --team-accent: var(--t2);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: #0c0f14;
+}
+.stats-roster-panel.ct { --team-accent: var(--ct); }
+.stats-roster-panel.t { --team-accent: var(--tt); }
+.stats-roster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.stats-roster-team {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--t1);
+  font-size: 13px;
+  font-weight: 600;
+}
+.stats-roster-team i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--team-accent); }
+.stats-roster-team span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats-roster-team small { color: var(--t3); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.stats-roster-count { flex: none; color: var(--t3); font-size: 11px; }
+.stats-roster-player {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--rule);
+  transition: background 0.12s;
+}
+.stats-roster-list .stats-roster-player:first-child { border-top: 0; }
+.stats-roster-player:hover { background: rgba(255, 255, 255, 0.028); }
+.stats-roster-main { min-width: 0; }
+.stats-roster-name-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; min-width: 0; }
+.stats-roster-name {
+  max-width: 170px;
+  overflow: hidden;
+  color: var(--t1);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stats-roster-kda { color: var(--t3); font-size: 11px; white-space: nowrap; }
+.stats-roster-kda b, .stats-roster-meta b {
+  color: var(--t2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.stats-roster-meta { display: flex; flex-wrap: wrap; gap: 1px 13px; margin-top: 3px; color: var(--t3); font-size: 11px; }
+.stats-roster-rating { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+.stats-roster-rating strong {
+  color: var(--t1);
+  font-family: var(--font);
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+}
+.stats-roster-rating span { color: var(--t3); font-size: 10px; }
+.stats-roster-rating.good strong { color: var(--ok); }
+.stats-roster-rating.bad strong { color: var(--bad); }
+
+/* ── 折线图 ─────────────────────────────────────────────────────────────── */
+
+.trend-chart {
+  position: relative;
+  padding: 22px 22px 15px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #0b0e13;
+}
+.trend-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+}
+.trend-headline { flex: 1 1 280px; min-width: 220px; }
+.trend-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; }
+.trend-title-row h3 {
+  margin: 0;
+  color: var(--t1);
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+}
+.trend-caption { color: var(--t3); font-size: 11.5px; }
+.trend-desc { max-width: 650px; margin: 7px 0 0; color: var(--t2); font-size: 12.5px; line-height: 1.55; }
+.trend-pickers {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.trend-groups {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: #11151b;
+}
+.trend-group {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--t3);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+.trend-group:hover { color: var(--t1); background: rgba(255, 255, 255, 0.04); }
+.trend-group.active {
+  background: #222832;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: var(--t1);
+  font-weight: 600;
+}
+.trend-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--t3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.trend-select-wrap::after {
+  content: '';
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -4px;
+  border-right: 1.5px solid var(--t2);
+  border-bottom: 1.5px solid var(--t2);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.trend-select {
+  min-height: 34px;
+  padding: 6px 31px 6px 11px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  appearance: none;
+  background: #151a21;
+  color: var(--t1);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.trend-select option { background: #151a21; color: var(--t1); }
+.trend-subline {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 16px;
+  margin-top: 14px;
+  padding-top: 11px;
+  border-top: 1px solid var(--rule);
+  color: var(--t3);
+  font-size: 11.5px;
+}
+.trend-plot-scroll {
+  margin: 0 -5px;
+  padding: 0 5px 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
+}
+.trend-plot-wrap { position: relative; }
+.trend-plot { position: relative; border-radius: 8px; outline: none; }
+.trend-plot:focus-visible { box-shadow: 0 0 0 2px rgba(184, 177, 255, 0.45); }
+.trend-svg { display: block; width: 100%; height: auto; overflow: visible; user-select: none; -webkit-user-select: none; }
+.trend-gridline { stroke: rgba(255, 255, 255, 0.065); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.trend-gridline.is-zero { stroke: rgba(255, 255, 255, 0.17); }
+.trend-ytick { fill: var(--t3); font-family: var(--mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.trend-x text {
+  fill: var(--t3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.trend-x:hover text { fill: var(--t1); }
+.trend-x.active text { fill: var(--t1); font-weight: 700; }
+.trend-axis-title { fill: var(--t3); font-family: var(--font); font-size: 10.5px; }
+.trend-line {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+}
+.trend-round-bg { fill: transparent; pointer-events: none; }
+.trend-round-bg.active { fill: rgba(184, 177, 255, 0.075); }
+.trend-round-bg.is-hover { fill: rgba(255, 255, 255, 0.035); }
+.trend-round-bg.active.is-hover { fill: rgba(184, 177, 255, 0.11); }
+.trend-dot { opacity: 0.62; pointer-events: none; transition: opacity 0.1s; }
+.trend-dot.active, .trend-dot.is-hover { opacity: 1; }
+.trend-chart.is-many .trend-dot { opacity: 0; }
+.trend-chart.is-many .trend-dot.active, .trend-chart.is-many .trend-dot.is-hover { opacity: 1; }
+.trend-hit { cursor: pointer; }
+.trend-empty {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 250px;
+  padding: 15px 20px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: rgba(12, 15, 20, 0.92);
+  text-align: center;
+  pointer-events: none;
+}
+.trend-empty[hidden] { display: none; }
+.trend-empty strong { color: var(--t1); font-size: 13px; font-weight: 600; }
+.trend-empty span { color: var(--t3); font-size: 11.5px; line-height: 1.5; }
+
+.trend-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
+  padding-top: 15px;
+  border-top: 1px solid var(--rule);
+}
+.trend-team-group { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.trend-team-label {
+  display: flex;
+  flex: 0 0 132px;
+  align-items: center;
+  gap: 6px;
+  padding-top: 19px;
+  color: var(--t2);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+.trend-team-label i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
+.trend-team-label i.ct { background: var(--ct); }
+.trend-team-label i.t { background: var(--tt); }
+.trend-player-row { display: flex; flex-wrap: wrap; gap: 3px 5px; min-width: 0; }
+.trend-player {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 76px;
+  min-height: 72px;
+  padding: 4px 2px 2px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--t3);
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.trend-player:hover { background: rgba(255, 255, 255, 0.035); color: var(--t1); }
+.trend-avatar {
+  --sr-avatar-size: 44px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--sr-avatar-size);
+  height: var(--sr-avatar-size);
+  overflow: hidden;
+  border-radius: 50%;
+  background: #1a2028;
+  color: var(--t2);
+  box-shadow: inset 0 0 0 1px var(--rule-strong), 0 0 0 0 transparent;
+  filter: grayscale(0.72) brightness(0.82);
+  transition: filter 0.14s, box-shadow 0.14s;
+}
+.trend-avatar-fallback { font-size: calc(var(--sr-avatar-size) * 0.37); font-weight: 600; line-height: 1; }
+.trend-avatar-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.trend-avatar-img.is-broken { display: none; }
+.trend-player:hover .trend-avatar { filter: none; box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.trend-player.selected .trend-avatar {
+  filter: none;
+  box-shadow: 0 0 0 2px #0b0e13, 0 0 0 4px var(--pc);
+}
+.trend-player-name {
+  max-width: 72px;
+  overflow: hidden;
+  color: var(--t2);
+  font-size: 11.5px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trend-player.selected .trend-player-name { color: var(--t1); font-weight: 600; }
+.trend-player-check {
+  position: absolute;
+  top: 35px;
+  right: 13px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #0b0e13;
+  border-radius: 50%;
+  background: var(--pc);
+}
+.trend-player.selected .trend-player-check { display: flex; }
+.trend-player-check::after {
+  content: '';
+  width: 6px;
+  height: 3px;
+  border-left: 1.7px solid #101318;
+  border-bottom: 1.7px solid #101318;
+  transform: translate(0.5px, -1px) rotate(-45deg);
+}
+.trend-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 10px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+  color: var(--t3);
+  font-size: 11.5px;
+}
+.trend-count { color: var(--t1); font-weight: 600; }
+.trend-clear {
+  padding: 2px 7px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.trend-clear:hover:not(:disabled) { color: var(--t1); border-color: var(--rule-strong); background: rgba(255, 255, 255, 0.04); }
+.trend-clear:disabled { opacity: 0.34; cursor: default; }
+.trend-pick-hint { margin-left: auto; }
+.trend-tooltip {
+  position: absolute;
+  z-index: 30;
+  min-width: 220px;
+  max-width: 300px;
+  padding: 12px 13px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 10px;
+  background: #151a21;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  color: var(--t1);
+  pointer-events: none;
+}
+.trend-tooltip[hidden] { display: none; }
+.trend-tip-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--t3);
+  font-size: 11px;
+}
+.trend-tip-round { color: var(--t1); font-size: 12px; font-weight: 600; }
+.trend-tip-win { padding: 1px 5px; border: 1px solid currentColor; border-radius: 3px; font-size: 10px; font-weight: 600; line-height: 1.3; }
+.trend-tip-win.win-CT { color: var(--ct); }
+.trend-tip-win.win-T { color: var(--tt); }
+.trend-tip-time { margin-left: auto; font-family: var(--mono); }
+.trend-tip-body { display: flex; flex-direction: column; gap: 5px; padding-top: 8px; }
+.trend-tip-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 6px; font-size: 11.5px; }
+.trend-tip-row i { width: 7px; height: 7px; border-radius: 50%; }
+.trend-tip-name { overflow: hidden; color: var(--t2); text-overflow: ellipsis; white-space: nowrap; }
+.trend-tip-row strong { color: var(--t1); font-family: var(--mono); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.trend-tip-extra { margin-top: -2px; padding-left: 14px; color: var(--t3); font-size: 10.5px; line-height: 1.45; }
+.trend-tip-foot { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--rule); color: var(--t3); font-size: 10.5px; }
+.trend-tip-empty { color: var(--t3); font-size: 11.5px; line-height: 1.5; }
+.stats-chart-note { margin-top: 11px; }
+
+/* ── 经济：队伍分类 / 时间线 / 选手装备折线 ───────────────────────────── */
+
+.stats-econ-overview .stats-team-grid { gap: 14px; }
+.econ-team-card {
+  padding: 15px 17px 14px;
+  border-radius: 12px;
+  background: #0c0f14;
+}
+.econ-team-avg b { font-family: "Bahnschrift", "DIN Alternate", var(--font); font-size: 27px; letter-spacing: -0.025em; }
+.econ-type-chips { gap: 5px; margin-top: 13px; }
+.econ-type-chip {
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.018);
+  font-size: 11px;
+}
+.econ-type-chip b { font-size: 12px; }
+.econ-type-unit, .econ-type-wins { font-size: 10px; }
+.stats-econ-timeline-block .econ-chart {
+  --econ-h: 196px;
+  grid-template-columns: 44px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 14px 16px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: #0c0f14;
+}
+.stats-econ-timeline-block .econ-yaxis { font-size: 10.5px; }
+.stats-econ-timeline-block .econ-round { border-radius: 5px; }
+.stats-econ-timeline-block .econ-round:hover { background: rgba(255, 255, 255, 0.04); }
+.stats-econ-timeline-block .econ-round.active {
+  background: rgba(184, 177, 255, 0.085);
+  box-shadow: inset 0 0 0 1px rgba(184, 177, 255, 0.28);
+}
+.stats-econ-timeline-block .econ-bar { border-radius: 2px 2px 0 0; }
+.stats-econ-timeline-block .econ-round-tags { padding-top: 6px; }
+.stats-econ-timeline-block .econ-round-tags .econ-type-tag { font-size: 9.5px; }
+.stats-econ-timeline-block .econ-round-no { margin-top: 4px; font-size: 10.5px; }
+.stats-econ-timeline-block .econ-team-legend { margin-top: 10px; padding: 0 4px; }
+.stats-econ-timeline-block .econ-scroll { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
+
+.stats-method { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.stats-method summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--t2);
+  font-size: 12px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.stats-method summary::-webkit-details-marker { display: none; }
+.stats-method summary::before {
+  content: '+';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+  color: var(--t2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+}
+.stats-method[open] summary::before { content: '−'; }
+.stats-method summary:hover { color: var(--t1); }
+.stats-method summary small { color: var(--t3); font-size: 11px; }
+.stats-method-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 12px;
+  color: var(--t3);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+.stats-method-body .stats-note { color: var(--t3); }
+
+/* ── 整场汇总 / AI 整场汇总 ──────────────────────────────────────────── */
+
+.stats-summary-head { align-items: center; }
+.stats-expand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.stats-expand-toggle:hover { background: rgba(255, 255, 255, 0.04); border-color: var(--rule-strong); color: var(--t1); }
+.stats-expand-toggle svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+.stats-expand-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+.stats-summary-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: #0c0f14;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
+}
+.stats-body .stats-summary-full {
+  width: 100%;
+  min-width: 1120px;
+  margin: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+}
+.stats-body .stats-summary-full.is-expanded { min-width: 1690px; }
+.stats-body .stats-summary-full th,
+.stats-body .stats-summary-full td {
+  padding: 10px 11px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.stats-body .stats-summary-full thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #141920;
+  color: var(--t2);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.stats-body .stats-summary-full thead th:first-child,
+.stats-body .stats-summary-full td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 200px;
+  min-width: 176px;
+  background: #0c0f14;
+  box-shadow: 1px 0 0 var(--rule);
+}
+.stats-body .stats-summary-full thead th:first-child { z-index: 3; background: #141920; }
+.stats-body .stats-summary-full tbody td { color: var(--t2); font-variant-numeric: tabular-nums; }
+.stats-body .stats-summary-full tbody tr:not(.team-row) td { background: transparent; }
+.stats-body .stats-summary-full tbody tr:not(.team-row):hover td { background: rgba(255, 255, 255, 0.035); }
+.stats-body .stats-summary-full tbody tr:not(.team-row) td:first-child { background: #0c0f14; }
+.stats-body .stats-summary-full tbody tr:not(.team-row):hover td:first-child { background: #151a21; }
+.stats-body .stats-summary-full tbody tr:last-child td { border-bottom: 0; }
+.stats-body .stats-summary-full tbody tr.team-row td {
+  padding: 10px 12px;
+  background: #10141a;
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  box-shadow: none;
+}
+.stats-body .stats-summary-full tbody tr.team-row.ct td { box-shadow: inset 2px 0 0 var(--ct); color: var(--ct); }
+.stats-body .stats-summary-full tbody tr.team-row.t td { box-shadow: inset 2px 0 0 var(--tt); color: var(--tt); }
+.stats-body .stats-summary-full tr.team-row .dim { color: var(--t3); font-weight: 400; }
+.stats-name-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 165px; }
+.stats-name-wrap > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats-summary-full .stats-table-avatar { margin-left: -2px; }
+.stats-summary-full td.pname { padding-left: 11px; font-weight: 600; }
+.stats-summary-full td.pname.ct, .stats-summary-full td.pname.t { color: var(--t1); }
+.stats-summary-full td.rating.good { color: var(--ok); }
+.stats-summary-full td.rating.bad { color: var(--bad); }
+.stats-summary-full td.key { color: var(--t1); font-weight: 600; }
+.stats-summary-full td.good { color: var(--ok); }
+.stats-summary-full td.bad { color: var(--bad); }
+.stats-summary-full td.zero { color: var(--t3); }
+.stats-cell-sub { margin-left: 5px; color: var(--t3); font-family: var(--mono); font-size: 10.5px; }
+.stats-ai-summary-block .stats-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: #0c0f14;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
+}
+.stats-body .stats-ai { width: 100%; min-width: 820px; font-size: 12.5px; }
+.stats-body .stats-ai th, .stats-body .stats-ai td { padding: 10px 10px; border-bottom: 1px solid var(--rule); }
+.stats-body .stats-ai thead th { background: #141920; color: var(--t2); font-weight: 500; font-size: 11.5px; }
+.stats-body .stats-ai tbody tr.team-row td { padding: 10px 12px; }
+.stats-body .stats-ai tbody tr:not(.team-row) td { background: transparent; }
+.stats-body .stats-ai tbody tr:not(.team-row):hover td { background: rgba(255, 255, 255, 0.035); }
+.stats-body .stats-ai tbody tr:last-child td { border-bottom: 0; }
+
+/* ── AI 单回合击杀难度（卡片，不是表格）──────────────────────────────── */
+
+.ai-kills-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  margin: 0 0 12px;
+  color: var(--t3);
+  font-size: 11.5px;
+}
+.ai-kills-round {
+  padding-left: 8px;
+  border-left: 2px solid var(--stat-rating);
+  color: var(--t1);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.ai-kills-result { color: var(--t2); }
+.ai-kill-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 10px; }
+.ai-kill-card { padding: 13px 14px 12px; border: 1px solid var(--rule); border-radius: 11px; background: #0c0f14; }
+.ai-kill-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ai-kill-time { color: var(--t3); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
+.ai-kill-duel { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; }
+.ai-kill-duel b { max-width: 125px; overflow: hidden; color: var(--t1); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-duel b.ct { color: var(--ct); }
+.ai-kill-duel b.t { color: var(--tt); }
+.ai-kill-duel svg { flex: none; width: 18px; height: 12px; fill: none; stroke: var(--t3); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.ai-kill-scale { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 12px; }
+.ai-kill-scale span { display: inline-flex; align-items: baseline; gap: 6px; color: var(--t3); white-space: nowrap; }
+.ai-kill-scale small { font-size: 10.5px; }
+.ai-kill-scale b { color: var(--t1); font-family: var(--mono); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; }
+.ai-kill-scale span:last-child b { color: var(--stat-teal); }
+.ai-kill-bar { height: 3px; margin-top: 9px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, 0.08); }
+.ai-kill-bar i { display: block; height: 100%; border-radius: 2px; background: var(--stat-teal); opacity: 0.85; }
+
+/* ── 窗口较窄时：先保住图表的可读宽度，其余信息分层换行 ──────────────── */
+
+@media (max-width: 1080px) {
+  .stats-scoreboard { padding: 20px 22px; }
+  .stats-roster-grid { grid-template-columns: 1fr; }
+  .trend-pickers { justify-content: flex-start; }
+  .trend-foot .trend-pick-hint { flex-basis: 100%; margin-left: 0; }
+}
+
+@media (max-width: 760px) {
+  .stats-overlay { padding: 10px; }
+  .stats-card { width: calc(100vw - 20px); max-height: 95vh; border-radius: 13px; }
+  .stats-head { flex-wrap: wrap; gap: 10px; padding: 16px 15px 11px; }
+  .stats-title { font-size: 19px; }
+  .stats-sub { font-size: 11.5px; }
+  .stats-share { padding: 6px 8px; }
+  .stats-share span { display: none; }
+  .stats-nav { align-items: flex-start; flex-wrap: wrap; padding: 0 15px; }
+  .stats-tabs { width: 100%; }
+  .stats-tab { margin-right: 18px; padding: 9px 1px 10px; font-size: 13px; }
+  .stats-subtabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    margin: 7px 0 10px;
+  }
+  .stats-subtab { padding: 6px 3px; font-size: 11.5px; }
+  .stats-body { gap: 22px; padding: 18px 14px 24px; }
+  .stats-rounds-head { align-items: flex-start; }
+  .stats-scoreboard { grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); gap: 2px; padding: 16px 12px; }
+  .stats-score-team.left { padding-left: 11px; }
+  .stats-score-team.right { padding-right: 11px; }
+  .stats-score-team-head { gap: 5px; font-size: 12.5px; }
+  .stats-score-team-head small { display: none; }
+  .stats-score-number { font-size: 40px; gap: 6px; margin-top: 5px; }
+  .stats-score-win { padding: 1px 4px; font-size: 9.5px; }
+  .stats-score-meta { flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 7px; font-size: 10.5px; }
+  .stats-score-team.right .stats-score-meta { align-items: flex-end; }
+  .stats-score-colon { font-size: 28px; }
+  .stats-score-middle { gap: 3px; font-size: 10.5px; white-space: nowrap; }
+  .stats-highlight-grid { grid-template-columns: 1fr; }
+  .stats-highlight { padding: 12px 13px; }
+  .stats-roster-player { grid-template-columns: 34px minmax(0, 1fr) auto; gap: 9px; padding: 9px 12px; }
+  .stats-roster-head { padding: 10px 12px; }
+  .stats-roster-name { max-width: 145px; }
+  .trend-chart { padding: 16px 12px 12px; border-radius: 12px; }
+  .trend-title-row h3 { font-size: 23px; }
+  .trend-plot-scroll { margin-right: -8px; margin-left: -8px; padding-right: 8px; padding-left: 8px; }
+  .trend-team-group { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .trend-team-label { flex-basis: auto; padding-top: 0; }
+  .trend-player { width: 67px; }
+  .trend-avatar { --sr-avatar-size: 40px; }
+  .trend-player-name { max-width: 63px; font-size: 11px; }
+  .trend-player-check { top: 31px; right: 10px; width: 15px; height: 15px; }
+  .trend-count { font-size: 11px; }
+  .trend-foot { align-items: flex-start; }
+  .trend-foot .trend-pick-hint { font-size: 10.5px; }
+  .stats-econ-overview .stats-team-grid { grid-template-columns: 1fr; }
+  .stats-econ-timeline-block .econ-chart { padding: 12px 9px 7px; }
+  .ai-kill-list { grid-template-columns: 1fr; }
+  .stats-body .stats-summary-full th, .stats-body .stats-summary-full td { padding: 9px 9px; }
+  .stats-body .stats-summary-full thead th:first-child, .stats-body .stats-summary-full td:first-child { min-width: 150px; }
+  .stats-name-wrap { max-width: 140px; }
+  .stats-expand-toggle { padding: 5px 8px; font-size: 11.5px; }
+}
+
+@media (max-width: 480px) {
+  .stats-title { font-size: 18px; }
+  .stats-sub { line-height: 1.4; }
+  .stats-scoreboard { padding: 14px 9px; }
+  .stats-score-number { font-size: 34px; }
+  .stats-score-win { display: none; }
+  .stats-roster-kda { display: none; }
+  .stats-roster-name { max-width: 150px; }
+  .stats-highlight-value { font-size: 24px; }
+  .trend-groups { width: 100%; overflow-x: auto; }
+  .trend-group { flex: 1; padding-right: 7px; padding-left: 7px; }
+  .trend-title-row h3 { font-size: 21px; }
+  .trend-player { width: 61px; }
+  .trend-avatar { --sr-avatar-size: 38px; }
+  .trend-player-name { max-width: 58px; }
+  .trend-player-check { top: 30px; right: 8px; }
+}
