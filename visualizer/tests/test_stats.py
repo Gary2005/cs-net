@@ -617,6 +617,62 @@ def test_extras() -> None:
           all(x["enemy_kills"] == 0 and x["openers"] == 0 for x in ls["players"]))
 
 
+# ── 对位矩阵：全部 / 首杀 / AWP ─────────────────────────────────────────────
+#
+# 复用 extras_data 的四人、一回合样本（2 个有效的对枪击杀 + 自伤 / 队友 /
+# 回合外各一条）。把第二枪改成 AK，用来区分「全部」与「AWP」：
+#   0(CT) → 2(T) @108，AWP   ：全场第一枪、也是首杀
+#   3(T)  → 1(CT) @109，AK   ：第二条有效对枪击杀，不是首杀、不是 AWP
+def test_matchups() -> None:
+    print("\n对位矩阵：全部 / 首杀 / AWP")
+    data = extras_data()
+    data["weapons"] = {"AWP": 1, "AK-47": 2}
+    for kill in data["rounds"][0]["events"]["kills"]:
+        if kill["a"] == 3 and kill["v"] == 1:
+            kill["w"] = 2
+    s = st.build_stats(data, smoke=False)
+    m = s["matchups"]
+    n = len(s["players"])
+
+    check("matchups 三个模式都是 n×n 矩阵，awp 可用",
+          all(len(m[k]) == n and all(len(row) == n for row in m[k])
+              for k in st.MATCHUP_MODES) and m["awp_ok"] is True)
+    check("全部模式只记两枪有效对枪：0→2 与 3→1",
+          sum(map(sum, m["all"])) == 2
+          and m["all"][0][2] == 1 and m["all"][3][1] == 1,
+          str(m["all"]))
+    check("自杀 / 队友击杀 / 回合外击杀没有进矩阵",
+          m["all"][1][1] == 0 and m["all"][0][1] == 0 and m["all"][2][3] == 0,
+          str(m["all"]))
+    check("首杀模式只记本回合第一条对枪击杀（0→2）",
+          sum(map(sum, m["first"])) == 1
+          and m["first"][0][2] == 1 and m["first"][3][1] == 0,
+          str(m["first"]))
+    check("AWP 模式按击杀者武器认：只记 0→2，AK 的 3→1 不算",
+          sum(map(sum, m["awp"])) == 1
+          and m["awp"][0][2] == 1 and m["awp"][3][1] == 0,
+          str(m["awp"]))
+    check("AWP / 首杀都是全部对位击杀的子集，对角线为 0",
+          all(m["awp"][i][j] <= m["all"][i][j]
+              and m["first"][i][j] <= m["all"][i][j]
+              and m["all"][i][i] == 0
+              for i in range(n) for j in range(n)))
+    check("全部模式每行之和 == enemy_kills，每列之和 == enemy_deaths",
+          [sum(row) for row in m["all"]] == [p["enemy_kills"] for p in s["players"]]
+          and [sum(m["all"][i][j] for i in range(n)) for j in range(n)]
+          == [p["enemy_deaths"] for p in s["players"]])
+    check("首杀模式每行 / 每列之和 == first_kills / first_deaths",
+          [sum(row) for row in m["first"]] == [p["first_kills"] for p in s["players"]]
+          and [sum(m["first"][i][j] for i in range(n)) for j in range(n)]
+          == [p["first_deaths"] for p in s["players"]])
+
+    legacy = extras_data()       # 老数据没有 weapons → 不能把「没算」当成 0
+    lm = st.build_stats(legacy, smoke=False)["matchups"]
+    check("没有武器清单时 awp_ok=False，awp 全 0，all 不受影响",
+          lm["awp_ok"] is False and sum(map(sum, lm["awp"])) == 0
+          and sum(map(sum, lm["all"])) == 2)
+
+
 # ── 经济局分类 + 经济时间线 ─────────────────────────────────────────────────
 #
 # 合成数据：4 人、2 队、5 回合（不换边）。队 0 = CT，队 1 = T。
@@ -925,6 +981,33 @@ def test_real(csz: str) -> None:
     check("侧背身 / 穿烟都是击杀的子集",
           all(p["side_kills"] <= p["enemy_kills"] and p["smoke_kills"] <= p["enemy_kills"]
               and p["side_deaths"] <= p["enemy_deaths"] for p in players))
+    matchups = s["matchups"]
+    all_m, first_m, awp_m = (matchups[k] for k in st.MATCHUP_MODES)
+    check("真实文件：全部对位的每行之和 == enemy_kills、每列之和 == enemy_deaths",
+          [sum(all_m[i]) for i in range(n)] == [p["enemy_kills"] for p in players]
+          and [sum(all_m[i][j] for i in range(n)) for j in range(n)]
+          == [p["enemy_deaths"] for p in players],
+          f"{sum(map(sum, all_m))} 次对位击杀")
+    check("真实文件：首杀对位的每行 / 每列之和 == first_kills / first_deaths",
+          [sum(first_m[i]) for i in range(n)] == [p["first_kills"] for p in players]
+          and [sum(first_m[i][j] for i in range(n)) for j in range(n)]
+          == [p["first_deaths"] for p in players],
+          f"{sum(map(sum, first_m))} 次首杀")
+    check("真实文件：对位只落在两队交叉格（同队 / 对角线都是 0）",
+          all(all_m[a][v] == first_m[a][v] == awp_m[a][v] == 0
+              for a in range(n) for v in range(n)
+              if players[a]["team"] == players[v]["team"]),
+          str([(players[a]["name"], players[v]["name"])
+               for a in range(n) for v in range(n)
+               if players[a]["team"] == players[v]["team"] and all_m[a][v]]))
+    awp_ids = {idx for name, idx in (data.get("weapons") or {}).items()
+               if str(name).strip().lower() == "awp"}
+    expected_awp = sum(1 for rnd in data["rounds"]
+                       for kill in st.duel_kills(rnd, n) if kill.get("w") in awp_ids)
+    check("真实文件：AWP 对位只认武器名清单里的 AWP，且是全部对位的子集",
+          matchups["awp_ok"] is True and sum(map(sum, awp_m)) == expected_awp
+          and all(awp_m[a][v] <= all_m[a][v] for a in range(n) for v in range(n)),
+          f"awp={sum(map(sum, awp_m))} expected={expected_awp}")
     check("穿烟判定可用（有地图几何 / numba）", s["smoke_ok"] is True)
     check("比例字段和分子分母对得上",
           all(
@@ -1011,6 +1094,7 @@ def main() -> int:
     test_scoreboard()
     test_warmup()
     test_extras()
+    test_matchups()
     test_assist_team_rule()
     test_economy()
     csz = _find_csz()

@@ -47,7 +47,7 @@ const RUNTIME_IDS = new Set([
   'stats-trad-chart',       // 传统统计 · 回合折线图宿主
   'stats-econ-chart',       // 传统统计 · 选手装备折线图宿主
   'stats-ai-chart',         // AI 统计 · 回合折线图宿主
-  'stats-ai-round-kills',   // AI 统计 · 单回合击杀难度（逐击杀列表）
+  'stats-ai-round-kills',   // AI 统计 · 本回合击杀（逐击杀卡片）
   'stats-progress-fill',    // AI 统计 · 进度条
   'stats-progress-stage',   // AI 统计 · 进度文案
   'stats-progress-pct',     // AI 统计 · 百分比 / 用时

@@ -466,6 +466,7 @@ function onDataReady(summary) {
   statsSelectedPlayers = new Set();
   statsSelectionSeeded = false;
   statsSummaryExpanded = false;
+  statsMatchupMode = 'all';
   // AI 统计是另一条请求：序号 +1 让还没回来的那条结果直接作废（服务端会自己
   // 算完并写进磁盘缓存，不白跑）
   aiStatsPayload = null;
@@ -722,8 +723,9 @@ function renderRoundInspector() {
 // 5~8 分钟。绝大多数人点「统计」只是想看 K/D/ADR，不该为此等五分钟。所以
 // **切到 AI 页签才发这条请求**（需求原话），而且它走 NDJSON 流报进度。
 //
-// 传统数据分四层：概览（比分 / 领先 / 名单）→ 回合走势（折线图）→ 经济
-// → 整场汇总（唯一保留的表格）。回合数据全部走 `stats-charts.js` 的折线图：
+// 传统数据分五层：概览（比分 / 领先 / 名单）→ 回合走势（折线图）→ 经济
+// → 对位（行方击杀 : 列方击杀的矩阵）→ 整场汇总。回合数据全部走
+// `stats-charts.js` 的折线图：
 // 指标按组切换，圆形头像多选选手，Y 轴按当前所选选手的数自动取整。
 // AI 页签也复用同一张图：五项模型指标 + AI 整场汇总 + 逐击杀卡片（非表格）。
 // ═══════════════════════════════════════════════════════════════════════
@@ -744,8 +746,11 @@ let aiStatsSeq = 0;
 
 /** 当前页签：'trad' | 'ai'。关掉弹窗再打开时保留（用户刚才看的是哪一页）。 */
 let statsTab = 'trad';
-/** 传统页签内的视图：概览 → 回合走势 → 经济 → 整场汇总。AI 页签不使用这一层。 */
+/** 传统页签内的视图：概览 → 回合走势 → 经济 → 对位 → 整场汇总。AI 页签不使用这一层。 */
 let statsView = 'overview';
+/** 对位视图的筛选：'all'（全部击杀）/ 'first'（首杀）/ 'awp'（AWP 击杀）。 */
+let statsMatchupMode = 'all';
+const STATS_MATCHUP_MODES = ['all', 'first', 'awp'];
 
 // 每回合的数值都走同一张「选手 × 回合」折线图。字段按玩家熟悉的问法分组，
 // 下拉框每次只列当前一组的指标，避免把十几项统计塞进同一个菜单。
@@ -1375,6 +1380,136 @@ function summaryTable(teams, expanded) {
   }).join('');
 }
 
+// ── 对位矩阵：行选手击杀 : 列选手击杀 ─────────────────────────────────────
+//
+// 服务端 `matchups` 是 n×n 的「击杀者 → 受害者」次数矩阵。前端只用两队交叉的
+// 那一块：行 = `teams[0]`，列 = `teams[1]`；每格第一个数读 matrix[行][列]
+// （行方击杀），第二个数读转置 matrix[列][行]（列方击杀，也就是行方的死亡）。
+// 首杀 / AWP 是同一份矩阵另开的两个口径，不再请求一次 /api/stats。
+
+function statsMatchupModeLabel(mode) {
+  if (mode === 'first') return t('replay.stats.matchups.mode.first');
+  if (mode === 'awp') return t('replay.stats.matchups.mode.awp');
+  return t('replay.stats.matchups.mode.all');
+}
+
+function statsMatchupModeHint(mode) {
+  if (mode === 'first') return t('replay.stats.matchups.hint.first');
+  if (mode === 'awp') return t('replay.stats.matchups.hint.awp');
+  return t('replay.stats.matchups.hint.all');
+}
+
+function tradMatchupBody(s, teams) {
+  const m = s.matchups;
+  const mode = STATS_MATCHUP_MODES.includes(statsMatchupMode) ? statsMatchupMode : 'all';
+  const rowTeam = teams[0], colTeam = teams[1];
+  const modeButtons = STATS_MATCHUP_MODES.map((id) => {
+    const on = id === mode;
+    return `<button type="button" class="matchup-mode${on ? ' active' : ''}"
+        data-matchup-mode="${id}" aria-pressed="${on}"
+        title="${escHtml(statsMatchupModeHint(id))}">${escHtml(statsMatchupModeLabel(id))}</button>`;
+  }).join('');
+  const header = `<div class="stats-rounds-head stats-matchup-head">
+      <div class="section-title">${t('replay.stats.matchups.title')}<span class="hint">${
+        escHtml(statsMatchupModeHint(mode))
+      }</span></div>
+      <div class="matchup-modes" role="group" aria-label="${
+        escHtml(t('replay.stats.matchups.modeGroup'))
+      }">${modeButtons}</div>
+    </div>`;
+  const intro = `<div class="stats-block stats-matchups-block">${header}`;
+
+  if (!m || !Array.isArray(m.all) || !rowTeam || !colTeam) {
+    return `${intro}<div class="stats-empty">${t('replay.stats.matchups.unavailable')}</div></div>`;
+  }
+  if (mode === 'awp' && m.awp_ok === false) {
+    return `${intro}<div class="stats-empty">${t('replay.stats.matchups.awpUnavailable')}</div></div>`;
+  }
+  const grid = m[mode];
+  if (!Array.isArray(grid)) {
+    return `${intro}<div class="stats-empty">${t('replay.stats.matchups.unavailable')}</div></div>`;
+  }
+
+  const readCount = (from, to) => Number(grid[Number(from)]?.[Number(to)]) || 0;
+  const nameOf = (p) => p.name || `P${Number(p.idx) + 1}`;
+  const rowLabel = statsTeamLabel(rowTeam);
+  const colLabel = statsTeamLabel(colTeam);
+  const rowClass = statsTeamClass(rowTeam);
+  const colClass = statsTeamClass(colTeam);
+  const axis = `<div class="matchup-axis">
+      <span class="matchup-axis-team ${rowClass}"><i aria-hidden="true"></i><span class="matchup-axis-name">${
+        escHtml(rowLabel)
+      }</span><small>${t('replay.stats.matchups.row')}</small></span>
+      <span class="matchup-axis-arrow" aria-hidden="true">→</span>
+      <span class="matchup-axis-team ${colClass}"><i aria-hidden="true"></i><span class="matchup-axis-name">${
+        escHtml(colLabel)
+      }</span><small>${t('replay.stats.matchups.col')}</small></span>
+    </div>`;
+  const legend = `<div class="matchup-legend">
+      <span class="matchup-legend-item"><i class="matchup-swatch kill" aria-hidden="true"></i>${
+        t('replay.stats.matchups.killsLegend')
+      }</span>
+      <span class="matchup-legend-item"><i class="matchup-swatch death" aria-hidden="true"></i>${
+        t('replay.stats.matchups.deathsLegend')
+      }</span>
+    </div>`;
+
+  const colHeads = colTeam.rows.map((p) => {
+    const name = nameOf(p);
+    return `<th scope="col" class="matchup-player-col" data-matchup-col="${Number(p.idx)}"
+        title="${escHtml(name)}"><span class="matchup-player-head">${
+        statsAvatar(p, 'stats-matchup-avatar')
+      }<span class="matchup-player-name">${escHtml(name)}</span></span></th>`;
+  }).join('');
+
+  const bodyRows = rowTeam.rows.map((r) => {
+    const rn = nameOf(r);
+    const cells = colTeam.rows.map((c) => {
+      const cn = nameOf(c);
+      const kills = readCount(r.idx, c.idx);
+      const deaths = readCount(c.idx, r.idx);
+      const title = t('replay.stats.matchups.cellTitle', { a: rn, b: cn, k: kills, d: deaths });
+      return `<td class="matchup-cell${kills || deaths ? '' : ' is-zero'}"
+          data-matchup-row="${Number(r.idx)}" data-matchup-col="${Number(c.idx)}"
+          title="${escHtml(title)}" aria-label="${escHtml(title)}">
+          <span class="matchup-cell-score"><b class="matchup-kill">${kills}</b><span
+              class="matchup-sep" aria-hidden="true">:</span><span class="matchup-death">${
+                deaths
+              }</span></span>
+        </td>`;
+    }).join('');
+    return `<tr>
+        <th scope="row" class="matchup-player-row" data-matchup-row="${Number(r.idx)}"
+            title="${escHtml(rn)}"><span class="matchup-player-head">${
+          statsAvatar(r, 'stats-matchup-avatar')
+        }<span class="matchup-player-name">${escHtml(rn)}</span></span></th>
+        ${cells}
+      </tr>`;
+  }).join('');
+
+  const extraNote = mode === 'first' ? ` ${t('replay.stats.matchups.firstNote')}`
+    : mode === 'awp' ? ` ${t('replay.stats.matchups.awpNote')}` : '';
+  const caption = t('replay.stats.matchups.caption', { row: rowLabel, col: colLabel });
+  return `${intro}
+      <div class="matchup-panel">
+        <div class="matchup-meta">${axis}${legend}</div>
+        <div class="stats-table-scroll matchup-scroll">
+          <table class="stats-matchup-table">
+            <caption class="sr-only">${escHtml(caption)}</caption>
+            <thead><tr>
+              <th scope="col" class="matchup-corner"
+                  aria-label="${escHtml(t('replay.stats.matchups.cornerLabel'))}"><span
+                    class="matchup-corner-key" aria-hidden="true">K : D</span></th>
+              ${colHeads}
+            </tr></thead>
+            <tbody>${bodyRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="stats-note stats-matchup-note">${t('replay.stats.matchups.note')}${extraNote}</div>
+    </div>`;
+}
+
 /** 整场汇总表：保留整场口径，保留所有首杀 / 先手 / 侧背身 / 穿烟等细节。 */
 function tradDuelBody(s, teams) {
   // 平台把赛前热身也录进 demo 时（5E 就是），热身击杀曾经算进第一回合。
@@ -1607,6 +1742,7 @@ function tradEconomyBody(s, teams) {
 }
 
 function tradBody(s, teams) {
+  if (statsView === 'matchups') return tradMatchupBody(s, teams);
   if (statsView === 'duels') return tradDuelBody(s, teams);
   if (statsView === 'rounds') return tradRoundsBody(s, teams);
   if (statsView === 'economy') return tradEconomyBody(s, teams);
@@ -1676,9 +1812,9 @@ function aiBody(s, teams) {
       <div class="stats-note">${meta.join(' · ')}</div>
     </div>
     <div class="stats-block stats-ai-kills-block">
-      <div class="section-title">${t('replay.stats.ai.killDifficulty')}<span class="hint">${t('replay.stats.ai.killDifficultySub')}</span></div>
+      <div class="section-title">${t('replay.stats.ai.roundKills')}<span class="hint">${t('replay.stats.ai.roundKillsSub')}</span></div>
       <div id="stats-ai-round-kills"></div>
-      <div class="stats-note">${t('replay.stats.ai.killDifficultyNote')}</div>
+      <div class="stats-note">${t('replay.stats.ai.roundKillsNote')}</div>
     </div>`;
 }
 
@@ -1695,7 +1831,7 @@ function syncStatsSubnav(visible) {
 }
 
 function switchStatsView(view) {
-  if (!['overview', 'duels', 'rounds', 'economy'].includes(view)) return;
+  if (!['overview', 'duels', 'rounds', 'economy', 'matchups'].includes(view)) return;
   statsView = view;
   renderStats();
   const body = $('stats-body');
@@ -1756,13 +1892,28 @@ function killClock(sec) {
   return m ? `${m}:${s.toFixed(1).padStart(4, '0')}` : `${s.toFixed(1)}s`;
 }
 
+/** 贡献带符号：两位小数，避免小额分配被四舍五入成 0.0%。 */
+function signedContributionPct(v) {
+  if (!Number.isFinite(v)) return '—';
+  const pct = Math.round(v * 10000) / 100;
+  if (Math.abs(pct) < 0.005) return '0.00%';
+  return `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`;
+}
+
+function contributionTone(v) {
+  if (!Number.isFinite(v) || Math.abs(v) < 0.00005) return 'zero';
+  return v > 0 ? 'pos' : 'neg';
+}
+
 /**
- * 单回合击杀难度：把这一回合**所有敌人击杀**的「击杀前 2 秒」判断列出来。
+ * 本回合击杀：把这一回合**所有 CT / T 之间的击杀**按时间列出来。
  *
  * 数据就是 AI 回合载荷里的 `kills`（`stats.round_kills_payload` 落盘的那份），
  * 不需要再跑模型：
  *   * `p`      = P(受害者赢) —— 对枪评分读的同一列，也就是「难度」；
- *   * `p_kill` = 1 − p = P(击杀者赢) —— 界面上叫「击杀概率」。
+ *   * `p_kill` = 1 − p = P(击杀者赢) —— 界面上叫「击杀概率」；
+ *   * `contributions` = 这次死亡的回合影响力分摊：死者 −d；所有打伤他的对手
+ *     按原始伤害占比 y/x 分 +d。贡献值跟「平均回合影响力」用的是同一份数。
  *
  * `p.kills[idx] === null` 是"这个回合没算出来"（不是"没有击杀"）；`[]` 才是
  * 真的没有符合条件的击杀（自杀 / C4 / 队友击杀 / 热身都不算）。
@@ -1784,22 +1935,29 @@ function paintAiRoundKills(idx) {
     ? `<div class="ai-kills-context">${roundBits.join('')}</div>` : '';
   const kills = Array.isArray(p.kills) ? p.kills[idx] : null;
   if (kills == null) {
-    host.innerHTML = roundLine + `<div class="stats-empty">${t('replay.stats.ai.killDifficultyNoData')}</div>`;
+    host.innerHTML = roundLine + `<div class="stats-empty">${t('replay.stats.ai.roundKillsNoData')}</div>`;
     return;
   }
   if (!kills.length) {
-    host.innerHTML = roundLine + `<div class="stats-empty">${t('replay.stats.ai.killDifficultyEmpty')}</div>`;
+    host.innerHTML = roundLine + `<div class="stats-empty">${t('replay.stats.ai.roundKillsEmpty')}</div>`;
     return;
   }
   // 名字 / 队伍颜色和上面几张表同源（`statsTeamOrder` 已经排好序，这里只要查表）。
   const meta = new Map();
   for (const team of statsTeamOrder(s)) {
     const cls = statsTeamClass(team);
-    for (const pl of team.rows) meta.set(Number(pl.idx), { name: pl.name, cls });
+    for (const pl of team.rows) meta.set(Number(pl.idx), { player: pl, cls });
   }
   const nameOf = (slot) => {
-    const m = meta.get(Number(slot)) || {};
-    return { text: m.name || `P${Number(slot) + 1}`, cls: m.cls || '' };
+    const n = Number(slot);
+    const hit = meta.get(n);
+    const player = (hit && hit.player) || { idx: n, name: `P${n + 1}`, steamid: '' };
+    return {
+      idx: n,
+      name: player.name || `P${n + 1}`,
+      cls: (hit && hit.cls) || '',
+      player,
+    };
   };
   const ratio = (x) => (x == null ? NaN : Number(x));
   const cards = kills.map((k) => {
@@ -1807,17 +1965,65 @@ function paintAiRoundKills(idx) {
     const v = nameOf(k.v);
     const chance = ratio(k.p_kill);
     const difficulty = ratio(k.p);
-    const chancePct = Number.isFinite(chance) ? chance * 100 : 0;
-    return `<article class="ai-kill-card">
+    const winSwing = ratio(k.win_swing);
+    const damageTotal = ratio(k.damage_total);
+    const difficultyPct = Number.isFinite(difficulty)
+      ? Math.max(0, Math.min(100, difficulty * 100)) : 0;
+    const contributors = (Array.isArray(k.contributions) ? k.contributions : [])
+      .map((c) => ({
+        idx: Number(c.idx),
+        contribution: Number(c.contribution),
+        damage: c.damage == null ? null : Number(c.damage),
+        share: c.share == null ? null : Number(c.share),
+        victim: c.role === 'victim' || Number(c.idx) === Number(k.v),
+      }))
+      .sort((x, y) => Number(x.victim) - Number(y.victim)
+        || (Number(y.contribution) || 0) - (Number(x.contribution) || 0)
+        || x.idx - y.idx);
+    const contribRows = contributors.map((c) => {
+      const who = nameOf(c.idx);
+      const role = c.victim ? t('replay.stats.ai.victim')
+        : c.idx === a.idx ? t('replay.stats.ai.killer') : '';
+      const hasShare = !c.victim && Number.isFinite(c.damage) && Number.isFinite(c.share);
+      const shareText = hasShare ? t('replay.stats.ai.killDamageShare', {
+        damage: Math.round(c.damage),
+        share: `${(c.share * 100).toFixed(1)}%`,
+      }) : '';
+      return `<div class="ai-kill-contrib-row ${who.cls}${c.victim ? ' is-victim' : ''}">
+          ${statsAvatar(who.player, 'ai-kill-contrib-avatar')}
+          <div class="ai-kill-contrib-person">
+            <span class="ai-kill-contrib-name"><span class="ai-kill-contrib-id" title="${escHtml(who.name)}">${escHtml(who.name)}</span>${
+              role ? `<em class="ai-kill-contrib-role">${escHtml(role)}</em>` : ''
+            }</span>
+            ${shareText ? `<span class="ai-kill-contrib-meta">${escHtml(shareText)}</span>` : ''}
+          </div>
+          <strong class="ai-kill-contrib-value ${contributionTone(c.contribution)}">${
+            signedContributionPct(c.contribution)
+          }</strong>
+        </div>`;
+    }).join('');
+    const contrib = contributors.length
+      ? `<div class="ai-kill-contrib-list">${contribRows}</div>`
+      : `<div class="ai-kill-contrib-empty">${t('replay.stats.ai.killContribNoData')}</div>`;
+    return `<article class="ai-kill-card${a.cls ? ` ai-kill-side-${a.cls}` : ''}">
         <div class="ai-kill-top">
-          <span class="ai-kill-time">${killClock(ratio(k.sec))}</span>
-          <span class="ai-kill-duel"><b class="${a.cls}" title="${escHtml(a.text)}">${escHtml(a.text)}</b><svg viewBox="0 0 18 12" aria-hidden="true" focusable="false"><path d="M1 6h15M11 1l5 5-5 5"/></svg><b class="${v.cls}" title="${escHtml(v.text)}">${escHtml(v.text)}</b></span>
+          <span class="ai-kill-time"><span class="sr-only">${t('replay.stats.ai.killTime')} </span>${killClock(ratio(k.sec))}</span>
+          <span class="ai-kill-difficulty"><small>${t('replay.stats.ai.killDifficultyCol')}</small><b>${aiPct(difficulty)}</b></span>
         </div>
-        <div class="ai-kill-scale">
-          <span><small>${t('replay.stats.ai.killChance')}</small><b>${Number.isFinite(chance) ? aiPct(chance) : '—'}</b></span>
-          <span><b>${Number.isFinite(difficulty) ? aiPct(difficulty) : '—'}</b><small>${t('replay.stats.ai.killDifficultyCol')}</small></span>
+        <div class="ai-kill-duel">
+          <b class="${a.cls}" title="${escHtml(a.name)}">${escHtml(a.name)}</b><svg viewBox="0 0 18 12" aria-hidden="true" focusable="false"><path d="M1 6h15M11 1l5 5-5 5"/></svg><b class="${v.cls}" title="${escHtml(v.name)}">${escHtml(v.name)}</b>
         </div>
-        <div class="ai-kill-bar"><i style="width:${Math.max(0, Math.min(100, chancePct))}%"></i></div>
+        <div class="ai-kill-facts">
+          <span><small>${t('replay.stats.ai.killChance')}</small><b>${aiPct(chance)}</b></span>
+          <span><small>${t('replay.stats.ai.killWinSwing')}</small><b class="${contributionTone(winSwing)}">${signedContributionPct(winSwing)}</b></span>
+        </div>
+        <div class="ai-kill-bar" aria-hidden="true"><i style="width:${difficultyPct}%"></i></div>
+        <div class="ai-kill-contrib">
+          <div class="ai-kill-contrib-head" title="${escHtml(t('replay.stats.ai.killContribHint'))}"><span>${t('replay.stats.ai.killContrib')}</span><small>${
+            Number.isFinite(damageTotal) ? t('replay.stats.ai.killDamageTotal', { n: Math.round(damageTotal) }) : ''
+          }</small></div>
+          ${contrib}
+        </div>
       </article>`;
   }).join('');
   host.innerHTML = roundLine + `<div class="ai-kill-list">${cards}</div>`;
@@ -3996,6 +4202,15 @@ function bindEvents() {
     if (e.target.closest('[data-stats-summary-toggle]')) {
       statsSummaryExpanded = !statsSummaryExpanded;
       rerenderStatsView('[data-stats-summary-toggle]');
+      return;
+    }
+    const matchupMode = e.target.closest('[data-matchup-mode]');
+    if (matchupMode) {
+      const next = matchupMode.dataset.matchupMode;
+      if (STATS_MATCHUP_MODES.includes(next) && next !== statsMatchupMode) {
+        statsMatchupMode = next;
+        rerenderStatsView(`[data-matchup-mode="${next}"]`);
+      }
       return;
     }
     if (e.target.closest('#stats-ai-retry')) loadAiStats(true);

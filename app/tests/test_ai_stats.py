@@ -86,10 +86,16 @@ def close(a, b, tol=1e-6) -> bool:
 #               前一个点 win_T[112] = 1-0.2 = 0.8               Δ=+0.20
 #               玩家 5（T，击杀者）+0.20；玩家 1（CT，死者）-0.20
 #
-#   回合影响力 = 击杀之和 + 死亡之和（再按回合数平均）
-#       玩家 0：+0.30        玩家 5：+0.20 - 0.30 = -0.10
-#       玩家 1：-0.20        其余人：0
-#       十个人加起来 = 0
+#   回合影响力 = 按每次死亡把 d 分给死者 −d、对手按原始伤害占比 +d
+#       击杀 1：d=.30，玩家 5 受到对手 0 的 30 + 对手 2 的 90 = 120（>100）；
+#               队友 6 的 80 与自伤 10 不算
+#               玩家 0：+.075，玩家 2：+.225，玩家 5：-.30
+#       击杀 2：d=.20，玩家 1 受到对手 5 的 20 + 对手 6 的 30 + 对手 7 的 50 = 100；
+#               队友 3 的 40 不算；阵亡后 t=120 的 100 也不算
+#               玩家 5：+.04，玩家 6：+.06，玩家 7：+.10，玩家 1：-.20
+#       合计：玩家 0 +.075，玩家 1 -.20，玩家 2 +.225，玩家 5 -.26，
+#             玩家 6 +.06，玩家 7 +.10，其余人 0；十个人加起来 = 0
+#       平均击杀影响力仍是旧口径：玩家 0 .30，玩家 5 .20
 #
 #   next_death[t][0] 全是 0.1；next_kill[t][0] 全是 0.3
 #   玩家 3 在第 5 个采样点（tick 64）之后死了 → 他只有 4 个"活着的采样点"
@@ -130,7 +136,22 @@ def fixture():
             {"t": 113, "a": 5, "v": 1, "w": 1, "hs": False, "dmg": 100},
             {"t": 48, "a": 2, "v": 2, "w": 1},          # 自杀：不算
             {"t": 48, "a": 0, "v": 1, "w": 1},          # 队友击杀：不算
-        ], "damage": []},
+        ], "damage": [
+            # 击杀 1 的受害者 5：对手 0 和 2 的原始伤害合计 120（不截断 100）。
+            {"t": 30, "a": 0, "v": 5, "hp": 30, "w": 1},
+            {"t": 40, "a": 2, "v": 5, "hp": 90, "w": 1},
+            # 队友伤害 / 自伤不能进 x。
+            {"t": 35, "a": 6, "v": 5, "hp": 80, "w": 1},
+            {"t": 40, "a": 5, "v": 5, "hp": 10, "w": 1},
+            # 击杀 2 的受害者 1：三个对手分别打了 20 / 30 / 50，合计 100。
+            {"t": 70, "a": 5, "v": 1, "hp": 20, "w": 1},
+            {"t": 80, "a": 6, "v": 1, "hp": 30, "w": 1},
+            {"t": 90, "a": 7, "v": 1, "hp": 50, "w": 1},
+            # 队友伤害不算。
+            {"t": 100, "a": 3, "v": 1, "hp": 40, "w": 1},
+            # 玩家 1 已经在 t=113 阵亡，阵亡后的伤害不能再参与这一死亡。
+            {"t": 120, "a": 8, "v": 1, "hp": 100, "w": 1},
+        ]},
     }
     return tensors, rnd, spatial
 
@@ -171,11 +192,13 @@ def test_probes() -> None:
 
 
 def test_round_kills_payload() -> None:
-    print("\n逐击杀记录（回放页「单回合击杀难度」）")
-    tensors, rnd, _ = fixture()
+    print("\n逐击杀记录（回放页「本回合击杀」）")
+    tensors, rnd, spatial = fixture()
     probes = st.kill_probes(tensors, rnd)
     _with_p(probes, [0.1, 0.75])
-    kills = st.round_kills_payload(probes)
+    out = st.build_round_stats(tensors, rnd, np.arange(tensors.ticks.size),
+                               spatial, probes)
+    kills = st.round_kills_payload(probes, out["kill_contributions"])
     check("一枪一条（自杀 / 队友击杀在 duel_kills 就滤掉了）", len(kills) == 2,
           str(kills))
     check("击杀者 / 受害者 / tick 原样带出去",
@@ -187,6 +210,45 @@ def test_round_kills_payload() -> None:
           close(kills[0]["p_kill"], 0.9), str(kills[0]))
     check("sec 是回合内秒数", close(kills[0]["sec"], 0.75), str(kills[0]))
 
+    def by_idx(row):
+        return {int(c["idx"]): c for c in row["contributions"]}
+
+    k1, k2 = kills
+    k1c, k2c = by_idx(k1), by_idx(k2)
+    check("击杀 1：d=.30，对手对死者的伤害总和 x=120（不截断 100）",
+          close(k1["win_swing"], 0.30) and close(k1["damage_total"], 120.0),
+          f"{k1.get('win_swing')} / {k1.get('damage_total')}")
+    check("击杀 1：对手 0 伤害 30、对手 2 伤害 90，按 y/x 分 +d",
+          close(k1c[0]["contribution"], 0.075)
+          and close(k1c[0]["damage"], 30.0)
+          and close(k1c[0]["share"], 0.25)
+          and close(k1c[2]["contribution"], 0.225)
+          and close(k1c[2]["damage"], 90.0)
+          and close(k1c[2]["share"], 0.75),
+          str(k1c))
+    check("击杀 1：死者拿 -d，且不在贡献里混入队友 / 自伤",
+          close(k1c[5]["contribution"], -0.30) and k1c[5]["role"] == "victim"
+          and k1c[5]["damage"] is None and k1c[5]["share"] is None
+          and sorted(k1c) == [0, 2, 5],
+          str(k1c))
+    check("击杀 1：一条死亡的所有贡献相加 = 0",
+          abs(sum(c["contribution"] for c in k1["contributions"])) < 1e-9,
+          str(k1["contributions"]))
+    check("击杀 2：d=.20，x=100（队友伤害与阵亡后的伤害不算）",
+          close(k2["win_swing"], 0.20) and close(k2["damage_total"], 100.0),
+          f"{k2.get('win_swing')} / {k2.get('damage_total')}")
+    check("击杀 2：三个对手按 20/30/50 分到 +.04/+.06/+.10",
+          close(k2c[5]["contribution"], 0.04) and close(k2c[5]["share"], 0.2)
+          and close(k2c[6]["contribution"], 0.06) and close(k2c[6]["share"], 0.3)
+          and close(k2c[7]["contribution"], 0.10) and close(k2c[7]["share"], 0.5),
+          str(k2c))
+    check("击杀 2：死者 1 拿 -.20，队友 / 阵亡后伤害的人都未列入贡献",
+          close(k2c[1]["contribution"], -0.20)
+          and sorted(k2c) == [1, 5, 6, 7], str(k2c))
+    check("击杀 2：一条死亡的所有贡献相加 = 0",
+          abs(sum(c["contribution"] for c in k2["contributions"])) < 1e-9,
+          str(k2["contributions"]))
+
     bare = [dict(q) for q in probes]
     for q in bare:
         q.pop("p", None)
@@ -194,6 +256,8 @@ def test_round_kills_payload() -> None:
     check("没有窗口的击杀：p / p_kill 是 None（不是 0，0 的意思是必进）",
           no_window[0]["p"] is None and no_window[0]["p_kill"] is None,
           str(no_window[0]))
+    check("不传分摊明细时仍能只生成难度字段（兼容旧调用）",
+          "contributions" not in no_window[0], str(no_window[0]))
 
 
 def test_round_stats() -> None:
@@ -216,19 +280,31 @@ def test_round_stats() -> None:
     check("击杀者和死者的绝对值相等（一次对枪只算一个 Δ）",
           close(rows[0]["kill_sum"], -rows[5]["death_sum"]),
           f"{rows[0]['kill_sum']} / {rows[5]['death_sum']}")
-    check("回合影响力 = 击杀 + 死亡（玩家 0 = +0.30）",
-          close(rows[0]["round_impact"], 0.30), str(rows[0]["round_impact"]))
-    check("又杀又死的人两个数相加（玩家 5 = +0.20 - 0.30）",
-          close(rows[5]["round_impact"], -0.10), str(rows[5]["round_impact"]))
-    check("只死没杀的人就是负的（玩家 1 = -0.20）",
+    check("回合影响力按伤害分：玩家 0 从 +.30 变成 +.075（30/120）",
+          close(rows[0]["round_impact"], 0.075), str(rows[0]["round_impact"]))
+    check("没击杀但打了 90 伤害的对手 2 分到 +.225",
+          close(rows[2]["round_impact"], 0.225), str(rows[2]["round_impact"]))
+    check("又死又杀的人按两份贡献相加（玩家 5 = -.30 + .04 = -.26）",
+          close(rows[5]["round_impact"], -0.26), str(rows[5]["round_impact"]))
+    check("只死没杀的人就是负的（玩家 1 = -.20）",
           close(rows[1]["round_impact"], -0.20), str(rows[1]["round_impact"]))
-    check("没交火的人 = 0（不看谁还活着）",
-          all(close(rows[p]["round_impact"], 0.0)
-              for p in (2, 3, 4, 6, 7, 8, 9)),
-          str([rows[p]["round_impact"] for p in (2, 3, 4, 6, 7, 8, 9)]))
+    check("伤害贡献也分给所有同队对手（玩家 6 += .06，玩家 7 += .10）",
+          close(rows[6]["round_impact"], 0.06)
+          and close(rows[7]["round_impact"], 0.10),
+          str([rows[6]["round_impact"], rows[7]["round_impact"]]))
+    check("没有造成伤害也没有死亡的人 = 0（3 / 4 / 8 / 9）",
+          all(close(rows[p]["round_impact"], 0.0) for p in (3, 4, 8, 9)),
+          str([rows[p]["round_impact"] for p in (3, 4, 8, 9)]))
     check("十个人的回合影响力加起来是 0",
           abs(sum(r["round_impact"] for r in out["players"])) < 1e-9,
           str(sum(r["round_impact"] for r in out["players"])))
+    check("平均击杀影响力仍保留旧口径：玩家 0 的 kill_sum / kill_n 还是 +.30 / 1",
+          close(rows[0]["kill_sum"], 0.30) and rows[0]["kill_n"] == 1,
+          str(rows[0]))
+    check("build_round_stats 同时给出逐击杀贡献，和 player 行同一次计算",
+          len(out["kill_contributions"]) == 2
+          and close(out["kill_contributions"][0]["win_swing"], 0.30),
+          str(out.get("kill_contributions")))
 
     check("站位死亡风险：活着的 8 个采样点各 0.1",
           close(rows[0]["risk_sum"], 0.8) and rows[0]["risk_n"] == 8,
@@ -299,18 +375,37 @@ def test_win_at_boundaries() -> None:
     rows = {r["idx"]: r for r in out["players"]}
     check("t=0：没有前一个采样点 → 先验 0.5（.7 - .5 = +.2）",
           close(rows[0]["kill_sum"], 0.2), str(rows[0]["kill_sum"]))
-    check("t=16 正好是采样点 → 那一帧算「事后」（.5 - .7 = -.2）",
+    check("t=16 正好是采样点 → 击杀影响力的原始 Δ 仍是 -.2",
           close(rows[1]["kill_sum"], -0.2), str(rows[1]["kill_sum"]))
     check("t=49 在采样轴之后 → 按真实胜负补（CT 赢：1.0 - .9 = +.1）",
           close(rows[2]["kill_sum"], 0.1), str(rows[2]["kill_sum"]))
-    check("死者的符号反过来（-0.2 / +0.2 / -0.1）",
+    check("t=16 的负 Δ 在回合影响力里截到 0（击杀者 / 死者都不吃负贡献）",
+          close(rows[1]["round_impact"], 0.0)
+          and close(rows[6]["round_impact"], 0.0),
+          str([rows[1]["round_impact"], rows[6]["round_impact"]]))
+    check("正向的 d 仍按死者 −d、击杀者 +d（玩家 5=-.2，玩家 7=-.1）",
           close(rows[5]["round_impact"], -0.2)
-          and close(rows[6]["round_impact"], 0.2)
           and close(rows[7]["round_impact"], -0.1),
-          str([rows[p]["round_impact"] for p in (5, 6, 7)]))
+          str([rows[p]["round_impact"] for p in (5, 7)]))
     check("加起来还是 0",
           abs(sum(r["round_impact"] for r in out["players"])) < 1e-9,
           str(sum(r["round_impact"] for r in out["players"])))
+    fallback = out["kill_contributions"][0]
+    by_idx = {c["idx"]: c for c in fallback["contributions"]}
+    check("没有对手伤害记录时整份 +d 兜底给击杀者（玩家 0 的 +.2）",
+          close(fallback["win_swing"], 0.2)
+          and close(by_idx[0]["contribution"], 0.2)
+          and close(by_idx[5]["contribution"], -0.2)
+          and by_idx[0]["damage"] is None and by_idx[0]["share"] is None,
+          str(fallback))
+    clamped = out["kill_contributions"][1]
+    clamped_by_idx = {c["idx"]: c for c in clamped["contributions"]}
+    check("d = max(0, Δ)：负数截为 0，且这条死亡的每个贡献都是 0",
+          close(clamped["win_swing"], 0.0)
+          and all(close(c["contribution"], 0.0) for c in clamped["contributions"])
+          and close(clamped_by_idx[1]["contribution"], 0.0)
+          and close(clamped_by_idx[6]["contribution"], 0.0),
+          str(clamped))
 
 
 def test_aggregate() -> None:
@@ -324,21 +419,24 @@ def test_aggregate() -> None:
     agg = st.aggregate([one])
     p0 = agg["players"][0]
     check("平均击杀影响力 = 0.30 / 1", close(p0["kill_impact"], 0.3), str(p0))
-    check("平均回合影响力 = 0.30 / 1 回合", close(p0["round_impact"], 0.30),
+    check("平均回合影响力 = 伤害分摊后的 .075 / 1 回合", close(p0["round_impact"], 0.075),
           str(p0["round_impact"]))
     check("站位死亡风险 = 0.8 / 8 = 0.1", close(p0["death_risk"], 0.1))
     check("站位击杀率 = 2.4 / 8 = 0.3", close(p0["kill_rate"], 0.3))
     check("对枪评分 = 0.1 / 1", close(p0["duel_score"], 0.1))
-    check("每回合明细跟着走", len(p0["per_round"]) == 1
-          and close(p0["per_round"][0]["kill_impact"], 0.3))
+    check("每回合明细跟着走（击杀影响力 .30 / 回合影响力 .075）",
+          len(p0["per_round"]) == 1
+          and close(p0["per_round"][0]["kill_impact"], 0.3)
+          and close(p0["per_round"][0]["round_impact"], 0.075))
     check("原始求和留给跨场聚合", close(p0["totals"]["kill_sum"], 0.3)
-          and close(p0["totals"]["round_sum"], 0.30), str(p0["totals"]))
+          and close(p0["totals"]["round_sum"], 0.075)
+          and close(p0["totals"]["impact_sum"], 0.075), str(p0["totals"]))
 
     # 三个同样的回合 —— 平均回合影响力必须是"总和 / 3"，
     # 不是把每回合的平均值再平均
     two = st.aggregate([one, one, one])
     p0b = two["players"][0]
-    check("三个回合的回合影响力 = 总和 / 3", close(p0b["round_impact"], 0.30),
+    check("三个回合的回合影响力 = 总和 / 3", close(p0b["round_impact"], 0.075),
           str(p0b["round_impact"]))
     three = st.aggregate([one, one, one])
     check("回合数累加", three["players"][0]["rounds"] == 3)

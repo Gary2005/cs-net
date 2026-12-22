@@ -2,7 +2,8 @@
    cs-net · 比赛统计弹窗
 
    这一层在 theme.css 之后加载，只接管统计弹窗。视觉主角是「选手 × 回合」
-   折线图：深色舞台 + 十个固定色 + 圆形头像选择器。整场汇总才保留表格。
+   折线图：深色舞台 + 十个固定色 + 圆形头像选择器。保留的表格只有整场汇总
+   和对位矩阵两张：前者查合计，后者查两个人之间的击杀归属。
    ══════════════════════════════════════════════════════════════════════════ */
 
 .sr-only {
@@ -878,7 +879,7 @@
 .stats-body .stats-ai tbody tr:not(.team-row):hover td { background: rgba(255, 255, 255, 0.035); }
 .stats-body .stats-ai tbody tr:last-child td { border-bottom: 0; }
 
-/* ── AI 单回合击杀难度（卡片，不是表格）──────────────────────────────── */
+/* ── AI 本回合击杀（卡片：难度 + 本次死亡的贡献归属）──────────────────── */
 
 .ai-kills-context {
   display: flex;
@@ -897,22 +898,298 @@
   font-weight: 600;
 }
 .ai-kills-result { color: var(--t2); }
-.ai-kill-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 10px; }
-.ai-kill-card { padding: 13px 14px 12px; border: 1px solid var(--rule); border-radius: 11px; background: #0c0f14; }
+.ai-kill-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+  gap: 12px;
+}
+.ai-kill-card {
+  --kill-side: var(--rule-strong);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 15px 13px;
+  border: 1px solid var(--rule);
+  border-radius: 13px;
+  background: #0b0e13;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+.ai-kill-card::before {
+  position: absolute;
+  top: 0;
+  left: 15px;
+  width: 42px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--kill-side);
+  content: "";
+}
+.ai-kill-side-ct { --kill-side: var(--ct); }
+.ai-kill-side-t { --kill-side: var(--tt); }
 .ai-kill-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.ai-kill-time { color: var(--t3); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
-.ai-kill-duel { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; }
-.ai-kill-duel b { max-width: 125px; overflow: hidden; color: var(--t1); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-time {
+  padding: 2px 6px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  color: var(--t3);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.ai-kill-difficulty { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.ai-kill-difficulty small { color: var(--t3); font-size: 10.5px; }
+.ai-kill-difficulty b {
+  color: var(--stat-teal);
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  line-height: 1;
+}
+.ai-kill-duel { display: flex; align-items: center; gap: 7px; min-width: 0; margin-top: 11px; font-size: 13.5px; }
+.ai-kill-duel b { max-width: 165px; overflow: hidden; color: var(--t1); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .ai-kill-duel b.ct { color: var(--ct); }
 .ai-kill-duel b.t { color: var(--tt); }
 .ai-kill-duel svg { flex: none; width: 18px; height: 12px; fill: none; stroke: var(--t3); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.ai-kill-scale { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 12px; }
-.ai-kill-scale span { display: inline-flex; align-items: baseline; gap: 6px; color: var(--t3); white-space: nowrap; }
-.ai-kill-scale small { font-size: 10.5px; }
-.ai-kill-scale b { color: var(--t1); font-family: var(--mono); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; }
-.ai-kill-scale span:last-child b { color: var(--stat-teal); }
+.ai-kill-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 18px; margin-top: 9px; color: var(--t3); }
+.ai-kill-facts span { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.ai-kill-facts small { font-size: 10.5px; }
+.ai-kill-facts b { color: var(--t2); font-family: var(--mono); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ai-kill-bar { height: 3px; margin-top: 9px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, 0.08); }
-.ai-kill-bar i { display: block; height: 100%; border-radius: 2px; background: var(--stat-teal); opacity: 0.85; }
+.ai-kill-bar i { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, rgba(120, 214, 197, 0.5), var(--stat-teal)); opacity: 0.9; }
+
+.ai-kill-contrib { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--rule); }
+.ai-kill-contrib-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; color: var(--t3); font-size: 10.5px; }
+.ai-kill-contrib-head small { color: var(--t3); font-family: var(--mono); font-size: 10px; white-space: nowrap; }
+.ai-kill-contrib-list { display: flex; flex-direction: column; gap: 4px; }
+.ai-kill-contrib-row {
+  --contrib-accent: var(--rule-strong);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.024);
+}
+.ai-kill-contrib-row.ct { --contrib-accent: var(--ct); }
+.ai-kill-contrib-row.t { --contrib-accent: var(--tt); }
+.ai-kill-contrib-row.is-victim { border-color: rgba(229, 100, 91, 0.13); background: rgba(229, 100, 91, 0.065); }
+.ai-kill-contrib-avatar { --sr-avatar-size: 28px; box-shadow: inset 0 0 0 1px var(--rule-strong), 0 0 0 1px var(--contrib-accent); }
+.ai-kill-contrib-person { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.ai-kill-contrib-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ai-kill-contrib-id { overflow: hidden; color: var(--t1); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-contrib-row.ct .ai-kill-contrib-id { color: var(--ct); }
+.ai-kill-contrib-row.t .ai-kill-contrib-id { color: var(--tt); }
+.ai-kill-contrib-role {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--t2);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.55;
+}
+.ai-kill-contrib-row:not(.is-victim) .ai-kill-contrib-role { background: rgba(120, 214, 197, 0.1); color: var(--stat-teal); }
+.ai-kill-contrib-row.is-victim .ai-kill-contrib-role { background: rgba(229, 100, 91, 0.14); color: var(--bad); }
+.ai-kill-contrib-meta { overflow: hidden; color: var(--t3); font-size: 10px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-contrib-value {
+  flex: none;
+  min-width: 64px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+.ai-kill-contrib-value.pos, .ai-kill-facts b.pos { color: var(--ok); }
+.ai-kill-contrib-value.neg, .ai-kill-facts b.neg { color: var(--bad); }
+.ai-kill-contrib-value.zero, .ai-kill-facts b.zero { color: var(--t3); }
+.ai-kill-contrib-empty { color: var(--t3); font-size: 11px; }
+
+/* ── 对位矩阵：行方击杀 : 列方击杀 ─────────────────────────────────────── */
+/*
+   一块 5×5 的「谁杀谁」表。数字本身就是主角：行方击杀用暖金，列方击杀用
+   冷蓝（与左右队的 CT/T 颜色解耦，图例写明，避免把「被谁杀」读成站边）。
+   两人之间的数字是转置读取的，不单独存死亡矩阵，所以任何一格都能直接互证。
+*/
+
+.stats-matchup-head { align-items: center; }
+.matchup-modes {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: #11151b;
+}
+.matchup-mode {
+  min-height: 31px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--t3);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.matchup-mode:hover { background: rgba(255, 255, 255, 0.04); color: var(--t1); }
+.matchup-mode.active {
+  background: #222832;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: var(--t1);
+  font-weight: 600;
+}
+.matchup-mode:focus-visible { outline: 2px solid rgba(184, 177, 255, 0.7); outline-offset: 2px; }
+
+.matchup-panel {
+  --matchup-kill: #e7b66a;
+  --matchup-death: #7eaeed;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #0c0f14;
+}
+.matchup-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 17px;
+  border-bottom: 1px solid var(--rule);
+  background: #10141a;
+}
+.matchup-axis { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; }
+.matchup-axis-team {
+  --team-accent: var(--t3);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--t1);
+  font-size: 12px;
+  font-weight: 600;
+}
+.matchup-axis-team.ct { --team-accent: var(--ct); }
+.matchup-axis-team.t { --team-accent: var(--tt); }
+.matchup-axis-team i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--team-accent); }
+.matchup-axis-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.matchup-axis-team small {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--t3);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.matchup-axis-arrow { color: var(--t3); font-family: var(--mono); font-size: 12px; }
+.matchup-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--t3); font-size: 11.5px; }
+.matchup-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.matchup-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.matchup-swatch.kill { background: var(--matchup-kill); }
+.matchup-swatch.death { background: var(--matchup-death); }
+
+.matchup-scroll { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
+.stats-body .stats-matchup-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 12.5px;
+}
+.stats-body .stats-matchup-table th,
+.stats-body .stats-matchup-table td {
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+}
+.stats-body .stats-matchup-table thead th { background: #141920; color: var(--t2); font-weight: 500; }
+.stats-body .stats-matchup-table thead th:not(.matchup-corner) {
+  padding: 11px 10px 12px;
+  font-size: 11.5px;
+  text-align: center;
+}
+.stats-body .stats-matchup-table th.matchup-corner {
+  width: 196px;
+  padding: 11px 14px 12px 17px;
+  color: var(--t3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-align: left;
+}
+.matchup-corner-key { white-space: nowrap; }
+.matchup-player-head { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.matchup-player-col .matchup-player-head { justify-content: center; }
+.matchup-player-name {
+  overflow: hidden;
+  color: var(--t1);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stats-matchup-avatar { --sr-avatar-size: 26px; }
+.stats-body .stats-matchup-table .matchup-player-col .stats-matchup-avatar { box-shadow: inset 0 0 0 1px var(--rule-strong); }
+
+.stats-body .stats-matchup-table th.matchup-player-row {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 196px;
+  padding: 11px 14px 11px 17px;
+  background: #0c0f14;
+  box-shadow: 1px 0 0 var(--rule);
+  text-align: left;
+}
+.stats-body .stats-matchup-table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.012); }
+.stats-body .stats-matchup-table tbody tr:hover td { background: rgba(255, 255, 255, 0.035); }
+.stats-body .stats-matchup-table tbody tr:hover th.matchup-player-row { background: #151a21; }
+.stats-body .stats-matchup-table tbody tr:last-child th,
+.stats-body .stats-matchup-table tbody tr:last-child td { border-bottom: 0; }
+.stats-body .stats-matchup-table td.matchup-cell { padding: 10px 8px; text-align: center; }
+.matchup-cell-score {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  min-width: 88px;
+  padding: 4px 10px 3px;
+}
+.matchup-kill,
+.matchup-death {
+  min-width: 1ch;
+  font-family: "Bahnschrift", "DIN Alternate", var(--font);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1;
+  text-align: center;
+}
+.matchup-kill { color: var(--matchup-kill); }
+.matchup-death { color: var(--matchup-death); }
+.matchup-sep { color: var(--t3); font-size: 13px; line-height: 1; }
+.matchup-cell.is-zero .matchup-kill,
+.matchup-cell.is-zero .matchup-death { color: var(--t3); font-weight: 500; }
+.stats-matchup-note { margin-top: 11px; }
 
 /* ── 窗口较窄时：先保住图表的可读宽度，其余信息分层换行 ──────────────── */
 
@@ -936,7 +1213,7 @@
   .stats-tab { margin-right: 18px; padding: 9px 1px 10px; font-size: 13px; }
   .stats-subtabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     width: 100%;
     margin: 7px 0 10px;
   }
@@ -978,6 +1255,11 @@
   .stats-body .stats-summary-full thead th:first-child, .stats-body .stats-summary-full td:first-child { min-width: 150px; }
   .stats-name-wrap { max-width: 140px; }
   .stats-expand-toggle { padding: 5px 8px; font-size: 11.5px; }
+  .stats-matchup-head { align-items: flex-start; gap: 10px; }
+  .matchup-modes { max-width: 100%; overflow-x: auto; }
+  .matchup-mode { min-height: 29px; padding: 5px 9px; font-size: 11.5px; }
+  .matchup-meta { padding: 10px 12px; }
+  .matchup-legend { font-size: 10.5px; }
 }
 
 @media (max-width: 480px) {

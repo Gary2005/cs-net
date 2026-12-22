@@ -5,15 +5,16 @@
  * 数据正确性归 test_stats.py / app/tests/test_ai_stats.py 管；这里只验证用户
  * 看得见、点得到的东西：
  *
- *   * 顶部是传统数据 / AI 数据页签；传统数据的四个子视图排在下方，不是同一排
+ *   * 顶部是传统数据 / AI 数据页签；传统数据的五个子视图排在下方，不是同一排
  *   * 概览：比分舞台、三名本场领先、两队名单；默认视图里没有表格；队名优先用
  *     Demo 库批次里的真实名字
  *   * 回合走势：每个选手一个固定色 + 圆形头像；点选 / 再点隐藏 / 多选 / 清空；
  *     指标按组切换，下拉框只列当前组；纵轴按当前已选选手的数值自动取整；
  *     悬浮列表按当前数值从高到低排；点击图上某个回合 / 用键盘浏览也能跳到回放
  *   * 经济：两队分类卡 + 经济柱状图 + 选手装备折线；不再有单回合装备表
- *   * 整场汇总：确实是唯一一张传统数据表；核心 13 列 + 按需展开九列进阶指标
- *   * AI：回合走势 + AI 整场汇总 + 非表格的逐击杀难度卡片（冷启动时只验进度）
+ *   * 对位：两队 5×5 击杀矩阵，全部击杀 / 首杀 / AWP 击杀三种口径可切换
+ *   * 整场汇总：核心 13 列 + 按需展开九列进阶指标
+ *   * AI：回合走势 + AI 整场汇总 + 非表格的「本回合击杀」卡片（难度 + 逐人贡献；冷启动时只验进度）
  *   * 三条关闭路径、切换页签保留视图、全程没有 JS 异常
  *
  * 用法：
@@ -65,6 +66,14 @@ const check = (name, ok, detail = '') => {
   else { failed++; console.log(`  FAIL ${name}${detail ? '   ' + detail : ''}`); }
 };
 
+// 和 main.js 的 signedContributionPct 同一格式：贡献用带符号的两位小数百分比。
+const fmtContribution = (v) => {
+  if (!Number.isFinite(v)) return '—';
+  const pct = Math.round(v * 10000) / 100;
+  if (Math.abs(pct) < 0.005) return '0.00%';
+  return `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`;
+};
+
 // ── 先让服务端把这场比赛建起来，并量一遍接口形状 ─────────────────────────
 const postJson = async (path, body) => {
   const r = await fetch(BASE + path, {
@@ -103,6 +112,12 @@ check('/api/stats 带每回合经济分类（两队、五档之一）',
   && stats.economy.rounds.length === nRounds
   && stats.economy.rounds.every((r) => r.teams.length === 2
     && r.teams.every((t) => stats.economy.buy_types.includes(t.buy_type))));
+check('/api/stats 带对位矩阵：all / first / awp 三份 n×n 矩阵 + awp_ok',
+  ['all', 'first', 'awp'].every((mode) =>
+    Array.isArray(stats.matchups?.[mode])
+    && stats.matchups[mode].length === nPlayers
+    && stats.matchups[mode].every((row) => Array.isArray(row) && row.length === nPlayers))
+  && typeof stats.matchups?.awp_ok === 'boolean');
 
 // 默认选中：每队评分最高（并列看 ADR，再看下标）—— 和 main.js 的种子规则一致。
 const defaultSelected = stats.teams.map((team) => [...team.players]
@@ -295,11 +310,11 @@ const overview = await evaluate(`(() => {
 check('两个顶层页签：传统数据 / AI 数据',
   JSON.stringify(overview.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
   JSON.stringify(overview.tabs));
-check('第二层视图按阅读顺序：概览 / 回合走势 / 经济 / 整场汇总',
+check('第二层视图按阅读顺序：概览 / 回合走势 / 经济 / 对位 / 整场汇总',
   overview.subtabHidden === false && overview.active === '概览'
-  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '回合走势', '经济', '整场汇总']),
+  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '回合走势', '经济', '对位', '整场汇总']),
   JSON.stringify({ hidden: overview.subtabHidden, active: overview.active, tabs: overview.subtabs }));
-check('四个子视图排在顶层页签下方并左对齐，不再和传统数据 / AI 数据并排',
+check('五个子视图排在顶层页签下方并左对齐，不再和传统数据 / AI 数据并排',
   overview.nav.subtabsTop >= overview.nav.tabsBottom - 0.5
   && Math.abs(overview.nav.subtabsLeft - overview.nav.tabsLeft) <= 2
   && overview.nav.subtabsWidth > 0,
@@ -628,7 +643,128 @@ check('点经济柱状图的一列 → 跳回放 + 弹窗不关 + 高亮换到�
     && Number(document.querySelector('.econ-round.active')?.dataset.roundCol) === ${econJump}
     && document.querySelector('.stats-subtab.active')?.dataset.statsView === 'economy'`));
 
-// ── 整场汇总：唯一保留的传统数据表 ─────────────────────────────────────────
+// ── 对位：行选手击杀 : 列选手击杀（全部 / 首杀 / AWP）────────────────────────
+const matchupRosters = stats.teams.map((team) => [...team.players]
+  .map((i) => byIdx.get(Number(i)))
+  .filter(Boolean)
+  .sort((a, b) => Number(b.kills) - Number(a.kills)
+    || Number(b.adr) - Number(a.adr) || Number(a.idx) - Number(b.idx)));
+const expectedMatchup = (mode) => {
+  const grid = stats.matchups[mode];
+  return matchupRosters[0].flatMap((r) => matchupRosters[1].map((c) => ({
+    row: Number(r.idx), col: Number(c.idx),
+    kill: Number(grid[r.idx]?.[c.idx]) || 0,
+    death: Number(grid[c.idx]?.[r.idx]) || 0,
+  })));
+};
+const readMatchupUi = () => evaluate(`(() => {
+  const body = document.getElementById('stats-body');
+  const table = body.querySelector('.stats-matchup-table');
+  if (!table) return null;
+  const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  return {
+    activeTab: norm(document.querySelector('.stats-subtab.active')?.textContent),
+    title: norm(body.querySelector('.stats-matchups-block .section-title')?.textContent),
+    modes: [...body.querySelectorAll('.matchup-mode')].map((b) => ({
+      text: norm(b.textContent), pressed: b.getAttribute('aria-pressed'),
+      active: b.classList.contains('active'),
+    })),
+    rowIds: [...table.querySelectorAll('tbody th.matchup-player-row')]
+      .map((th) => Number(th.dataset.matchupRow)),
+    colIds: [...table.querySelectorAll('thead th.matchup-player-col')]
+      .map((th) => Number(th.dataset.matchupCol)),
+    rowNames: [...table.querySelectorAll('tbody th.matchup-player-row .matchup-player-name')]
+      .map((el) => norm(el.textContent)),
+    colNames: [...table.querySelectorAll('thead th.matchup-player-col .matchup-player-name')]
+      .map((el) => norm(el.textContent)),
+    cells: [...table.querySelectorAll('tbody td.matchup-cell')].map((td) => {
+      return {
+        row: Number(td.dataset.matchupRow), col: Number(td.dataset.matchupCol),
+        kill: Number(td.querySelector('.matchup-kill')?.textContent),
+        death: Number(td.querySelector('.matchup-death')?.textContent),
+        title: norm(td.title), aria: norm(td.getAttribute('aria-label')),
+      };
+    }),
+    modeGroupLabel: body.querySelector('.matchup-modes')?.getAttribute('aria-label') || '',
+    axis: [...body.querySelectorAll('.matchup-axis-team .matchup-axis-name')]
+      .map((el) => norm(el.textContent)),
+    legend: [...body.querySelectorAll('.matchup-legend-item')].map((el) => norm(el.textContent)),
+    caption: norm(table.querySelector('caption')?.textContent),
+    note: norm(body.querySelector('.stats-matchup-note')?.textContent),
+    tables: body.querySelectorAll('table').length,
+    avatars: table.querySelectorAll('.stats-matchup-avatar').length,
+    rowClasses: [...table.querySelectorAll('tbody th.matchup-player-row')]
+      .map((th) => th.className),
+  };
+})()`);
+
+await click('.stats-subtab[data-stats-view="matchups"]');
+const matchupsShown = await waitFor(`!!document.querySelector('#stats-body .stats-matchup-table')`);
+check('切到「对位」渲染出 5×5 击杀矩阵', matchupsShown);
+await sleep(250);
+await evaluate(`document.getElementById('stats-body').scrollTop = 0`);
+await screenshot(shotFor('_matchups_all'));
+const matchupAllUi = await readMatchupUi();
+const allCells = expectedMatchup('all');
+check('对位表按分数排序：行为队 A、列为队 B，5×5 共 25 格，都有头像和可访问名称',
+  matchupAllUi?.activeTab === '对位'
+  && matchupAllUi.tables === 1 && matchupAllUi.modeGroupLabel === '对位类型'
+  && JSON.stringify(matchupAllUi.rowIds) === JSON.stringify(matchupRosters[0].map((p) => Number(p.idx)))
+  && JSON.stringify(matchupAllUi.colIds) === JSON.stringify(matchupRosters[1].map((p) => Number(p.idx)))
+  && JSON.stringify(matchupAllUi.rowNames) === JSON.stringify(matchupRosters[0].map((p) => p.name))
+  && JSON.stringify(matchupAllUi.colNames) === JSON.stringify(matchupRosters[1].map((p) => p.name))
+  && matchupAllUi.cells.length === 25 && matchupAllUi.avatars === nPlayers
+  && matchupAllUi.cells.every((c) => c.title && c.aria === c.title && c.title.includes(' 对 ')),
+  JSON.stringify({ ui: matchupAllUi, rosterIds: matchupRosters.map((r) => r.map((p) => p.idx)) }));
+check('对位页的标题、视角、图例和两列表头一眼能读：行方击杀 / 列方击杀',
+  matchupAllUi?.title.startsWith('击杀对位') && matchupAllUi.title.includes('全场所有对枪击杀')
+  && JSON.stringify(matchupAllUi.axis) === JSON.stringify(libraryTeamNames)
+  && JSON.stringify(matchupAllUi.legend) === JSON.stringify(['行方击杀', '列方击杀'])
+  && matchupAllUi.caption.includes('每格为行方击杀 : 列方击杀')
+  && matchupAllUi.note.includes('只统计敌人在回合内的对枪击杀'),
+  JSON.stringify({ title: matchupAllUi?.title, legend: matchupAllUi?.legend, note: matchupAllUi?.note }));
+check('默认「全部击杀」：25 格的 击杀 : 死亡 与 API 的 matchups.all 逐格一致',
+  JSON.stringify(matchupAllUi?.modes) === JSON.stringify([
+    { text: '全部击杀', pressed: 'true', active: true },
+    { text: '首杀', pressed: 'false', active: false },
+    { text: 'AWP 击杀', pressed: 'false', active: false },
+  ])
+  && JSON.stringify(matchupAllUi.cells.map(({ row, col, kill, death }) => ({ row, col, kill, death })))
+    === JSON.stringify(allCells),
+  JSON.stringify({ modes: matchupAllUi?.modes, cells: matchupAllUi?.cells?.slice(0, 2), expected: allCells.slice(0, 2) }));
+
+await click('.matchup-mode[data-matchup-mode="first"]');
+const firstModeOn = await waitFor(`document.querySelector('.matchup-mode[data-matchup-mode="first"]')?.getAttribute('aria-pressed') === 'true'`);
+await sleep(150);
+const matchupFirstUi = await readMatchupUi();
+check('切到「首杀」：不请求新接口，25 格换成每个回合第一场对枪的计数',
+  firstModeOn && matchupFirstUi?.modes.find((m) => m.text === '首杀')?.active
+  && JSON.stringify(matchupFirstUi?.cells.map(({ row, col, kill, death }) => ({ row, col, kill, death })))
+    === JSON.stringify(expectedMatchup('first'))
+  && matchupFirstUi.note.includes('每回合第一个对枪击杀')
+  && matchupFirstUi.note.includes('每回合最多记一次')
+  && matchupFirstUi.title.includes('每回合第一场对枪'),
+  JSON.stringify({ modes: matchupFirstUi?.modes, note: matchupFirstUi?.note }));
+await screenshot(shotFor('_matchups_first'));
+
+await click('.matchup-mode[data-matchup-mode="awp"]');
+const awpModeOn = await waitFor(`document.querySelector('.matchup-mode[data-matchup-mode="awp"]')?.getAttribute('aria-pressed') === 'true'`);
+await sleep(150);
+const matchupAwpUi = await readMatchupUi();
+check('切到「AWP 击杀」：按击杀者武器筛出的 25 格和 API 的 matchups.awp 一致',
+  awpModeOn && stats.matchups.awp_ok === true
+  && matchupAwpUi?.modes.find((m) => m.text === 'AWP 击杀')?.active
+  && JSON.stringify(matchupAwpUi?.cells.map(({ row, col, kill, death }) => ({ row, col, kill, death })))
+    === JSON.stringify(expectedMatchup('awp'))
+  && matchupAwpUi.title.includes('击杀武器为 AWP 的对枪')
+  && matchupAwpUi.note.includes('按击杀者的武器识别 AWP')
+  && matchupAwpUi.note.includes('不要求受害者持狙'),
+  JSON.stringify({ modes: matchupAwpUi?.modes, note: matchupAwpUi?.note }));
+await screenshot(shotFor('_matchups_awp'));
+await click('.matchup-mode[data-matchup-mode="all"]');
+await waitFor(`document.querySelector('.matchup-mode[data-matchup-mode="all"]')?.getAttribute('aria-pressed') === 'true'`);
+
+// ── 整场汇总 ───────────────────────────────────────────────────────────────
 await click('.stats-subtab[data-stats-view="duels"]');
 await waitFor(`!!document.querySelector('#stats-body .stats-summary-full')`);
 await sleep(200);
@@ -736,6 +872,21 @@ if (aiState?.loaded) {
       context: document.querySelector('.ai-kills-context')?.textContent.replace(/\\s+/g, ' ').trim() || '',
       cards: body.querySelectorAll('.ai-kill-card').length,
       killTable: !!body.querySelector('.stats-kills'),
+      killTitle: (() => {
+        const el = document.querySelector('.stats-ai-kills-block .section-title');
+        return el ? el.textContent.replace(/\\s+/g, ' ').trim() : '';
+      })(),
+      contribRows: body.querySelectorAll('.ai-kill-contrib-row').length,
+      contribAvatars: body.querySelectorAll('.ai-kill-contrib-row .stats-avatar').length,
+      contribIds: [...body.querySelectorAll('.ai-kill-contrib-id')].map((el) => el.textContent.trim()),
+      contribValues: [...body.querySelectorAll('.ai-kill-contrib-value')].map((el) => el.textContent.trim()),
+      difficulties: [...body.querySelectorAll('.ai-kill-difficulty b')].map((el) => el.textContent.trim()),
+      victimRowsLast: [...body.querySelectorAll('.ai-kill-card')].every((card) => {
+        const rows = [...card.querySelectorAll('.ai-kill-contrib-row')];
+        return rows.length > 0 && rows[rows.length - 1].classList.contains('is-victim');
+      }),
+      killerRoles: [...body.querySelectorAll('.ai-kill-contrib-role')].filter((el) => el.textContent.trim() === '击杀者').length,
+      victimRoles: [...body.querySelectorAll('.ai-kill-contrib-role')].filter((el) => el.textContent.trim() === '受害者').length,
     };
   })()`);
   check('AI 回合走势：影响力 / 站位判断两组，五项指标，沿用选手状态，Y 轴用百分数',
@@ -747,6 +898,104 @@ if (aiState?.loaded) {
     && aiUi.context.includes(`第 ${econJump + 1} 回合`)
     && (aiUi.cards > 0 || await evaluate(`!!document.querySelector('#stats-ai-round-kills .stats-empty')`) === true),
     JSON.stringify({ tables: aiUi.tables, context: aiUi.context, cards: aiUi.cards }));
+
+  const aiRoundKills = (aiStats.kills || [])[econJump] || [];
+  const aiRoundContribs = aiRoundKills.flatMap((k) => k.contributions || []);
+  const aiExpectedValues = aiRoundContribs.map((c) => fmtContribution(Number(c.contribution))).sort();
+  const aiExpectedDifficulty = aiRoundKills.map((k) => {
+    const v = Number(k.p);
+    if (k.p == null || !Number.isFinite(v)) return '—';
+    const pct = v * 100;
+    return pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+  });
+  const aiKillsHaveContribs = aiRoundKills.length > 0 && aiRoundKills.every((k) => {
+    const cs = k.contributions;
+    const victim = Array.isArray(cs) ? cs.find((c) => c.role === 'victim') : null;
+    const damagers = Array.isArray(cs) ? cs.filter((c) => c.role === 'damager') : [];
+    return Array.isArray(cs) && cs.length >= 2 && victim && damagers.length >= 1
+      && Number.isFinite(Number(k.win_swing)) && Number.isFinite(Number(k.damage_total))
+      && Math.abs(cs.reduce((sum, c) => sum + Number(c.contribution), 0)) < 2e-5
+      && Math.abs(Number(victim.contribution) + Number(k.win_swing)) < 2e-5
+      && (Number(k.damage_total) <= 0 || damagers.every((c) =>
+        Math.abs(Number(c.contribution) - Number(k.win_swing) * Number(c.damage) / Number(k.damage_total)) < 2e-4));
+  });
+  const aiAnyUncappedDamage = (aiStats.kills || []).some((ks) =>
+    Array.isArray(ks) && ks.some((k) => Number(k.damage_total) > 100));
+  check('AI「本回合击杀」：载荷里每次击杀都有难度、胜率变化 d 和逐人贡献',
+    aiKillsHaveContribs, JSON.stringify({ round: econJump, kills: aiRoundKills.slice(0, 1) }));
+  check('回合影响力的逐击杀贡献保持零和，并按原始伤害分摊（样本里有 x > 100）',
+    aiKillsHaveContribs && aiAnyUncappedDamage,
+    JSON.stringify({ checkZero: aiKillsHaveContribs, sampleHasOver100: aiAnyUncappedDamage }));
+  check('AI「本回合击杀」：标题已改，卡片数 / 难度 / 贡献行和载荷一致',
+    aiUi.killTitle.startsWith('本回合击杀') && aiUi.killTitle.includes('只统计 CT 与 T 之间的击杀')
+    && aiUi.cards === aiRoundKills.length
+    && JSON.stringify(aiUi.difficulties) === JSON.stringify(aiExpectedDifficulty)
+    && aiUi.contribRows === aiRoundContribs.length
+    && aiUi.victimRowsLast === true,
+    JSON.stringify({ title: aiUi.killTitle, cards: aiUi.cards, kills: aiRoundKills.length, contribRows: aiUi.contribRows, expected: aiRoundContribs.length }));
+  check('AI「本回合击杀」：每条贡献都显示头像、ID 和两位小数的带符号贡献',
+    aiUi.contribAvatars === aiRoundContribs.length
+    && aiUi.contribIds.length === aiRoundContribs.length
+    && aiUi.contribIds.every((s) => s.length > 0)
+    && JSON.stringify(aiUi.contribValues.slice().sort()) === JSON.stringify(aiExpectedValues)
+    && aiUi.killerRoles === aiRoundKills.length && aiUi.victimRoles === aiRoundKills.length,
+    JSON.stringify({ rows: aiUi.contribRows, avatars: aiUi.contribAvatars, ids: aiUi.contribIds, values: aiUi.contribValues }));
+
+  if (aiUi.cards > 0) {
+    await evaluate(`document.querySelector('.stats-ai-kills-block').scrollIntoView({ block: 'start' })`);
+    await sleep(250);
+    await screenshot(shotFor('_ai_round_kills'));
+    await evaluate(`document.getElementById('stats-body').scrollTop = 0`);
+    await sleep(150);
+  }
+
+  const aiWinSwings = (aiStats.kills || []).flatMap((ks) =>
+    (ks || []).map((k) => Number(k.win_swing)));
+  let aiClampRound = -1;
+  let aiClampKills = 0;
+  for (const [ri, ks] of (aiStats.kills || []).entries()) {
+    if (!Array.isArray(ks) || !ks.some((k) => Number(k.win_swing) === 0)) continue;
+    if (ks.length > aiClampKills) { aiClampRound = ri; aiClampKills = ks.length; }
+  }
+  check('AI 回合影响力：d = max(0, Δ) 后整个载荷没有负的 win_swing，且留有截断到 0 的样本',
+    aiWinSwings.length > 0 && aiWinSwings.every((v) => Number.isFinite(v) && v >= 0)
+    && aiWinSwings.some((v) => v === 0),
+    JSON.stringify({ count: aiWinSwings.length, negative: aiWinSwings.filter((v) => v < 0).length }));
+  if (aiClampRound >= 0) {
+    const clamped = aiStats.kills[aiClampRound]
+      .map((k, i) => ({ i, k }))
+      .filter(({ k }) => Number(k.win_swing) === 0);
+    await click(`#stats-ai-chart .trend-hit[data-round-col="${aiClampRound}"]`);
+    const clampJumped = await waitFor(`document.querySelector('.ai-kills-context')?.textContent.includes('第 ${aiClampRound + 1} 回合')`);
+    await sleep(200);
+    const clampUi = await evaluate(`(() => {
+      const want = ${JSON.stringify(clamped.map(({ i }) => i))};
+      const cards = [...document.querySelectorAll('.ai-kill-card')];
+      return want.map((i) => {
+        const card = cards[i];
+        if (!card) return null;
+        return {
+          winSwing: card.querySelector('.ai-kill-facts span:last-child b')?.textContent.trim() || '',
+          values: [...card.querySelectorAll('.ai-kill-contrib-value')].map((el) => el.textContent.trim()),
+        };
+      });
+    })()`);
+    const clampOk = clampJumped && clamped.every(({ k }, j) => {
+      const got = clampUi[j];
+      return got && got.winSwing === '0.00%'
+        && got.values.length === (k.contributions || []).length
+        && got.values.every((v) => v === '0.00%');
+    });
+    check('d 与 0 取 max 后，截断击杀的卡片显示胜率变化 0.00%、所有人贡献 0.00%（不再出现负值）',
+      clampOk, JSON.stringify({ round: aiClampRound + 1, clamped: clamped.map(({ i }) => i), got: clampUi }));
+    if (clampJumped) {
+      await evaluate(`document.querySelectorAll('.ai-kill-card')[${clamped[0].i}].scrollIntoView({ block: 'center' })`);
+      await sleep(200);
+      await screenshot(shotFor('_ai_round_kills_clamped'));
+      await evaluate(`document.getElementById('stats-body').scrollTop = 0`);
+      await sleep(100);
+    }
+  }
 
   // AI 的“平均值”在分母为 0 的回合没有统计意义：平均击杀影响力（无击杀）、
   // 对枪评分（无击杀 / 被击杀）在这张图上明确按 0% 落点，不能缺一段或显示 —。

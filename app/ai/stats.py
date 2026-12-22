@@ -10,7 +10,8 @@ aim 概率。这个模块只做两件事：
    2 秒），交给 `predict_round` 顺手多跑一次 aim；
 2. `build_round_stats()` —— 把预测和事件对起来，算出这一回合每个人的五个数；
 3. `round_kills_payload()` —— 同一条探针的另一份表示：把**每一个击杀**的概率
-   （`p` / `p_kill`）原样装进回合载荷，回放页的「单回合击杀难度」直接用。
+   （`p` / `p_kill`）和本次死亡的贡献分摊原样装进回合载荷，回放页的
+   「本回合击杀」直接用。
 
 「一场对枪」的定义和传统统计共用一份（`visualizer.stats.duel_kills()`）：只算敌人
 之间的击杀，自杀 / 队友误杀 / 落在采样范围外的事件都不进分母。
@@ -22,11 +23,26 @@ aim 概率。这个模块只做两件事：
 采样点**和**后一个采样点**的 `win_p`，差 `Δ` 就是这一次的收益。平均值 = Σ / 次数。
 
 **死亡影响力**：同一次对枪的 `Δ` 原样反号记给死者（击杀者 `+Δ`、死者 `−Δ`）——
-不另算一遍，所以一次击杀永远只产生一个 `Δ`。
+不另算一遍，所以一次击杀永远只产生一个 `Δ`。它保留作击杀影响力的累计字段；
+「平均回合影响力」改用下面的贡献分摊，不再等于 `kill_sum + death_sum`。
 
-**回合影响力**：这一回合的 `Σ击杀Δ + Σ死亡Δ`，再按回合数平均。每次对枪的 `Δ`
-一正一负，所以每回合十个人加起来严格是 0。分母是**回合数**不是事件数：一个回合
-没交火就是 0，但照样进分母。
+**回合影响力**：按**死亡事件**分摊。设玩家 `a` 阵亡时，击杀者一队在死亡后的采样点
+相对前一个采样点的胜率变化为 `Δ`，**先截到非负**：`d = max(0, Δ)`（模型认为这一枪
+没提高胜率时，这一条死亡按 0 计，不产生负贡献）：
+
+* 先给死者 `a` 记 `−d`；
+* 再看他本回合从**对手**那里受到的原始伤害 `y_b`：对手 `b` 记
+  `+d * y_b / x`，其中 `x = Σ y_b` 是所有对手的伤害总和。
+
+`hp` 是伤害事件里的原始数值，**不按 100 点剩余血量截断**，所以 `x` 可以大于
+100；队友、自身、世界伤害不算进 `x / y`。只取回合开始后、死亡 tick 前（含）的
+事件。每次死亡所有对手分到的正贡献加起来正好是 `d`，死者再拿 `−d`，所以
+十个人加起来仍然严格是 0。把各人的贡献按**回合数**平均就是回合影响力 —— 一个
+回合没交火就是 0，但照样进分母。极少数没有可用伤害事件的死亡（`x == 0`）会把
+整份 `+d` 兜底记给击杀者，保证这一条死亡也保持零和。
+
+**平均击杀影响力**仍用未截断的原始 `Δ`（和上面的 `d` 不是同一个变量）；这次只把
+回合影响力的分摊值 `d` 截到非负。
 
 ⚠ 击杀**正好落在最后一个采样点上**（实测 63% 的回合是"最后一个敌人一死回合就
 结束"）时没有"后一个采样点"：这时**按回合胜负补** —— 赢了补 1.0、输了补 0.0。
@@ -84,12 +100,14 @@ KILL_PROBE_SEC = 2.0
 WIN_PRIOR = 0.5
 
 #: `build_round_stats()` 返回的累计字段：求和 + 计数，聚合就是逐项相加。
-#: `death_sum` 存的是死者被扣掉的那部分（负数），所以
-#: `round_impact = kill_sum + death_sum`；回合影响力一个回合就一个值，聚合时
-#: 再单独加 `round_sum`（见 `TOTAL_KEYS`）。
+#: `kill_sum` / `death_sum` 保留旧的对枪口径给「平均击杀影响力」；
+#: `impact_sum` 才是新的回合贡献累计（死者拿 −d、各对手按伤害拿 +d 的分成），
+#: 一个回合的 `round_impact` 直接取它。聚合时再单独加 `round_sum`
+#: （见 `TOTAL_KEYS`）。
 SUM_KEYS: tuple[str, ...] = (
     "kill_sum", "kill_n",
     "death_sum", "death_n",
+    "impact_sum",
     "risk_sum", "risk_n",
     "kr_sum", "kr_n",
     "duel_sum", "duel_n",
@@ -135,7 +153,9 @@ def kill_probes(tensors, rnd: dict) -> list[dict]:
     return out
 
 
-def round_kills_payload(probes: list[dict]) -> list[dict]:
+def round_kills_payload(
+    probes: list[dict], allocations: Optional[list[dict]] = None
+) -> list[dict]:
     """`kill_probes()` 的结果 → 回合载荷里的逐击杀记录（回放页用）。
 
     每条一个敌人击杀（过滤口径 = `visualizer.stats.duel_kills()`：a ≠ v、不是
@@ -147,21 +167,41 @@ def round_kills_payload(probes: list[dict]) -> list[dict]:
         p       击杀前 2 秒的 **P(受害者赢)** —— 和对枪评分读的是同一列（满窗口
                 第 65 列，模型此刻只看了死前 3 s → 2 s 这 1 秒）
         p_kill  1 − p，也就是"击杀概率"
+        win_swing / damage_total / contributions
+                本次死亡对「平均回合影响力」的贡献分摊，来自
+                `build_round_stats()` 的 `kill_contributions`：`win_swing` 是
+                击杀者一队的胜率变化 `d = max(0, Δ)`（已截到非负）；
+                `damage_total` 是对手对死者的原始
+                伤害总和 `x`；`contributions` 是 `{idx, contribution, damage,
+                share, role}`，死者拿 −d，各对手按 `damage / x` 分 `+d`。
+                没有伤害记录时整份 `+d` 兜底给击杀者（`damage/share = None`）。
 
     没有窗口的击杀（`plan_duels` 跳过：窗口里死过人）`p` / `p_kill` 是 `None`，
-    不是 0 —— 0 的意思是"模型认为必进"，那是另一回事。
+    不是 0 —— 0 的意思是"模型认为必进"，那是另一回事。`allocations` 不传时
+    只产出旧字段，兼容只关心难度的调用方。
     """
+    by_key: dict[tuple[int, int, int], dict] = {}
+    for item in allocations or []:
+        by_key[(int(item["a"]), int(item["v"]), int(item["t"]))] = item
     out: list[dict] = []
     for q in probes:
         p = q.get("p")
-        out.append({
+        row = {
             "a": int(q["a"]),
             "v": int(q["v"]),
             "t": int(q["t"]),
             "sec": round(float(q["sec"]), 3),
             "p": None if p is None else round(float(p), 4),
             "p_kill": None if p is None else round(1.0 - float(p), 4),
-        })
+        }
+        detail = by_key.get((row["a"], row["v"], row["t"]))
+        if detail is not None:
+            row.update({
+                "win_swing": detail["win_swing"],
+                "damage_total": detail["damage_total"],
+                "contributions": detail["contributions"],
+            })
+        out.append(row)
     return out
 
 
@@ -198,6 +238,63 @@ def _won(rnd: dict, team: np.ndarray, p: int) -> float:
     return WIN_PRIOR
 
 
+def _opponent_damage(
+    rnd: dict,
+    team: np.ndarray,
+    victim: int,
+    *,
+    start_tick: int,
+    death_tick: int,
+) -> dict[int, float]:
+    """死者 `victim` 本回合从每个**对手**那里受到的原始伤害 ``{idx: y}``。
+
+    伤害事件里的 `hp` 是武器原始伤害，不是实际扣血：一个人也许只剩 10 血，
+    吃一枪仍然记 100。这里刻意不截断（需求里的 `x` 可以大于 100），也**只**
+    取 `start_tick <= t <= death_tick` 的对手伤害：热身 / 上/下一个回合、
+    阵亡后的残留事件、队友伤害、自伤、世界伤害都不进 `x`。对手按本回合的
+    `team`（CT=0 / T=1）判定；队伍未知的人不算对手。
+    """
+    out: dict[int, float] = {}
+    if not (0 <= victim < int(team.size)):
+        return out
+    victim_side = int(team[victim])
+    if victim_side not in (0, 1):
+        return out
+    for d in (rnd.get("events") or {}).get("damage") or []:
+        try:
+            hit_victim = int(d.get("v"))
+        except (TypeError, ValueError):
+            continue
+        if hit_victim != victim:
+            continue
+        t = d.get("t")
+        if t is None:
+            continue
+        try:
+            tick = int(t)
+        except (TypeError, ValueError):
+            continue
+        if tick < start_tick or tick > death_tick:
+            continue
+        try:
+            attacker = int(d.get("a"))
+        except (TypeError, ValueError):
+            continue
+        if attacker == victim or not (0 <= attacker < int(team.size)):
+            continue
+        attacker_side = int(team[attacker])
+        if attacker_side not in (0, 1) or attacker_side == victim_side:
+            continue
+        try:
+            hp = float(d.get("hp") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(hp) or hp <= 0.0:
+            continue
+        out[attacker] = out.get(attacker, 0.0) + hp
+    return out
+
+
 def build_round_stats(
     tensors,
     rnd: dict,
@@ -217,7 +314,9 @@ def build_round_stats(
             给出的 `P(受害者赢)`（`service.predict_round` 从对枪窗口里读出来）。
             没有 `p` 的条目（那场对枪没有窗口）不计入分母。
 
-    返回 `{"players": [{idx, kill_sum, ..., duel_sum, duel_n}, ...]}`。
+    返回 `players`（每人的累计字段 + `round_impact`）和 `kill_contributions`
+    （每次敌人击杀的 `win_swing` / `damage_total` / `contributions`，交给
+    `round_kills_payload` 挂到对应的逐击杀记录上）。
     """
     n = int(tensors.alive.shape[1])
     idx = np.asarray(samples, dtype=np.int64).reshape(-1)
@@ -243,6 +342,8 @@ def build_round_stats(
         acc[p]["kr_n"] += cnt
 
     # ── 击杀 / 死亡影响力：同一个 Δ，击杀者 +、死者 − ─────────────────────
+    #    「平均击杀影响力」继续用这套旧口径；「平均回合影响力」用下面的贡献
+    #    分摊（impact_sum），不要把两者混成同一个累计。
     def win_at(p: int, t: int) -> tuple[float, float]:
         """击杀 tick `t` 前后两个采样点的 `p` 队胜率。
 
@@ -259,7 +360,10 @@ def build_round_stats(
         w_after = float(series[after]) if after < ticks.size else _won(rnd, team, p)
         return w_before, w_after
 
-    for k in duel_kills(rnd, n):
+    combat_kills = duel_kills(rnd, n)
+    round_start_tick = int(tensors.ticks[0]) if len(tensors.ticks) else 0
+    kill_contributions: list[dict] = []
+    for k in combat_kills:
         a, v, t = int(k["a"]), int(k["v"]), int(k["t"])
         b, af = win_at(a, t)
         swing = af - b
@@ -267,6 +371,57 @@ def build_round_stats(
         acc[a]["kill_n"] += 1
         acc[v]["death_sum"] -= swing      # 死者拿到同一个 Δ 的反号
         acc[v]["death_n"] += 1
+
+        # ── 平均回合影响力：死者 −d，所有打伤他的对手按原始伤害占比分 +d ──
+        # d 是击杀者一队这次击杀带来的胜率变化，**与 0 取 max**：模型认为这一枪
+        # 没提高胜率时按 0 计。上面的 kill_sum / death_sum 仍用未截断的 swing，所以
+        # 「平均击杀影响力」不受这次截断影响。伤害只看本回合内、死亡 tick 前（含）。
+        d = max(0.0, swing)
+        damage_by = _opponent_damage(
+            rnd, team, v, start_tick=round_start_tick, death_tick=t,
+        )
+        damage_total = float(sum(damage_by.values()))
+        acc[v]["impact_sum"] -= d
+        contributions: list[dict] = []
+        if damage_total > 0.0:
+            # 伤害高的排在前面；同伤害按槽位，输出保持稳定。
+            for idx, damage in sorted(
+                damage_by.items(), key=lambda item: (-item[1], item[0])
+            ):
+                contribution = d * damage / damage_total
+                acc[idx]["impact_sum"] += contribution
+                contributions.append({
+                    "idx": int(idx),
+                    "contribution": round(float(contribution), 6),
+                    "damage": round(float(damage), 6),
+                    "share": round(float(damage / damage_total), 6),
+                    "role": "damager",
+                })
+        else:
+            # 事件里没有可用的对手伤害：整份 +d 兜底给击杀者，保持零和。
+            acc[a]["impact_sum"] += d
+            contributions.append({
+                "idx": a,
+                "contribution": round(float(d), 6),
+                "damage": None,
+                "share": None,
+                "role": "damager",
+            })
+        contributions.append({
+            "idx": v,
+            "contribution": round(float(-d), 6) if d else 0.0,
+            "damage": None,
+            "share": None,
+            "role": "victim",
+        })
+        kill_contributions.append({
+            "a": a,
+            "v": v,
+            "t": t,
+            "win_swing": round(float(d), 6),
+            "damage_total": round(float(damage_total), 6),
+            "contributions": contributions,
+        })
 
     # ── 对枪评分：击杀前 2 秒那一列的模型预测 ─────────────────────────────
     for pr in probes:
@@ -285,11 +440,12 @@ def build_round_stats(
         row = {"idx": p}
         row.update({k: (int(v) if k.endswith("_n") else round(float(v), 6))
                     for k, v in acc[p].items()})
-        row["round_impact"] = round(acc[p]["kill_sum"] + acc[p]["death_sum"], 6)
+        row["round_impact"] = round(acc[p]["impact_sum"], 6)
         players.append(row)
     return {
         "players": players,
         "probe_sec": KILL_PROBE_SEC,
+        "kill_contributions": kill_contributions,
     }
 
 
@@ -436,8 +592,8 @@ def predict_match(
     玩家页拿它按 SteamID 找自己那行。
 
     `kills` 和回合下标对齐：每项是该回合的击杀记录（本模块
-    :func:`round_kills_payload` 的产物），算不出来的回合是 `None`。回放页
-    「单回合击杀难度」直接读它，不用为了看一枪再跑一次模型。
+    :func:`round_kills_payload` 的产物，含难度与贡献明细），算不出来的回合是
+    `None`。回放页「本回合击杀」直接读它，不用为了看一枪再跑一次模型。
 
     `progress(分数, 说明)` 报整体进度；每个回合内部的进度映射到 `[r/N, (r+1)/N]`。
     单个回合算不出来（数据坏了 / 不是逐 tick 的）只会记进 `errors` 并跳过，

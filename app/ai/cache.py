@@ -54,9 +54,14 @@ DEFAULT_STRIDE = 16
 #:       再按回合数平均（原来是逐采样点涨落按在场人数均分）；`stats` 多了
 #:       `death_sum` / `death_n`
 #: v11：载荷多了 `kills`：每条敌人击杀单独记「击杀前 2 秒」的模型判断
-#:       （`p` = P(受害者赢)、`p_kill` = 1 − p）。回放页「单回合击杀难度」直接
+#:       （`p` = P(受害者赢)、`p_kill` = 1 − p）。回放页「本回合击杀」直接
 #:       读它，不用再跑一次 aim
-CACHE_VERSION = 11
+#: v12：平均回合影响力改成按死亡事件分摊：死者 −d，所有对他造成伤害的对手
+#:       按原始 hp 占比分 +d（不截断 100）；`kills` 带上每次死亡的贡献明细，
+#:       回放页显示「本回合击杀」的贡献归属
+#: v13：回合影响力的 d 与 0 取 max（模型认为击杀降低胜率时按 0 计）；
+#:       `win_swing` / `contributions` 和 `round_impact` 都换成截断后的值
+CACHE_VERSION = 13
 
 #: 比赛级缓存的格式版本。`CACHE_VERSION` 变了（回合载荷换口径）时这个汇总也会
 #: 过期，所以文件里连那个版本号一起存，读的时候比一下。
@@ -64,7 +69,10 @@ CACHE_VERSION = 11
 #:       还有人活着的帧
 #:   v4：回合影响力改成「只看击杀/死亡」（见 `CACHE_VERSION` v10）
 #:   v5：多了 `kills`（逐回合的击杀前 2 秒记录，见 `CACHE_VERSION` v11）
-MATCH_VERSION = 5
+#:   v6：每个击杀多了 `win_swing` / `damage_total` / `contributions`
+#:       （见 `CACHE_VERSION` v12）
+#:   v7：d = max(0, Δ) 后的逐击杀贡献和回合影响力，见 `CACHE_VERSION` v13
+MATCH_VERSION = 7
 
 
 def _log(msg: str) -> None:

@@ -103,6 +103,15 @@ KAST / 多杀 / 残局 / 补枪 / 评分
   ``clutch_tries``。已经没人可打的不算残局。
 * **Rating / Impact**：HLTV 2.0 的公开公式，见 :mod:`visualizer.rating`。**是近似**：
   本项目的 ADR 按剩余血量截断，比 HLTV 的名义伤害累加低 20% 左右，所以分数会略低。
+
+**对位矩阵**（`matchups`）
+--------------------------
+一次「对枪」的双方就是击杀者与受害者；矩阵的第 `a` 行第 `v` 列记 **a 击杀 v 的次数**。
+它由 `duel_kills()` 的那份清单累计，所以和 `enemy_kills` / `first_kills` 用的是同一个
+「敌人之间、落在本回合采样范围内」的判据，热身、自杀、队友击杀、回合结束后的收尾
+都不计。`all` 是全部对枪击杀，`first` 是每回合的第一个对枪击杀（一回合最多一条），
+`awp` 只认击杀武器为 AWP 的击杀（看的是击杀者的武器，不要求受害者手里也是 AWP）。
+`awp_ok=False` 表示这份 `.csz` 没有武器名清单，不能把「没算」当成「零次」。
 """
 
 from __future__ import annotations
@@ -133,6 +142,9 @@ TRADE_WINDOW_SEC = 5.0
 
 #: 多杀的档位（一回合内的击杀数）。5 = 五杀及以上。
 MULTI_BUCKETS: tuple[int, ...] = (2, 3, 4, 5)
+
+#: 对位矩阵的三个模式。前两个与击杀口径共用 `duel_kills()`；`awp` 再看武器。
+MATCHUP_MODES: tuple[str, ...] = ("all", "first", "awp")
 
 #: 双边影响力统计的两个桶。顺序也决定前端表格的行序（先 CT、再 T）。
 SIDES: tuple[str, str] = ("CT", "T")
@@ -433,7 +445,8 @@ class _Geo:
 def duel_kills(rnd: dict, n: int) -> list[dict]:
     """本回合的「对枪击杀」：有敌人对手、两人都在名单里、落在采样范围内。
 
-    返回 `[{t, a, v}, ...]`，按时间排序（同一 tick 保持原顺序，``sorted`` 是稳定的）。
+    返回 `[{t, a, v, w}, ...]`，按时间排序（同一 tick 保持原顺序，``sorted`` 是稳定的）。
+    `w` 是原事件的武器下标，对位矩阵的 AWP 模式用它；它只做透传，不影响「什么算对枪」。
     过滤理由见模块 docstring 的「新指标」一节。
 
     这是**唯一**一份"什么算一场对枪"的定义：传统统计的五个新指标和 AI 统计
@@ -454,9 +467,40 @@ def duel_kills(rnd: dict, n: int) -> list[dict]:
             continue                                  # 队友击杀：不是对枪
         if not (lo <= int(t) <= hi):
             continue                                  # 热身 / 别的回合的事件
-        out.append({"t": int(t), "a": a, "v": v})
+        out.append({"t": int(t), "a": a, "v": v, "w": _idx(k.get("w"))})
     out.sort(key=lambda e: e["t"])
     return out
+
+
+def _matchup_matrices(
+    rounds: list[dict], n: int, weapons: dict | None
+) -> dict[str, Any]:
+    """对位矩阵：`matrix[a][v]` = 选手 `a` 击杀选手 `v` 的次数。
+
+    三个模式共用 `duel_kills()` 的「对枪击杀」口径（只算敌人之间、落在本回合
+    采样范围内的事件），所以 `all` 的每行之和就是该选手的 `enemy_kills`；
+    `first` 每回合最多记一条；`awp` 只认武器名清单里叫 AWP 的击杀者武器。
+    `awp_ok` 跟随武器名清单是否存在，前端靠它区分「零次」和「没有数据」。
+    """
+    matrices: dict[str, Any] = {
+        mode: [[0] * n for _ in range(n)] for mode in MATCHUP_MODES
+    }
+    lookup = weapons if isinstance(weapons, dict) else {}
+    awp_ids = {
+        str(idx)
+        for name, idx in lookup.items()
+        if str(name).strip().lower() in ("awp", "weapon_awp")
+    }
+    for rnd in rounds:
+        for i, kill in enumerate(duel_kills(rnd, n)):
+            a, v = kill["a"], kill["v"]
+            matrices["all"][a][v] += 1
+            if i == 0:
+                matrices["first"][a][v] += 1
+            if str(kill.get("w")) in awp_ids:
+                matrices["awp"][a][v] += 1
+    matrices["awp_ok"] = bool(lookup)
+    return matrices
 
 
 def _pair_damage(
@@ -674,6 +718,8 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
                          first_kills: [...], first_deaths: [...],
                          openers: [...], side_kills: [...],
                          side_deaths: [...], smoke_kills: [...]}, ...],
+          "matchups": {"all": [[次数]], "first": [[次数]],
+                       "awp": [[次数]], "awp_ok": True},
           "smoke_ok": True,     # False = 穿烟判定不可用（无地图 / 无 numba）
           "warmup_kills": 0,    # 被排除的热身击杀（平台录了热身时 > 0）
           "warmup_damage": 0,   # 同上，伤害事件条数
@@ -705,6 +751,11 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
     取一份（哪两个回合算手枪局见 :func:`pistol_rounds`）。所以
     ``sides.CT.rounds + sides.T.rounds == 这位选手出场的回合数``，
     而 ``pistol.rounds`` 是其中一个子集 —— 两个数不相等是正常的。
+
+    ``matchups`` 是按选手下标对齐的 n×n 矩阵（行 = 击杀者、列 = 受害者），
+    ``matchups[mode][a][v]`` 表示 a 对 v 的次数；三个模式及可用性见模块
+    docstring 的「对位矩阵」一节。对手的击杀数在矩阵里天然是转置那格，
+    前端不再单独存一份「死亡矩阵」。
 
     热身不算：每一回合只看 ``tick >= ticks[0]`` 的事件。``.csz`` 里事件是按
     ``total_rounds_played`` 分桶的，而热身也报第 0 回合，所以第一回合的击杀
@@ -1032,6 +1083,7 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
     econ = economy_mod.build_economy(
         rounds, n, groups, pistol_set, data.get("weapons")
     )
+    matchups = _matchup_matrices(rounds, n, data.get("weapons"))
 
     meta = data.get("meta") or {}
     return {
@@ -1050,5 +1102,6 @@ def build_stats(data: dict, *, smoke: bool = True) -> dict:
         "warmup_kills": warmup["kills"],
         "warmup_damage": warmup["damage"],
         "economy": econ,
+        "matchups": matchups,
         "ms": round((time.perf_counter() - t_start) * 1000.0, 1),
     }

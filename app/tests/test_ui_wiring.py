@@ -973,6 +973,12 @@ def test_replay_stats_panel() -> None:
     check("traditional stats has its own overview / duel / round views",
           "data-stats-view" in html and "statsView" in code
           and "tradDuelBody" in code and "tradRoundsBody" in code)
+    check("traditional stats has a head-to-head matrix for all / first / AWP kills",
+          'data-stats-view="matchups"' in html and "tradMatchupBody" in code
+          and "STATS_MATCHUP_MODES = ['all', 'first', 'awp']" in code
+          and "data-matchup-mode" in code and "s.matchups" in code
+          and "m.awp_ok === false" in code
+          and html.index('data-stats-view="matchups"') < html.index('data-stats-view="duels"'))
     check("round data is drawn as grouped player-trend charts, not matrices",
           "renderTrendChart" in code and "statsChartState" in code
           and "data-stats-chart-group" in code and "data-chart-player" in code
@@ -1002,16 +1008,24 @@ def test_replay_stats_panel() -> None:
           re.search(r"closest\('\[data-round-col\]'\)", code) is not None
           and "setRound(idx)" in code)
 
-    # AI 页签的「单回合击杀难度」：一张跟着当前回合走的逐击杀列表。
+    # AI 页签的「本回合击杀」：一张跟着当前回合走的逐击杀列表。
     # 数据只能来自已经在页面里的 `/api/ai/stats` 载荷（`kills`），不能再打一次请求。
-    check("the AI tab has the per-round kill-difficulty block",
-          "replay.stats.ai.killDifficulty" in code
+    check("the AI tab has the per-round kills block",
+          "replay.stats.ai.roundKills" in code
           and "stats-ai-round-kills" in code)
     check("… and it is painted from the payload's kills (no extra request)",
           "paintAiRoundKills(idx)" in code and "p.kills[idx]" in code)
     check("… with kill chance and difficulty values",
           "replay.stats.ai.killChance" in code
           and "replay.stats.ai.killDifficultyCol" in code)
+    check("… and every kill gets contribution rows with avatars and player IDs",
+          "k.contributions" in code and "ai-kill-contrib-row" in code
+          and "ai-kill-contrib-id" in code and "statsAvatar(who.player" in code
+          and "signedContributionPct(c.contribution)" in code)
+    check("… and the win-prob swing uses the same per-death numbers",
+          "replay.stats.ai.killWinSwing" in code
+          and "signedContributionPct(winSwing)" in code
+          and "k.win_swing" in code)
 
     # 路由：静态查一次 url_map，比等到浏览器 404 早
     from visualizer.server import create_app
