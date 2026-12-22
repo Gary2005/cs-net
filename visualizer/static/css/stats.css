@@ -878,7 +878,7 @@
 .stats-body .stats-ai tbody tr:not(.team-row):hover td { background: rgba(255, 255, 255, 0.035); }
 .stats-body .stats-ai tbody tr:last-child td { border-bottom: 0; }
 
-/* ── AI 单回合击杀难度（卡片，不是表格）──────────────────────────────── */
+/* ── AI 本回合击杀（卡片：难度 + 本次死亡的贡献归属）──────────────────── */
 
 .ai-kills-context {
   display: flex;
@@ -897,22 +897,122 @@
   font-weight: 600;
 }
 .ai-kills-result { color: var(--t2); }
-.ai-kill-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 10px; }
-.ai-kill-card { padding: 13px 14px 12px; border: 1px solid var(--rule); border-radius: 11px; background: #0c0f14; }
+.ai-kill-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+  gap: 12px;
+}
+.ai-kill-card {
+  --kill-side: var(--rule-strong);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 15px 13px;
+  border: 1px solid var(--rule);
+  border-radius: 13px;
+  background: #0b0e13;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+.ai-kill-card::before {
+  position: absolute;
+  top: 0;
+  left: 15px;
+  width: 42px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--kill-side);
+  content: "";
+}
+.ai-kill-side-ct { --kill-side: var(--ct); }
+.ai-kill-side-t { --kill-side: var(--tt); }
 .ai-kill-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.ai-kill-time { color: var(--t3); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
-.ai-kill-duel { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; }
-.ai-kill-duel b { max-width: 125px; overflow: hidden; color: var(--t1); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-time {
+  padding: 2px 6px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  color: var(--t3);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.ai-kill-difficulty { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.ai-kill-difficulty small { color: var(--t3); font-size: 10.5px; }
+.ai-kill-difficulty b {
+  color: var(--stat-teal);
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  line-height: 1;
+}
+.ai-kill-duel { display: flex; align-items: center; gap: 7px; min-width: 0; margin-top: 11px; font-size: 13.5px; }
+.ai-kill-duel b { max-width: 165px; overflow: hidden; color: var(--t1); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .ai-kill-duel b.ct { color: var(--ct); }
 .ai-kill-duel b.t { color: var(--tt); }
 .ai-kill-duel svg { flex: none; width: 18px; height: 12px; fill: none; stroke: var(--t3); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.ai-kill-scale { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 12px; }
-.ai-kill-scale span { display: inline-flex; align-items: baseline; gap: 6px; color: var(--t3); white-space: nowrap; }
-.ai-kill-scale small { font-size: 10.5px; }
-.ai-kill-scale b { color: var(--t1); font-family: var(--mono); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; }
-.ai-kill-scale span:last-child b { color: var(--stat-teal); }
+.ai-kill-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 18px; margin-top: 9px; color: var(--t3); }
+.ai-kill-facts span { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.ai-kill-facts small { font-size: 10.5px; }
+.ai-kill-facts b { color: var(--t2); font-family: var(--mono); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ai-kill-bar { height: 3px; margin-top: 9px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, 0.08); }
-.ai-kill-bar i { display: block; height: 100%; border-radius: 2px; background: var(--stat-teal); opacity: 0.85; }
+.ai-kill-bar i { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, rgba(120, 214, 197, 0.5), var(--stat-teal)); opacity: 0.9; }
+
+.ai-kill-contrib { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--rule); }
+.ai-kill-contrib-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; color: var(--t3); font-size: 10.5px; }
+.ai-kill-contrib-head small { color: var(--t3); font-family: var(--mono); font-size: 10px; white-space: nowrap; }
+.ai-kill-contrib-list { display: flex; flex-direction: column; gap: 4px; }
+.ai-kill-contrib-row {
+  --contrib-accent: var(--rule-strong);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.024);
+}
+.ai-kill-contrib-row.ct { --contrib-accent: var(--ct); }
+.ai-kill-contrib-row.t { --contrib-accent: var(--tt); }
+.ai-kill-contrib-row.is-victim { border-color: rgba(229, 100, 91, 0.13); background: rgba(229, 100, 91, 0.065); }
+.ai-kill-contrib-avatar { --sr-avatar-size: 28px; box-shadow: inset 0 0 0 1px var(--rule-strong), 0 0 0 1px var(--contrib-accent); }
+.ai-kill-contrib-person { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.ai-kill-contrib-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ai-kill-contrib-id { overflow: hidden; color: var(--t1); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-contrib-row.ct .ai-kill-contrib-id { color: var(--ct); }
+.ai-kill-contrib-row.t .ai-kill-contrib-id { color: var(--tt); }
+.ai-kill-contrib-role {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--t2);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.55;
+}
+.ai-kill-contrib-row:not(.is-victim) .ai-kill-contrib-role { background: rgba(120, 214, 197, 0.1); color: var(--stat-teal); }
+.ai-kill-contrib-row.is-victim .ai-kill-contrib-role { background: rgba(229, 100, 91, 0.14); color: var(--bad); }
+.ai-kill-contrib-meta { overflow: hidden; color: var(--t3); font-size: 10px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kill-contrib-value {
+  flex: none;
+  min-width: 64px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+.ai-kill-contrib-value.pos, .ai-kill-facts b.pos { color: var(--ok); }
+.ai-kill-contrib-value.neg, .ai-kill-facts b.neg { color: var(--bad); }
+.ai-kill-contrib-value.zero, .ai-kill-facts b.zero { color: var(--t3); }
+.ai-kill-contrib-empty { color: var(--t3); font-size: 11px; }
 
 /* ── 窗口较窄时：先保住图表的可读宽度，其余信息分层换行 ──────────────── */
 

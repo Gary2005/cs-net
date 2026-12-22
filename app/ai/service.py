@@ -871,11 +871,13 @@ def predict_round(
                 value = probe_value(runs, q, probs)
                 if value is not None:
                     q["p"] = value
-        # 逐击杀的「击杀前 2 秒」记录：和对枪评分同一列，直接落进载荷，回放页的
-        # 「单回合击杀难度」不用再跑一次 aim。
-        round_kills = stats_mod.round_kills_payload(probes)
         round_stats = stats_mod.build_round_stats(
             tensors, rounds[round_idx], samples, spatial, probes
+        )
+        # 逐击杀的「击杀前 2 秒」记录 + 本回合影响力分摊：和对枪评分同一列，
+        # 直接落进载荷，回放页的「本回合击杀」不用再跑一次 aim。
+        round_kills = stats_mod.round_kills_payload(
+            probes, round_stats.get("kill_contributions") or []
         )
 
         by_duel = {id(r.duel): r for r in runs}

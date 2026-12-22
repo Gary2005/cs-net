@@ -480,14 +480,27 @@ K / D / ADR 和新指标用同一个判据；被丢掉的条数记在 `warmup_ki
 | 指标 | 怎么算 |
 |---|---|
 | **平均击杀影响力** | 对每次击杀，`win_击杀者[后一个采样点] - win_击杀者[前一个采样点]`，再按击杀次数平均 |
-| **平均回合影响力** | 每次对枪的 `Δ`（同上，击杀者一队的胜率差）：击杀者 `+Δ`、死者 `−Δ`，加总后按**回合数**平均。十个人加起来是 0 |
+| **平均回合影响力** | 按死亡事件分摊：`Δ = win_击杀者[后] − win_击杀者[前]`，**`d = max(0, Δ)`**；死者 `−d`，他本回合从对手处受到的原始伤害 `y_b`（合计 `x`，可超过 100）决定每个对手 `+d·y_b/x`。加总后按**回合数**平均，十个人加起来是 0 |
 | **平均站位死亡风险** | 活着的每个采样点上 `next_death[自己]` 的平均（模型"下一个死的是谁"的逐帧概率） |
 | **平均站位击杀率** | 同上，用 `next_kill[自己]` |
 | **对枪评分** | 取「击杀前 2 秒」模型给**受害者赢**的概率 `p`（满窗口第 65 列）。击杀者得 `+p`（= `1 − P(击杀者赢)`），受害者得 `−p`（= `0 − P(受害者赢)`）。最后 `(Σ击杀分数 + Σ被击杀分数) / (击杀次数 + 被击杀次数)`，等价于「实际对枪胜率 − 模型给的平均对枪胜率」 |
 
-`Δ` 只算一次、给两个人（击杀者 `+`、死者 `−`），所以每回合十个人加起来严格是 0。
-分母是**回合数**而不是事件数：一个回合没交火就是 0，但照样进分母。收尾那一枪的
-`Δ` 通常最大（胜率直接补到 1 / 0），所以"最后一个死的人"扣得最多。
+`Δ` 只算一次，留作「平均击杀影响力」的累计：击杀者 `+Δ`、死者 `−Δ`。**平均回合影响力
+不再等于 `kill_sum + death_sum`**，而是按死亡事件分摊：`Δ = win_击杀者[后] −
+win_击杀者[前]`，**`d = max(0, Δ)`**（模型认为这一枪没提高胜率时 d 按 0 计，不产生
+负贡献）；先把 `−d` 记给死者；再把本回合内
+（回合开始到死亡 tick，含）**对手**对死者的原始 `hp` 伤害求和 `x`（**不按剩余血量截断**，
+所以常大于 100；队友 / 自身 / 世界伤害不算），每名对手按 `y_b/x` 分到 `+d`。所有对手
+的正贡献和死者负贡献相加严格为 0；极少数没有伤害事件的死亡（`x==0`）把整份 `+d`
+兜底给击杀者。
+
+分母仍是**回合数**而不是事件数：一个回合没交火就是 0，但照样进分母。收尾那一枪的
+`d` 通常最大（胜率直接补到 1 / 0），所以"最后一个死的人"扣得最多；但他之前可能被多人
+打过，`+d` 会按伤害分摊给他们，而不再只归最后一枪的击杀者。
+
+`d` 只用于「平均回合影响力」的贡献分摊；「平均击杀影响力」的 `kill_sum` / `death_sum`
+仍用未经截断的原始 `Δ`。所以一次模型认为反而降胜率的击杀，在击杀影响力里仍是负数，
+但这条死亡对回合影响力的贡献是 0。
 
 两个容易踩的坑，都写在代码里：
 
@@ -513,8 +526,12 @@ K / D / ADR 和新指标用同一个判据；被丢掉的条数记在 `warmup_ki
 sigmoid 之后 `P(A 赢) + P(B 赢) = 1`），所以一枪只问一个方向，概率直接读同一条 aim
 窗口的第 65 列（死前 2 秒；弧线第一个点是第 64 列，探针取其后一帧）。
 
-**单回合击杀难度**（统计弹窗 → AI 数据）：当前回合**每一次敌人击杀**一行，列
-「击杀概率 = 1 − p」和「难度 = p」（p 就是上面那个 `P(受害者赢)`）。数据来自回合
+**本回合击杀**（统计弹窗 → AI 数据）：当前回合**每一次 CT–T 击杀**一张卡片，显示
+「击杀概率 = 1 − p」、「难度 = p」（p 就是上面那个 `P(受害者赢)`）和「贡献归属」。
+贡献和「平均回合影响力」用的是同一次计算：`win_swing` = `d`、`damage_total` = `x`，
+`contributions[]` 里每个人有 `idx` / `contribution` / `damage` / `share` / `role`，
+死者 `−d`，对手按 `y/x` 分 `+d`。卡片按贡献从高到低列出伤害来源、死者最后；每个人
+显示头像、ID、原始伤害占比和带符号百分比，并标出「击杀者 / 受害者」。数据来自回合
 载荷里的 `kills`（`stats.round_kills_payload` 落盘的那份，和上面五个数同一次前向），
 回放页不再为它跑模型；`p` 是 `null` 表示这枪没有可用窗口（窗口里死过人），界面显示
 `—`。自杀 / C4 / 队友击杀 / 热身都不在列表里。
@@ -588,18 +605,19 @@ python visualizer/tests/test_stats.py app/data/csz/aurora-vs-vitality-m1-anubis_
 
 # AI 统计：探针 / 五个指标 / 聚合 / 缓存 / 两个玩家页端点（不用真的跑模型）
 python app/tests/test_ai_stats.py
-# 59 passed, 0 failed
+# 101 passed, 0 failed
 
 # 画出来的东西（headless Chrome + CDP，需要一个在跑的服务端）
 python -m app.server --port 5099 --no-watch &
 node visualizer/tests/test_stats_render.mjs http://127.0.0.1:5099 <match.csz>
 # （match.csz 要来自当前 Demo 库；脚本会用 /api/library/open 建批次走真实入口）
-# stats modal render: 61 passed, 0 failed
+# stats modal render: 67 passed, 0 failed
 # 截图落 .build/stats_modal.png（概览）、stats_modal_rounds.png、stats_modal_economy.png、
 # stats_modal_rounds_tooltip.png、stats_modal_economy_players.png、
 # stats_modal_economy_tooltip.png、stats_modal_summary.png、
 # stats_modal_summary_expanded.png、stats_modal_ai.png、stats_modal_ai_zero_kill.png、
-# stats_modal_ai_zero_duel.png、stats_modal_replay_quick.png
+# stats_modal_ai_zero_duel.png、stats_modal_ai_round_kills.png、
+# stats_modal_ai_round_kills_clamped.png、stats_modal_replay_quick.png
 
 # 玩家页那两个页签（同一套指标的另一处渲染；第一次跑会触发服务端解码 / 跑模型，
 # 缓存建好之后就很快）
