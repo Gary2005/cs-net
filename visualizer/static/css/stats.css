@@ -2,7 +2,8 @@
    cs-net · 比赛统计弹窗
 
    这一层在 theme.css 之后加载，只接管统计弹窗。视觉主角是「选手 × 回合」
-   折线图：深色舞台 + 十个固定色 + 圆形头像选择器。整场汇总才保留表格。
+   折线图：深色舞台 + 十个固定色 + 圆形头像选择器。保留的表格只有整场汇总
+   和对位矩阵两张：前者查合计，后者查两个人之间的击杀归属。
    ══════════════════════════════════════════════════════════════════════════ */
 
 .sr-only {
@@ -1014,6 +1015,182 @@
 .ai-kill-contrib-value.zero, .ai-kill-facts b.zero { color: var(--t3); }
 .ai-kill-contrib-empty { color: var(--t3); font-size: 11px; }
 
+/* ── 对位矩阵：行方击杀 : 列方击杀 ─────────────────────────────────────── */
+/*
+   一块 5×5 的「谁杀谁」表。数字本身就是主角：行方击杀用暖金，列方击杀用
+   冷蓝（与左右队的 CT/T 颜色解耦，图例写明，避免把「被谁杀」读成站边）。
+   两人之间的数字是转置读取的，不单独存死亡矩阵，所以任何一格都能直接互证。
+*/
+
+.stats-matchup-head { align-items: center; }
+.matchup-modes {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: #11151b;
+}
+.matchup-mode {
+  min-height: 31px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--t3);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.matchup-mode:hover { background: rgba(255, 255, 255, 0.04); color: var(--t1); }
+.matchup-mode.active {
+  background: #222832;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: var(--t1);
+  font-weight: 600;
+}
+.matchup-mode:focus-visible { outline: 2px solid rgba(184, 177, 255, 0.7); outline-offset: 2px; }
+
+.matchup-panel {
+  --matchup-kill: #e7b66a;
+  --matchup-death: #7eaeed;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #0c0f14;
+}
+.matchup-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 17px;
+  border-bottom: 1px solid var(--rule);
+  background: #10141a;
+}
+.matchup-axis { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; }
+.matchup-axis-team {
+  --team-accent: var(--t3);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--t1);
+  font-size: 12px;
+  font-weight: 600;
+}
+.matchup-axis-team.ct { --team-accent: var(--ct); }
+.matchup-axis-team.t { --team-accent: var(--tt); }
+.matchup-axis-team i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--team-accent); }
+.matchup-axis-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.matchup-axis-team small {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--t3);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.matchup-axis-arrow { color: var(--t3); font-family: var(--mono); font-size: 12px; }
+.matchup-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--t3); font-size: 11.5px; }
+.matchup-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.matchup-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.matchup-swatch.kill { background: var(--matchup-kill); }
+.matchup-swatch.death { background: var(--matchup-death); }
+
+.matchup-scroll { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
+.stats-body .stats-matchup-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 12.5px;
+}
+.stats-body .stats-matchup-table th,
+.stats-body .stats-matchup-table td {
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+}
+.stats-body .stats-matchup-table thead th { background: #141920; color: var(--t2); font-weight: 500; }
+.stats-body .stats-matchup-table thead th:not(.matchup-corner) {
+  padding: 11px 10px 12px;
+  font-size: 11.5px;
+  text-align: center;
+}
+.stats-body .stats-matchup-table th.matchup-corner {
+  width: 196px;
+  padding: 11px 14px 12px 17px;
+  color: var(--t3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-align: left;
+}
+.matchup-corner-key { white-space: nowrap; }
+.matchup-player-head { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.matchup-player-col .matchup-player-head { justify-content: center; }
+.matchup-player-name {
+  overflow: hidden;
+  color: var(--t1);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stats-matchup-avatar { --sr-avatar-size: 26px; }
+.stats-body .stats-matchup-table .matchup-player-col .stats-matchup-avatar { box-shadow: inset 0 0 0 1px var(--rule-strong); }
+
+.stats-body .stats-matchup-table th.matchup-player-row {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 196px;
+  padding: 11px 14px 11px 17px;
+  background: #0c0f14;
+  box-shadow: 1px 0 0 var(--rule);
+  text-align: left;
+}
+.stats-body .stats-matchup-table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.012); }
+.stats-body .stats-matchup-table tbody tr:hover td { background: rgba(255, 255, 255, 0.035); }
+.stats-body .stats-matchup-table tbody tr:hover th.matchup-player-row { background: #151a21; }
+.stats-body .stats-matchup-table tbody tr:last-child th,
+.stats-body .stats-matchup-table tbody tr:last-child td { border-bottom: 0; }
+.stats-body .stats-matchup-table td.matchup-cell { padding: 10px 8px; text-align: center; }
+.matchup-cell-score {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  min-width: 88px;
+  padding: 4px 10px 3px;
+}
+.matchup-kill,
+.matchup-death {
+  min-width: 1ch;
+  font-family: "Bahnschrift", "DIN Alternate", var(--font);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1;
+  text-align: center;
+}
+.matchup-kill { color: var(--matchup-kill); }
+.matchup-death { color: var(--matchup-death); }
+.matchup-sep { color: var(--t3); font-size: 13px; line-height: 1; }
+.matchup-cell.is-zero .matchup-kill,
+.matchup-cell.is-zero .matchup-death { color: var(--t3); font-weight: 500; }
+.stats-matchup-note { margin-top: 11px; }
+
 /* ── 窗口较窄时：先保住图表的可读宽度，其余信息分层换行 ──────────────── */
 
 @media (max-width: 1080px) {
@@ -1036,7 +1213,7 @@
   .stats-tab { margin-right: 18px; padding: 9px 1px 10px; font-size: 13px; }
   .stats-subtabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     width: 100%;
     margin: 7px 0 10px;
   }
@@ -1078,6 +1255,11 @@
   .stats-body .stats-summary-full thead th:first-child, .stats-body .stats-summary-full td:first-child { min-width: 150px; }
   .stats-name-wrap { max-width: 140px; }
   .stats-expand-toggle { padding: 5px 8px; font-size: 11.5px; }
+  .stats-matchup-head { align-items: flex-start; gap: 10px; }
+  .matchup-modes { max-width: 100%; overflow-x: auto; }
+  .matchup-mode { min-height: 29px; padding: 5px 9px; font-size: 11.5px; }
+  .matchup-meta { padding: 10px 12px; }
+  .matchup-legend { font-size: 10.5px; }
 }
 
 @media (max-width: 480px) {

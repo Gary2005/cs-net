@@ -5,14 +5,15 @@
  * 数据正确性归 test_stats.py / app/tests/test_ai_stats.py 管；这里只验证用户
  * 看得见、点得到的东西：
  *
- *   * 顶部是传统数据 / AI 数据页签；传统数据的四个子视图排在下方，不是同一排
+ *   * 顶部是传统数据 / AI 数据页签；传统数据的五个子视图排在下方，不是同一排
  *   * 概览：比分舞台、三名本场领先、两队名单；默认视图里没有表格；队名优先用
  *     Demo 库批次里的真实名字
  *   * 回合走势：每个选手一个固定色 + 圆形头像；点选 / 再点隐藏 / 多选 / 清空；
  *     指标按组切换，下拉框只列当前组；纵轴按当前已选选手的数值自动取整；
  *     悬浮列表按当前数值从高到低排；点击图上某个回合 / 用键盘浏览也能跳到回放
  *   * 经济：两队分类卡 + 经济柱状图 + 选手装备折线；不再有单回合装备表
- *   * 整场汇总：确实是唯一一张传统数据表；核心 13 列 + 按需展开九列进阶指标
+ *   * 对位：两队 5×5 击杀矩阵，全部击杀 / 首杀 / AWP 击杀三种口径可切换
+ *   * 整场汇总：核心 13 列 + 按需展开九列进阶指标
  *   * AI：回合走势 + AI 整场汇总 + 非表格的「本回合击杀」卡片（难度 + 逐人贡献；冷启动时只验进度）
  *   * 三条关闭路径、切换页签保留视图、全程没有 JS 异常
  *
@@ -111,6 +112,12 @@ check('/api/stats 带每回合经济分类（两队、五档之一）',
   && stats.economy.rounds.length === nRounds
   && stats.economy.rounds.every((r) => r.teams.length === 2
     && r.teams.every((t) => stats.economy.buy_types.includes(t.buy_type))));
+check('/api/stats 带对位矩阵：all / first / awp 三份 n×n 矩阵 + awp_ok',
+  ['all', 'first', 'awp'].every((mode) =>
+    Array.isArray(stats.matchups?.[mode])
+    && stats.matchups[mode].length === nPlayers
+    && stats.matchups[mode].every((row) => Array.isArray(row) && row.length === nPlayers))
+  && typeof stats.matchups?.awp_ok === 'boolean');
 
 // 默认选中：每队评分最高（并列看 ADR，再看下标）—— 和 main.js 的种子规则一致。
 const defaultSelected = stats.teams.map((team) => [...team.players]
@@ -303,11 +310,11 @@ const overview = await evaluate(`(() => {
 check('两个顶层页签：传统数据 / AI 数据',
   JSON.stringify(overview.tabs) === JSON.stringify(['传统数据', 'AI 数据']),
   JSON.stringify(overview.tabs));
-check('第二层视图按阅读顺序：概览 / 回合走势 / 经济 / 整场汇总',
+check('第二层视图按阅读顺序：概览 / 回合走势 / 经济 / 对位 / 整场汇总',
   overview.subtabHidden === false && overview.active === '概览'
-  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '回合走势', '经济', '整场汇总']),
+  && JSON.stringify(overview.subtabs) === JSON.stringify(['概览', '回合走势', '经济', '对位', '整场汇总']),
   JSON.stringify({ hidden: overview.subtabHidden, active: overview.active, tabs: overview.subtabs }));
-check('四个子视图排在顶层页签下方并左对齐，不再和传统数据 / AI 数据并排',
+check('五个子视图排在顶层页签下方并左对齐，不再和传统数据 / AI 数据并排',
   overview.nav.subtabsTop >= overview.nav.tabsBottom - 0.5
   && Math.abs(overview.nav.subtabsLeft - overview.nav.tabsLeft) <= 2
   && overview.nav.subtabsWidth > 0,
@@ -636,7 +643,128 @@ check('点经济柱状图的一列 → 跳回放 + 弹窗不关 + 高亮换到�
     && Number(document.querySelector('.econ-round.active')?.dataset.roundCol) === ${econJump}
     && document.querySelector('.stats-subtab.active')?.dataset.statsView === 'economy'`));
 
-// ── 整场汇总：唯一保留的传统数据表 ─────────────────────────────────────────
+// ── 对位：行选手击杀 : 列选手击杀（全部 / 首杀 / AWP）────────────────────────
+const matchupRosters = stats.teams.map((team) => [...team.players]
+  .map((i) => byIdx.get(Number(i)))
+  .filter(Boolean)
+  .sort((a, b) => Number(b.kills) - Number(a.kills)
+    || Number(b.adr) - Number(a.adr) || Number(a.idx) - Number(b.idx)));
+const expectedMatchup = (mode) => {
+  const grid = stats.matchups[mode];
+  return matchupRosters[0].flatMap((r) => matchupRosters[1].map((c) => ({
+    row: Number(r.idx), col: Number(c.idx),
+    kill: Number(grid[r.idx]?.[c.idx]) || 0,
+    death: Number(grid[c.idx]?.[r.idx]) || 0,
+  })));
+};
+const readMatchupUi = () => evaluate(`(() => {
+  const body = document.getElementById('stats-body');
+  const table = body.querySelector('.stats-matchup-table');
+  if (!table) return null;
+  const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  return {
+    activeTab: norm(document.querySelector('.stats-subtab.active')?.textContent),
+    title: norm(body.querySelector('.stats-matchups-block .section-title')?.textContent),
+    modes: [...body.querySelectorAll('.matchup-mode')].map((b) => ({
+      text: norm(b.textContent), pressed: b.getAttribute('aria-pressed'),
+      active: b.classList.contains('active'),
+    })),
+    rowIds: [...table.querySelectorAll('tbody th.matchup-player-row')]
+      .map((th) => Number(th.dataset.matchupRow)),
+    colIds: [...table.querySelectorAll('thead th.matchup-player-col')]
+      .map((th) => Number(th.dataset.matchupCol)),
+    rowNames: [...table.querySelectorAll('tbody th.matchup-player-row .matchup-player-name')]
+      .map((el) => norm(el.textContent)),
+    colNames: [...table.querySelectorAll('thead th.matchup-player-col .matchup-player-name')]
+      .map((el) => norm(el.textContent)),
+    cells: [...table.querySelectorAll('tbody td.matchup-cell')].map((td) => {
+      return {
+        row: Number(td.dataset.matchupRow), col: Number(td.dataset.matchupCol),
+        kill: Number(td.querySelector('.matchup-kill')?.textContent),
+        death: Number(td.querySelector('.matchup-death')?.textContent),
+        title: norm(td.title), aria: norm(td.getAttribute('aria-label')),
+      };
+    }),
+    modeGroupLabel: body.querySelector('.matchup-modes')?.getAttribute('aria-label') || '',
+    axis: [...body.querySelectorAll('.matchup-axis-team .matchup-axis-name')]
+      .map((el) => norm(el.textContent)),
+    legend: [...body.querySelectorAll('.matchup-legend-item')].map((el) => norm(el.textContent)),
+    caption: norm(table.querySelector('caption')?.textContent),
+    note: norm(body.querySelector('.stats-matchup-note')?.textContent),
+    tables: body.querySelectorAll('table').length,
+    avatars: table.querySelectorAll('.stats-matchup-avatar').length,
+    rowClasses: [...table.querySelectorAll('tbody th.matchup-player-row')]
+      .map((th) => th.className),
+  };
+})()`);
+
+await click('.stats-subtab[data-stats-view="matchups"]');
+const matchupsShown = await waitFor(`!!document.querySelector('#stats-body .stats-matchup-table')`);
+check('切到「对位」渲染出 5×5 击杀矩阵', matchupsShown);
+await sleep(250);
+await evaluate(`document.getElementById('stats-body').scrollTop = 0`);
+await screenshot(shotFor('_matchups_all'));
+const matchupAllUi = await readMatchupUi();
+const allCells = expectedMatchup('all');
+check('对位表按分数排序：行为队 A、列为队 B，5×5 共 25 格，都有头像和可访问名称',
+  matchupAllUi?.activeTab === '对位'
+  && matchupAllUi.tables === 1 && matchupAllUi.modeGroupLabel === '对位类型'
+  && JSON.stringify(matchupAllUi.rowIds) === JSON.stringify(matchupRosters[0].map((p) => Number(p.idx)))
+  && JSON.stringify(matchupAllUi.colIds) === JSON.stringify(matchupRosters[1].map((p) => Number(p.idx)))
+  && JSON.stringify(matchupAllUi.rowNames) === JSON.stringify(matchupRosters[0].map((p) => p.name))
+  && JSON.stringify(matchupAllUi.colNames) === JSON.stringify(matchupRosters[1].map((p) => p.name))
+  && matchupAllUi.cells.length === 25 && matchupAllUi.avatars === nPlayers
+  && matchupAllUi.cells.every((c) => c.title && c.aria === c.title && c.title.includes(' 对 ')),
+  JSON.stringify({ ui: matchupAllUi, rosterIds: matchupRosters.map((r) => r.map((p) => p.idx)) }));
+check('对位页的标题、视角、图例和两列表头一眼能读：行方击杀 / 列方击杀',
+  matchupAllUi?.title.startsWith('击杀对位') && matchupAllUi.title.includes('全场所有对枪击杀')
+  && JSON.stringify(matchupAllUi.axis) === JSON.stringify(libraryTeamNames)
+  && JSON.stringify(matchupAllUi.legend) === JSON.stringify(['行方击杀', '列方击杀'])
+  && matchupAllUi.caption.includes('每格为行方击杀 : 列方击杀')
+  && matchupAllUi.note.includes('只统计敌人在回合内的对枪击杀'),
+  JSON.stringify({ title: matchupAllUi?.title, legend: matchupAllUi?.legend, note: matchupAllUi?.note }));
+check('默认「全部击杀」：25 格的 击杀 : 死亡 与 API 的 matchups.all 逐格一致',
+  JSON.stringify(matchupAllUi?.modes) === JSON.stringify([
+    { text: '全部击杀', pressed: 'true', active: true },
+    { text: '首杀', pressed: 'false', active: false },
+    { text: 'AWP 击杀', pressed: 'false', active: false },
+  ])
+  && JSON.stringify(matchupAllUi.cells.map(({ row, col, kill, death }) => ({ row, col, kill, death })))
+    === JSON.stringify(allCells),
+  JSON.stringify({ modes: matchupAllUi?.modes, cells: matchupAllUi?.cells?.slice(0, 2), expected: allCells.slice(0, 2) }));
+
+await click('.matchup-mode[data-matchup-mode="first"]');
+const firstModeOn = await waitFor(`document.querySelector('.matchup-mode[data-matchup-mode="first"]')?.getAttribute('aria-pressed') === 'true'`);
+await sleep(150);
+const matchupFirstUi = await readMatchupUi();
+check('切到「首杀」：不请求新接口，25 格换成每个回合第一场对枪的计数',
+  firstModeOn && matchupFirstUi?.modes.find((m) => m.text === '首杀')?.active
+  && JSON.stringify(matchupFirstUi?.cells.map(({ row, col, kill, death }) => ({ row, col, kill, death })))
+    === JSON.stringify(expectedMatchup('first'))
+  && matchupFirstUi.note.includes('每回合第一个对枪击杀')
+  && matchupFirstUi.note.includes('每回合最多记一次')
+  && matchupFirstUi.title.includes('每回合第一场对枪'),
+  JSON.stringify({ modes: matchupFirstUi?.modes, note: matchupFirstUi?.note }));
+await screenshot(shotFor('_matchups_first'));
+
+await click('.matchup-mode[data-matchup-mode="awp"]');
+const awpModeOn = await waitFor(`document.querySelector('.matchup-mode[data-matchup-mode="awp"]')?.getAttribute('aria-pressed') === 'true'`);
+await sleep(150);
+const matchupAwpUi = await readMatchupUi();
+check('切到「AWP 击杀」：按击杀者武器筛出的 25 格和 API 的 matchups.awp 一致',
+  awpModeOn && stats.matchups.awp_ok === true
+  && matchupAwpUi?.modes.find((m) => m.text === 'AWP 击杀')?.active
+  && JSON.stringify(matchupAwpUi?.cells.map(({ row, col, kill, death }) => ({ row, col, kill, death })))
+    === JSON.stringify(expectedMatchup('awp'))
+  && matchupAwpUi.title.includes('击杀武器为 AWP 的对枪')
+  && matchupAwpUi.note.includes('按击杀者的武器识别 AWP')
+  && matchupAwpUi.note.includes('不要求受害者持狙'),
+  JSON.stringify({ modes: matchupAwpUi?.modes, note: matchupAwpUi?.note }));
+await screenshot(shotFor('_matchups_awp'));
+await click('.matchup-mode[data-matchup-mode="all"]');
+await waitFor(`document.querySelector('.matchup-mode[data-matchup-mode="all"]')?.getAttribute('aria-pressed') === 'true'`);
+
+// ── 整场汇总 ───────────────────────────────────────────────────────────────
 await click('.stats-subtab[data-stats-view="duels"]');
 await waitFor(`!!document.querySelector('#stats-body .stats-summary-full')`);
 await sleep(200);

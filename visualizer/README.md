@@ -351,8 +351,8 @@ python visualizer/tests/test_grenade_trajectories.py visualizer/outputs/test.csz
 **两个页签**，共用一块内容区：
 
 * **传统数据** —— `GET /api/stats`，服务端扫一遍内存里的整场 demo（`visualizer/stats.py`）。
-  顶部「传统数据 / AI 数据」页签的**下方**是它自己的四个子视图，按阅读顺序为
-  **概览 / 回合走势 / 经济 / 整场汇总**。
+  顶部「传统数据 / AI 数据」页签的**下方**是它自己的五个子视图，按阅读顺序为
+  **概览 / 回合走势 / 经济 / 对位 / 整场汇总**。
   * **概览**是比分舞台 + 三张本场领先卡 + 两队选手名单（带 Steam 头像的圆头像；
     头像取不到则保留姓名首字）；默认视图里没有表格。
   * **回合走势**把原来的回合矩阵换成一张「选手 × 回合」折线图：指标按
@@ -365,7 +365,13 @@ python visualizer/tests/test_grenade_trajectories.py visualizer/outputs/test.csz
   * **经济**是两队经济局分类、经济柱状时间线，以及**选手装备走势**折线图
     （个人装备价值 / 相对队内均值）；原来的单回合装备明细表已换成折线图 + 悬浮
     装备明细（见 §3.5.4）。
-  * **整场汇总**是传统数据里**唯一保留的表格**：默认 13 列核心合计，按需展开
+  * **对位**是一张 **5×5 击杀矩阵**：行是 `teams[0]` 的选手，列是 `teams[1]` 的
+    选手；每格写「**行方击杀 : 列方击杀**」，也就是行选手击杀列选手的次数，和列
+    选手击杀行选手的次数（后者就是行方的死亡）。上方三个筛选中，**全部击杀**读
+    `matchups.all`，**首杀**只取每回合第一个对枪击杀（`matchups.first`），
+    **AWP 击杀**只认击杀武器为 AWP 的击杀（`matchups.awp`）。这三个矩阵都在
+    `GET /api/stats` 的同一个响应里，切换只是本地重画，不会重新请求或重算。
+  * **整场汇总**是核心合计表：默认 13 列核心合计，按需展开
     首杀 / 首死 / 先手 / 侧背身 / 穿烟 / 多杀 / 残局 / 补枪九列进阶指标。
 * **AI 数据** —— `GET /api/ai/stats`，服务端逐回合跑模型（`app/ai/stats.py`）。
   现在也先给一张 **AI 回合走势**折线图（影响力 / 站位判断两组、五项指标，沿用
@@ -394,6 +400,14 @@ python visualizer/tests/test_grenade_trajectories.py visualizer/outputs/test.csz
 
 **传统那四个数在服务端算**（算完缓存在会话里）。不逐回合拉载荷让浏览器自己加：
 一个回合的载荷 100 KB~1 MB，24 个回合加起来几十 MB，而这份数据本来就在服务端内存里。
+
+**对位矩阵的口径**和上面「对枪」共用 `duel_kills()`：只算敌人之间、落在本回合采样
+范围内的事件，所以热身、自杀、队友击杀、回合结束后的收尾都不进矩阵。默认 `all`
+矩阵的**每行之和 == 该选手的 `enemy_kills`**，**每列之和 == `enemy_deaths`**；
+`first` 的每行 / 每列之和分别等于 `first_kills` / `first_deaths`。AWP 模式只认
+`data["weapons"]` 里名为 AWP 的**击杀者武器**（不要求受害者持狙）；老数据若没有
+武器名清单，`matchups.awp_ok` 为 `false`，前端显示「无法统计」而不是拿一屏 0
+冒充结果。`TRAD_VERSION` 因此升到 7（玩家页那份传统统计磁盘缓存一起失效）。
 
 #### 3.5.1 五个新指标的口径
 
@@ -601,7 +615,7 @@ pr1maly 的 `item_purchase` 是“这回合刚花了多少”——两个量不�
 ```bash
 # 聚合 + 新指标（首杀 / 先手 / 侧背身）+ 伤害口径 + 和库里的记分板对拍
 python visualizer/tests/test_stats.py app/data/csz/aurora-vs-vitality-m1-anubis__ecd40737.csz
-# 173 passed, 0 failed
+# 186 passed, 0 failed
 
 # AI 统计：探针 / 五个指标 / 聚合 / 缓存 / 两个玩家页端点（不用真的跑模型）
 python app/tests/test_ai_stats.py
@@ -611,10 +625,12 @@ python app/tests/test_ai_stats.py
 python -m app.server --port 5099 --no-watch &
 node visualizer/tests/test_stats_render.mjs http://127.0.0.1:5099 <match.csz>
 # （match.csz 要来自当前 Demo 库；脚本会用 /api/library/open 建批次走真实入口）
-# stats modal render: 67 passed, 0 failed
+# stats modal render: 74 passed, 0 failed
 # 截图落 .build/stats_modal.png（概览）、stats_modal_rounds.png、stats_modal_economy.png、
 # stats_modal_rounds_tooltip.png、stats_modal_economy_players.png、
 # stats_modal_economy_tooltip.png、stats_modal_summary.png、
+# stats_modal_matchups_all.png、stats_modal_matchups_first.png、
+# stats_modal_matchups_awp.png、
 # stats_modal_summary_expanded.png、stats_modal_ai.png、stats_modal_ai_zero_kill.png、
 # stats_modal_ai_zero_duel.png、stats_modal_ai_round_kills.png、
 # stats_modal_ai_round_kills_clamped.png、stats_modal_replay_quick.png
@@ -640,6 +656,11 @@ node visualizer/tests/test_player_stats.mjs http://127.0.0.1:5099 <steamid>
 * **经济局分类**：5 个回合分别覆盖手枪 / 经济 / 强起 / 半起 / 全起，逐档核对
   队伍人均装备价值、胜场、逐项金额；无 `inventory` 的旧数据必须是
   `available: false`，不能静默给 0。
+* **对位矩阵**：同一份 4 人 1 回合的合成用例里放了 AWP、AK、队友击杀、自杀、
+  回合外击杀与一条首杀，逐格核对 all / first / awp 三份矩阵；真实文件上再验
+  `all` 的行 / 列和 == `enemy_kills` / `enemy_deaths`、`first` 与首杀 / 首死一致、
+  AWP 只是全部对位的子集。浏览器用例再从 `/api/stats` 读同一份数据，逐格比对
+  25 个「击杀 : 死亡」并切换三种模式。
 
 ### 3.6 启动横幅：logo 字符画
 

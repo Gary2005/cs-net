@@ -973,6 +973,12 @@ def test_replay_stats_panel() -> None:
     check("traditional stats has its own overview / duel / round views",
           "data-stats-view" in html and "statsView" in code
           and "tradDuelBody" in code and "tradRoundsBody" in code)
+    check("traditional stats has a head-to-head matrix for all / first / AWP kills",
+          'data-stats-view="matchups"' in html and "tradMatchupBody" in code
+          and "STATS_MATCHUP_MODES = ['all', 'first', 'awp']" in code
+          and "data-matchup-mode" in code and "s.matchups" in code
+          and "m.awp_ok === false" in code
+          and html.index('data-stats-view="matchups"') < html.index('data-stats-view="duels"'))
     check("round data is drawn as grouped player-trend charts, not matrices",
           "renderTrendChart" in code and "statsChartState" in code
           and "data-stats-chart-group" in code and "data-chart-player" in code

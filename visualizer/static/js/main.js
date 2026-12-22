@@ -466,6 +466,7 @@ function onDataReady(summary) {
   statsSelectedPlayers = new Set();
   statsSelectionSeeded = false;
   statsSummaryExpanded = false;
+  statsMatchupMode = 'all';
   // AI 统计是另一条请求：序号 +1 让还没回来的那条结果直接作废（服务端会自己
   // 算完并写进磁盘缓存，不白跑）
   aiStatsPayload = null;
@@ -722,8 +723,9 @@ function renderRoundInspector() {
 // 5~8 分钟。绝大多数人点「统计」只是想看 K/D/ADR，不该为此等五分钟。所以
 // **切到 AI 页签才发这条请求**（需求原话），而且它走 NDJSON 流报进度。
 //
-// 传统数据分四层：概览（比分 / 领先 / 名单）→ 回合走势（折线图）→ 经济
-// → 整场汇总（唯一保留的表格）。回合数据全部走 `stats-charts.js` 的折线图：
+// 传统数据分五层：概览（比分 / 领先 / 名单）→ 回合走势（折线图）→ 经济
+// → 对位（行方击杀 : 列方击杀的矩阵）→ 整场汇总。回合数据全部走
+// `stats-charts.js` 的折线图：
 // 指标按组切换，圆形头像多选选手，Y 轴按当前所选选手的数自动取整。
 // AI 页签也复用同一张图：五项模型指标 + AI 整场汇总 + 逐击杀卡片（非表格）。
 // ═══════════════════════════════════════════════════════════════════════
@@ -744,8 +746,11 @@ let aiStatsSeq = 0;
 
 /** 当前页签：'trad' | 'ai'。关掉弹窗再打开时保留（用户刚才看的是哪一页）。 */
 let statsTab = 'trad';
-/** 传统页签内的视图：概览 → 回合走势 → 经济 → 整场汇总。AI 页签不使用这一层。 */
+/** 传统页签内的视图：概览 → 回合走势 → 经济 → 对位 → 整场汇总。AI 页签不使用这一层。 */
 let statsView = 'overview';
+/** 对位视图的筛选：'all'（全部击杀）/ 'first'（首杀）/ 'awp'（AWP 击杀）。 */
+let statsMatchupMode = 'all';
+const STATS_MATCHUP_MODES = ['all', 'first', 'awp'];
 
 // 每回合的数值都走同一张「选手 × 回合」折线图。字段按玩家熟悉的问法分组，
 // 下拉框每次只列当前一组的指标，避免把十几项统计塞进同一个菜单。
@@ -1375,6 +1380,136 @@ function summaryTable(teams, expanded) {
   }).join('');
 }
 
+// ── 对位矩阵：行选手击杀 : 列选手击杀 ─────────────────────────────────────
+//
+// 服务端 `matchups` 是 n×n 的「击杀者 → 受害者」次数矩阵。前端只用两队交叉的
+// 那一块：行 = `teams[0]`，列 = `teams[1]`；每格第一个数读 matrix[行][列]
+// （行方击杀），第二个数读转置 matrix[列][行]（列方击杀，也就是行方的死亡）。
+// 首杀 / AWP 是同一份矩阵另开的两个口径，不再请求一次 /api/stats。
+
+function statsMatchupModeLabel(mode) {
+  if (mode === 'first') return t('replay.stats.matchups.mode.first');
+  if (mode === 'awp') return t('replay.stats.matchups.mode.awp');
+  return t('replay.stats.matchups.mode.all');
+}
+
+function statsMatchupModeHint(mode) {
+  if (mode === 'first') return t('replay.stats.matchups.hint.first');
+  if (mode === 'awp') return t('replay.stats.matchups.hint.awp');
+  return t('replay.stats.matchups.hint.all');
+}
+
+function tradMatchupBody(s, teams) {
+  const m = s.matchups;
+  const mode = STATS_MATCHUP_MODES.includes(statsMatchupMode) ? statsMatchupMode : 'all';
+  const rowTeam = teams[0], colTeam = teams[1];
+  const modeButtons = STATS_MATCHUP_MODES.map((id) => {
+    const on = id === mode;
+    return `<button type="button" class="matchup-mode${on ? ' active' : ''}"
+        data-matchup-mode="${id}" aria-pressed="${on}"
+        title="${escHtml(statsMatchupModeHint(id))}">${escHtml(statsMatchupModeLabel(id))}</button>`;
+  }).join('');
+  const header = `<div class="stats-rounds-head stats-matchup-head">
+      <div class="section-title">${t('replay.stats.matchups.title')}<span class="hint">${
+        escHtml(statsMatchupModeHint(mode))
+      }</span></div>
+      <div class="matchup-modes" role="group" aria-label="${
+        escHtml(t('replay.stats.matchups.modeGroup'))
+      }">${modeButtons}</div>
+    </div>`;
+  const intro = `<div class="stats-block stats-matchups-block">${header}`;
+
+  if (!m || !Array.isArray(m.all) || !rowTeam || !colTeam) {
+    return `${intro}<div class="stats-empty">${t('replay.stats.matchups.unavailable')}</div></div>`;
+  }
+  if (mode === 'awp' && m.awp_ok === false) {
+    return `${intro}<div class="stats-empty">${t('replay.stats.matchups.awpUnavailable')}</div></div>`;
+  }
+  const grid = m[mode];
+  if (!Array.isArray(grid)) {
+    return `${intro}<div class="stats-empty">${t('replay.stats.matchups.unavailable')}</div></div>`;
+  }
+
+  const readCount = (from, to) => Number(grid[Number(from)]?.[Number(to)]) || 0;
+  const nameOf = (p) => p.name || `P${Number(p.idx) + 1}`;
+  const rowLabel = statsTeamLabel(rowTeam);
+  const colLabel = statsTeamLabel(colTeam);
+  const rowClass = statsTeamClass(rowTeam);
+  const colClass = statsTeamClass(colTeam);
+  const axis = `<div class="matchup-axis">
+      <span class="matchup-axis-team ${rowClass}"><i aria-hidden="true"></i><span class="matchup-axis-name">${
+        escHtml(rowLabel)
+      }</span><small>${t('replay.stats.matchups.row')}</small></span>
+      <span class="matchup-axis-arrow" aria-hidden="true">→</span>
+      <span class="matchup-axis-team ${colClass}"><i aria-hidden="true"></i><span class="matchup-axis-name">${
+        escHtml(colLabel)
+      }</span><small>${t('replay.stats.matchups.col')}</small></span>
+    </div>`;
+  const legend = `<div class="matchup-legend">
+      <span class="matchup-legend-item"><i class="matchup-swatch kill" aria-hidden="true"></i>${
+        t('replay.stats.matchups.killsLegend')
+      }</span>
+      <span class="matchup-legend-item"><i class="matchup-swatch death" aria-hidden="true"></i>${
+        t('replay.stats.matchups.deathsLegend')
+      }</span>
+    </div>`;
+
+  const colHeads = colTeam.rows.map((p) => {
+    const name = nameOf(p);
+    return `<th scope="col" class="matchup-player-col" data-matchup-col="${Number(p.idx)}"
+        title="${escHtml(name)}"><span class="matchup-player-head">${
+        statsAvatar(p, 'stats-matchup-avatar')
+      }<span class="matchup-player-name">${escHtml(name)}</span></span></th>`;
+  }).join('');
+
+  const bodyRows = rowTeam.rows.map((r) => {
+    const rn = nameOf(r);
+    const cells = colTeam.rows.map((c) => {
+      const cn = nameOf(c);
+      const kills = readCount(r.idx, c.idx);
+      const deaths = readCount(c.idx, r.idx);
+      const title = t('replay.stats.matchups.cellTitle', { a: rn, b: cn, k: kills, d: deaths });
+      return `<td class="matchup-cell${kills || deaths ? '' : ' is-zero'}"
+          data-matchup-row="${Number(r.idx)}" data-matchup-col="${Number(c.idx)}"
+          title="${escHtml(title)}" aria-label="${escHtml(title)}">
+          <span class="matchup-cell-score"><b class="matchup-kill">${kills}</b><span
+              class="matchup-sep" aria-hidden="true">:</span><span class="matchup-death">${
+                deaths
+              }</span></span>
+        </td>`;
+    }).join('');
+    return `<tr>
+        <th scope="row" class="matchup-player-row" data-matchup-row="${Number(r.idx)}"
+            title="${escHtml(rn)}"><span class="matchup-player-head">${
+          statsAvatar(r, 'stats-matchup-avatar')
+        }<span class="matchup-player-name">${escHtml(rn)}</span></span></th>
+        ${cells}
+      </tr>`;
+  }).join('');
+
+  const extraNote = mode === 'first' ? ` ${t('replay.stats.matchups.firstNote')}`
+    : mode === 'awp' ? ` ${t('replay.stats.matchups.awpNote')}` : '';
+  const caption = t('replay.stats.matchups.caption', { row: rowLabel, col: colLabel });
+  return `${intro}
+      <div class="matchup-panel">
+        <div class="matchup-meta">${axis}${legend}</div>
+        <div class="stats-table-scroll matchup-scroll">
+          <table class="stats-matchup-table">
+            <caption class="sr-only">${escHtml(caption)}</caption>
+            <thead><tr>
+              <th scope="col" class="matchup-corner"
+                  aria-label="${escHtml(t('replay.stats.matchups.cornerLabel'))}"><span
+                    class="matchup-corner-key" aria-hidden="true">K : D</span></th>
+              ${colHeads}
+            </tr></thead>
+            <tbody>${bodyRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="stats-note stats-matchup-note">${t('replay.stats.matchups.note')}${extraNote}</div>
+    </div>`;
+}
+
 /** 整场汇总表：保留整场口径，保留所有首杀 / 先手 / 侧背身 / 穿烟等细节。 */
 function tradDuelBody(s, teams) {
   // 平台把赛前热身也录进 demo 时（5E 就是），热身击杀曾经算进第一回合。
@@ -1607,6 +1742,7 @@ function tradEconomyBody(s, teams) {
 }
 
 function tradBody(s, teams) {
+  if (statsView === 'matchups') return tradMatchupBody(s, teams);
   if (statsView === 'duels') return tradDuelBody(s, teams);
   if (statsView === 'rounds') return tradRoundsBody(s, teams);
   if (statsView === 'economy') return tradEconomyBody(s, teams);
@@ -1695,7 +1831,7 @@ function syncStatsSubnav(visible) {
 }
 
 function switchStatsView(view) {
-  if (!['overview', 'duels', 'rounds', 'economy'].includes(view)) return;
+  if (!['overview', 'duels', 'rounds', 'economy', 'matchups'].includes(view)) return;
   statsView = view;
   renderStats();
   const body = $('stats-body');
@@ -4066,6 +4202,15 @@ function bindEvents() {
     if (e.target.closest('[data-stats-summary-toggle]')) {
       statsSummaryExpanded = !statsSummaryExpanded;
       rerenderStatsView('[data-stats-summary-toggle]');
+      return;
+    }
+    const matchupMode = e.target.closest('[data-matchup-mode]');
+    if (matchupMode) {
+      const next = matchupMode.dataset.matchupMode;
+      if (STATS_MATCHUP_MODES.includes(next) && next !== statsMatchupMode) {
+        statsMatchupMode = next;
+        rerenderStatsView(`[data-matchup-mode="${next}"]`);
+      }
       return;
     }
     if (e.target.closest('#stats-ai-retry')) loadAiStats(true);
