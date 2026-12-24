@@ -58,57 +58,12 @@ body { background: var(--ink-0); }
 
 /* ── 玩家列表 ──────────────────────────────────────────────────────────── */
 
-.team-header { font-size: var(--fs-1); color: var(--t3); letter-spacing: 0; }
-.team-group.ct .team-name { color: var(--ct); }
-.team-group.t .team-name { color: var(--tt); }
+/* 玩家卡 / 展开详情的版式和装备剪影都在 style.css 的「玩家列表」一段；这里
+   只保留这一页特有的 token 级覆盖。卡片本身现在是信息载体，不再整块发亮。 */
+.team-header { color: var(--t3); }
 .team-count { color: var(--t3); }
-
-.player-card {
-  background: var(--ink-1);
-  border: 1px solid var(--rule);
-  border-left-width: 2px;
-  border-radius: var(--r-chip);
-  transition: background 0.12s, border-color 0.12s;
-}
-.player-card:hover { background: var(--ink-2); border-color: var(--rule-strong); }
-.player-card.ct { border-left-color: var(--ct); }
-.player-card.t { border-left-color: var(--tt); }
-.player-card.expanded { background: var(--ink-2); border-color: var(--rule-strong); }
-
-.pc-idx {
-  font-family: var(--mono);
-  font-size: var(--fs-1);
-  border-radius: 2px;
-  background: var(--ink-2);
-  color: var(--t2);
-}
-.player-card.ct .pc-idx { background: rgba(90, 165, 255, 0.16); color: var(--ct); }
-.player-card.t .pc-idx { background: rgba(232, 145, 60, 0.16); color: var(--tt); }
-.pc-name { font-size: var(--fs-2); }
-.pc-hp { font-family: var(--mono); font-size: var(--fs-1); }
-.player-card.ct .pc-hp { color: var(--t2); }
-.player-card.t .pc-hp { color: var(--t2); }
-.pc-hp.low { color: var(--bad) !important; }
-.pc-hpbar { background: rgba(255, 255, 255, 0.10); border-radius: 2px; }
-.pc-hpfill { border-radius: 2px; }
-.player-card.ct .pc-hpfill { background: var(--ct); }
-.player-card.t .pc-hpfill { background: var(--tt); }
-.pc-chevron { color: var(--t3); }
-
-.player-detail { border-top: 1px solid var(--rule); }
-.pd-row { font-size: var(--fs-1); }
 .pd-label { color: var(--t3); }
 .pd-row b { color: var(--t1); font-weight: 500; font-family: var(--mono); }
-.pd-inv { color: var(--t2); font-size: var(--fs-1); }
-.pd-cam {
-  background: var(--ink-1);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-chip);
-  color: var(--t2);
-  font-size: var(--fs-1);
-}
-.pd-cam:focus { border-color: var(--rule-strong); box-shadow: none; }
-.pd-cam option { background: var(--ink-1); color: var(--t1); }
 
 .round-stats { border-top: 1px solid var(--rule); }
 .stat-row { font-size: var(--fs-1); }

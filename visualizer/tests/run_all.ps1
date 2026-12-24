@@ -67,6 +67,10 @@ Step 'cross-module imports/exports' {
     node visualizer/tests/check_imports.mjs
 }
 
+Step 'player panel loadout grouping' {
+    node visualizer/tests/check_player_loadout.mjs
+}
+
 Step 'demo weapon -> model coverage' {
     node visualizer/tests/check_weapon_coverage.mjs
 }

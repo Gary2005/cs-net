@@ -1907,12 +1907,12 @@ node visualizer/tests/test_camera_follow.mjs http://127.0.0.1:5099 /path/to/matc
 
 ## 4.13 第一人称摄像机
 
-左侧玩家卡片点开之后，详情最上面有一条 **🎥 摄像机** 下拉：
+左侧玩家卡片点开之后，详情最上面有一条 **摄像机** 下拉：
 
 | 选项 | 行为 |
 |---|---|
 | 跟随镜头（默认） | 原来的 orbit 行为：飞到选手旁边，跟着他走，可拖拽 / 滚轮 / WASD |
-| 👁 第一人称摄像机 | 镜头锁在该选手眼睛上，屏幕中心画准星，下方显示实时 HUD |
+| 第一人称摄像机 | 镜头锁在该选手眼睛上，屏幕中心画准星，下方显示实时 HUD |
 
 ### 4.13.1 镜头为什么是"锁死"的
 
@@ -2421,6 +2421,32 @@ node visualizer/tests/test_i18n_switch.mjs http://127.0.0.1:5099
 已知限制：`/api/*` 返回的**错误文案**和后台任务的 `title` / `step` 仍是服务端
 中文（数据层还没接 i18n），它们只会在失败提示和任务抽屉里出现。
 
+## 4.17 玩家面板：血量环、状态与装备剪影
+
+左侧栏加宽到 300px（≤1100px 时 250px）。每张玩家卡只画一次这名选手的状态：
+头像 + 环形血量 + 槽位 + 名字，名字下面紧跟状态、护甲四态（无甲 / 有甲无盔 /
+无甲有盔 / 有甲有盔，由盾牌 + 头盔两个 SVG 的显隐组合）和只在持有拆弹器时出现
+的徽章；再下面是一条凹槽式的装备栏。点卡片（或聚焦后按 Enter / Space）展开的
+详情贴在卡片下方，**只有**摄像机下拉与位置 / 速度 / 地面 / 下蹲 / 开枪数据，
+不再重复头像、名字、状态、护甲或装备。侧栏会把详情滚进可见区。
+
+* `visualizer/static/js/player-loadout.js` 是纯函数：把 `inventory` 的显示名分成
+  `primary` / `secondary` / `knife` / `utility`，道具组按 闪光 → 烟 → 火 → 雷 →
+  Zeus → C4 排。当前武器即使没出现在 inventory 里也会补进来（旧 .csz 没有
+  inventory 时，至少还能看到手里这把）。
+* 装备图标直接用 `static/assets/weapon_icons/` 的官方渲染图，CSS 把它压成单色
+  剪影：平常 40% 透明，当前使用的那件 `.is-active` 是 100% 白 + 轻微投影。刀也会
+  显示（按名字判断，覆盖所有 knife / bayonet / karambit / daggers 和内部短名）。
+* 卡片用队色做左侧色条、头像血环、编号和展开状态；装备栏把主武器 / 副武器 /
+  刀放左边，道具与 C4 靠右并用细线分隔。阵亡时装备栏收起，只在头部显示「已阵亡」。
+* 装备、血量、护甲、状态每帧都从 `getPlayerState()` 刷新；装备 DOM 只在 inventory /
+  weapon / alive 变化时重建（`syncPlayerLoadout` 缓存上一次的引用）。
+
+```bash
+node visualizer/tests/check_player_loadout.mjs
+# 63 个图标名都能归类；主 / 副 / 刀 / 道具+C4 的分组、顺序、去重
+```
+
 ---
 
 ## 5. 数据是怎么送到浏览器的（为什么要这么设计）
@@ -2493,6 +2519,7 @@ visualizer/
 │  │  ├─ main.js                入口：加载 / 回放 / 数据检查面板 / 可见性眼睛
 │  │  │                          + **相机跟随**（选中玩家后跟着他走，见 §4.11）
 │  │  │                          + **WASD 推机位时自动取消选中**（见 §4.12）
+│  │  ├─ player-loadout.js      ★ 玩家卡装备分组：主 / 副 / 刀 / 道具 + C4（纯函数，见 §4.17）
 │  │  ├─ replay-core.js         紧凑载荷解码 + 回放引擎（demo_extract v6/v7 字段）
 │  │  │                          也是**下蹲常数**（眼高 64.0938 / 行程 18）和
 │  │  │                          **步态常数**（步幅 112 HU / 摆角 0.60）的唯一出处
@@ -2525,6 +2552,7 @@ visualizer/
 │  │  └─ loading.js             加载动画（从 cs-net copy）
 │  └─ three/                    Three.js r 本地副本（build + OrbitControls + OBJLoader）
 ├─ tests/
+│  ├─ check_player_loadout.mjs      玩家面板装备分组 / 排序 / 去重（纯 node）
 │  ├─ test_voxel_parity.py           JS 体素解码器 vs voxel.py 的逐位一致性测试
 │  ├─ test_grenade_trajectories.py   一个投掷物 = 一条轨迹（按 eid 分组）的回归测试
 │  ├─ test_crouch_payload.py         .csz → server.py → replay-core.js 的下蹲端到端一致性

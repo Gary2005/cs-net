@@ -174,7 +174,7 @@ body {
 .main-container {
   flex: 1;
   display: grid;
-  grid-template-columns: 252px minmax(0, 1fr) 340px;
+  grid-template-columns: 300px minmax(0, 1fr) 340px;
   gap: 0;
   min-height: 0;
 }
@@ -207,105 +207,285 @@ body {
   box-shadow: 0 1px 4px rgba(139, 92, 246, 0.5);
 }
 
-/* 玩家列表（按队伍分组） */
-.player-list { display: flex; flex-direction: column; gap: 14px; }
+/* 玩家列表（按队伍分组）
+   每张卡 = 场上状态（头像血环 + 名字 + 状态/护甲/拆弹器）+ 装备栏。
+   展开详情是接在卡片下面的一块抽屉，只放摄像机与遥测；头像、名字、状态和
+   装备不会在那里再出现一遍。 */
+.player-list { display: flex; flex-direction: column; gap: 18px; }
 .placeholder-text { color: var(--text-dim); font-size: 12px; text-align: center; padding: 20px 0; }
 
 .team-group { display: flex; flex-direction: column; gap: 6px; }
 .team-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 5px 8px 4px;
-  font-size: 11px; font-weight: 700; letter-spacing: 1px;
-  border-bottom: 1px solid rgba(110, 160, 255, 0.14);
+  padding: 3px 4px 6px;
+  font-size: 11px; font-weight: 600; letter-spacing: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.team-group.ct { --team-color: var(--ct); --team-rgb: 90, 165, 255; }
+.team-group.t { --team-color: var(--tt); --team-rgb: 232, 145, 60; }
+.team-name { display: inline-flex; align-items: center; gap: 7px; }
+.team-name::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--team-color); box-shadow: 0 0 7px rgba(var(--team-rgb), 0.5);
 }
 .team-group.ct .team-name { color: var(--ct); }
-.team-group.t .team-name { color: var(--t); }
-.team-count { color: var(--text-dim); font-weight: 500; font-size: 10px; }
+.team-group.t .team-name { color: var(--tt); }
+.team-count {
+  color: var(--text-dim); font-weight: 500; font-size: 10px;
+  font-family: var(--mono); line-height: 1; padding: 3px 6px;
+  border: 1px solid var(--rule); border-radius: 999px;
+}
 
 .player-card {
-  display: flex; flex-direction: column; gap: 5px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: rgba(23, 33, 60, 0.55);
-  border: 1px solid rgba(110, 160, 255, 0.12);
-  transition: all 0.2s;
+  --team-rgb: 255, 255, 255;
+  position: relative;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px 9px 11px;
+  border-radius: 8px;
+  background:
+    linear-gradient(108deg, rgba(var(--team-rgb), 0.085), transparent 43%),
+    var(--ink-1);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--team-color, var(--t3));
+  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
   cursor: pointer;
   user-select: none;
 }
-.player-card:hover { background: rgba(30, 43, 78, 0.72); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35); }
-.player-card.ct { border-left: 3px solid var(--ct); }
-.player-card.t { border-left: 3px solid var(--t); }
-.player-card.dead { opacity: 0.45; }
+.player-card.ct { --team-color: var(--ct); --team-rgb: 90, 165, 255; }
+.player-card.t { --team-color: var(--tt); --team-rgb: 232, 145, 60; }
+.player-card:hover {
+  border-color: rgba(var(--team-rgb), 0.30);
+  border-left-color: var(--team-color);
+  background:
+    linear-gradient(108deg, rgba(var(--team-rgb), 0.13), transparent 48%),
+    var(--ink-2);
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.18);
+}
+.player-card:focus-visible { outline: 2px solid var(--team-color, var(--t1)); outline-offset: 2px; }
+.player-card.dead .pc-main { opacity: 0.52; filter: saturate(0.4); }
+.player-card.dead .pc-gear { display: none; }
 .player-card.expanded {
-  background: rgba(33, 47, 86, 0.8);
-  box-shadow: 0 4px 18px rgba(56, 189, 248, 0.10), 0 0 0 1px rgba(56, 189, 248, 0.25);
+  background:
+    linear-gradient(108deg, rgba(var(--team-rgb), 0.16), transparent 55%),
+    var(--ink-2);
+  border-color: rgba(var(--team-rgb), 0.34);
+  border-left-color: var(--team-color);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
-.pc-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.pc-idx {
-  width: 22px; height: 22px; border-radius: 6px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 700;
-  background: rgba(110, 160, 255, 0.10);
-  color: var(--text-dim);
-  flex-shrink: 0;
-}
-.player-card.ct .pc-idx { background: rgba(90, 165, 255, 0.18); color: var(--ct); }
-.player-card.t .pc-idx { background: rgba(255, 159, 67, 0.18); color: var(--t); }
-.pc-name { flex: 1; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pc-hp { font-size: 12px; font-weight: 600; }
-.player-card.ct .pc-hp { color: var(--ct); }
-.player-card.t .pc-hp { color: var(--t); }
-.pc-hp.low { color: var(--red) !important; }
-.pc-hpbar { width: 44px; height: 5px; border-radius: 3px; background: rgba(110, 160, 255, 0.14); overflow: hidden; }
-.pc-hpfill { height: 100%; border-radius: 3px; transition: width 0.3s; }
-.player-card.ct .pc-hpfill { background: linear-gradient(90deg, #3f8be8, var(--ct)); }
-.player-card.t .pc-hpfill { background: linear-gradient(90deg, #e08a2e, var(--t)); }
-.pc-chevron { color: var(--text-dim); font-size: 10px; transition: transform 0.2s; }
-.player-card.expanded .pc-chevron { transform: rotate(180deg); }
 
-/* 玩家详情卡 */
+.pc-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pc-hp-wrap {
+  --hp-color: var(--team-color, var(--t2));
+  position: relative; width: 44px; height: 44px; flex: 0 0 44px;
+  display: flex; align-items: center; justify-content: center;
+}
+.pc-hp-wrap.low { --hp-color: var(--bad); }
+/* 环形 HP：从 12 点方向顺时针填。真正的数字在右下角的实心小徽章里。 */
+.pc-hp-ring {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(
+    var(--hp-color) calc(var(--hp, 0) * 1%),
+    rgba(255, 255, 255, 0.10) 0
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+}
+.pc-hp-wrap .pc-avatar {
+  --sr-avatar-size: 32px;
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+}
+.pc-hp {
+  position: absolute; right: -2px; bottom: -2px;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 18px; padding: 0 4px;
+  border: 2px solid var(--ink-1); border-radius: 999px;
+  background: var(--hp-color); color: #071019;
+  font-family: var(--mono); font-size: 10px; font-weight: 700;
+  line-height: 1; font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+.player-card.dead .pc-hp { background: var(--ink-2); color: var(--bad); }
+
+.pc-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0; }
+.pc-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pc-idx {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; min-width: 21px; height: 16px; padding: 0 4px;
+  border: 1px solid rgba(var(--team-rgb), 0.24); border-radius: 4px;
+  color: var(--team-color); background: rgba(var(--team-rgb), 0.08);
+  font-family: var(--mono); font-size: 9px; font-weight: 600; line-height: 1;
+  letter-spacing: 0.02em;
+}
+.pc-name {
+  flex: 1; min-width: 0;
+  font-size: 14px; font-weight: 600; line-height: 1.4; letter-spacing: -0.005em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pc-chevron {
+  display: inline-grid; place-items: center;
+  flex: none; width: 20px; height: 20px; margin-left: 1px;
+  border: 1px solid transparent; border-radius: 5px;
+  color: var(--t3); transition: transform 0.2s, color 0.14s, border-color 0.14s, background 0.14s;
+}
+.pc-chevron svg { display: block; width: 12px; height: 12px; }
+.player-card:hover .pc-chevron { color: var(--t2); border-color: var(--rule); }
+.player-card.expanded .pc-chevron {
+  transform: rotate(180deg); color: var(--t1);
+  border-color: rgba(var(--team-rgb), 0.30); background: rgba(var(--team-rgb), 0.10);
+}
+
+.pc-vitals { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; margin-top: 2px; }
+.pc-status, .pc-armor-chip, .pc-defuser-chip {
+  display: inline-flex; align-items: center; gap: 3px; flex: none;
+  height: 19px; padding: 0 6px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.035); color: var(--t2);
+  font-size: 10px; line-height: 1; white-space: nowrap;
+}
+.pc-status { gap: 5px; padding: 0 7px 0 6px; }
+.pc-status::before {
+  content: ''; flex: none; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 0 2px rgba(127, 191, 154, 0.12);
+}
+.pc-status[data-state="flashed"] { color: var(--warn); background: rgba(229, 165, 75, 0.09); }
+.pc-status[data-state="flashed"]::before { background: var(--warn); box-shadow: 0 0 0 2px rgba(229, 165, 75, 0.15); }
+.pc-status[data-state="dead"] { color: var(--bad); background: rgba(229, 100, 91, 0.08); padding-left: 7px; }
+.pc-status[data-state="dead"]::before { display: none; }
+.pc-armor-chip { color: var(--t3); }
+.pc-armor-chip[data-state="armor"],
+.pc-armor-chip[data-state="helmet"],
+.pc-armor-chip[data-state="both"] { color: var(--t1); }
+.pc-armor-svg, .pc-defuser-svg { width: 12px; height: 12px; flex: none; }
+.pc-armor-svg { opacity: 0.2; }
+.pc-armor-chip[data-state="armor"] .pc-armor-shield,
+.pc-armor-chip[data-state="helmet"] .pc-armor-helmet,
+.pc-armor-chip[data-state="both"] .pc-armor-shield,
+.pc-armor-chip[data-state="both"] .pc-armor-helmet { opacity: 1; }
+.pc-armor { margin-left: 3px; font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--t1); }
+.pc-armor-chip[data-state="none"] .pc-armor { color: var(--t3); font-weight: 500; }
+.pc-defuser-chip { gap: 4px; color: var(--ok); background: rgba(127, 191, 154, 0.08); }
+
+/* 装备：主武器 / 副武器 / 刀一组，道具和 C4 靠右、用细线分隔。 */
+.pc-gear {
+  display: flex; flex-direction: column;
+  padding: 6px 8px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(4, 6, 10, 0.38), rgba(4, 6, 10, 0.16));
+}
+.pc-loadout {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px;
+  min-width: 0; min-height: 30px; padding-left: 0;
+}
+.pc-loadout .ld-main { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.pc-loadout .ld-utility {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 1px;
+  padding-left: 6px; border-left: 1px solid var(--rule);
+}
+.pc-loadout .ld-main + .ld-utility { margin-left: auto; }
+.eq-item { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 0; }
+.eq-img {
+  display: block; width: 100%; height: 100%; object-fit: contain;
+  filter: brightness(0) invert(1); opacity: 0.40;
+  transition: opacity 0.14s, filter 0.14s;
+}
+.player-card:hover .eq-img { opacity: 0.58; }
+.eq-item.is-active .eq-img {
+  opacity: 1;
+  filter: brightness(0) invert(1) drop-shadow(0 0 5px rgba(255, 255, 255, 0.32));
+}
+.eq-img.is-broken { display: none; }
+.pc-loadout .eq-primary { width: 62px; height: 31px; }
+.pc-loadout .eq-secondary { width: 34px; height: 24px; }
+.pc-loadout .eq-knife { width: 20px; height: 20px; }
+.pc-loadout .eq-utility { width: 14px; height: 14px; }
+.ld-empty { color: var(--t3); font-size: var(--fs-1); line-height: 1.5; }
+
+/* 展开详情：贴在卡片下方的抽屉。头像 / 名字 / 状态 / 装备都已在上面的卡里，
+   这里只放摄像机和遥测，不再复制一份。 */
 .player-detail {
-  background: rgba(17, 26, 52, 0.85);
-  border: 1px solid rgba(110, 160, 255, 0.16);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin-left: 6px;
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 8px;
+  margin-top: -6px;
+  padding: 10px 12px 11px;
+  border: 1px solid rgba(var(--team-rgb), 0.24);
+  border-top: 0;
+  border-left: 3px solid var(--team-color);
+  border-radius: 0 0 8px 8px;
+  background: var(--ink-1);
   animation: detail-in 0.2s ease;
 }
+.player-detail.ct { --team-color: var(--ct); --team-rgb: 90, 165, 255; }
+.player-detail.t { --team-color: var(--tt); --team-rgb: 232, 145, 60; }
 @keyframes detail-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+
 .pd-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 11px; }
 .pd-label { color: var(--text-dim); flex-shrink: 0; }
 .pd-row b { color: var(--text); font-weight: 600; text-align: right; }
-.pd-inv { color: var(--text); text-align: right; line-height: 1.5; word-break: break-all; }
+.pd-row > :last-child { text-align: right; }
+.pd-stats { display: flex; flex-direction: column; gap: 0; }
+.pd-stats .pd-row { align-items: center; padding: 5px 0; border-bottom: 1px solid var(--rule); }
+.pd-stats .pd-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.pd-stats .pd-label { font-size: 10px; }
+.pd-stats .pd-row > :last-child { color: var(--t1); font-size: 10.5px; line-height: 1.5; }
 
-/* 卡片详情里的「摄像机」下拉：选第一人称就进入该选手的 POV。
-   样式和底部回放控件同一套深色玻璃，避免原生 select 在暗色面板里发白。 */
+/* 卡片详情里的「摄像机」下拉：选第一人称就进入该选手的 POV。 */
 .pd-cam-row {
   align-items: center;
-  padding-bottom: 6px;
-  margin-bottom: 2px;
-  border-bottom: 1px dashed rgba(110, 160, 255, 0.14);
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
 }
+.pd-row .pd-cam-label {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--t2); font-size: var(--fs-1);
+}
+.pd-cam-svg { width: 14px; height: 14px; flex: none; opacity: 0.9; }
 .pd-cam {
   flex: 1;
   min-width: 0;
-  max-width: 150px;
-  background: rgba(16, 26, 51, 0.92);
-  border: 1px solid rgba(56, 189, 248, 0.30);
-  color: var(--text);
-  padding: 3px 5px;
-  border-radius: 6px;
+  max-width: 170px;
+  height: 29px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: rgba(255, 255, 255, 0.035);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  border: 1px solid rgba(var(--team-rgb), 0.22);
+  border-radius: 5px;
+  color: var(--t1);
+  padding: 0 26px 0 9px;
   font-family: var(--font);
   font-size: 11px;
+  line-height: 1.2;
   cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s;
 }
-.pd-cam:hover { border-color: rgba(56, 189, 248, 0.60); }
-.pd-cam:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15); }
-.pd-cam option { background: var(--panel-solid); color: var(--text); }
+.pd-cam:hover { border-color: rgba(var(--team-rgb), 0.45); background-color: rgba(255, 255, 255, 0.055); }
+.pd-cam:focus { outline: none; }
+.pd-cam:focus-visible { outline: 2px solid var(--team-color); outline-offset: 1px; }
+.pd-cam option { background: var(--ink-1); color: var(--t2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .player-detail { animation: none; }
+  .player-card, .pc-chevron, .eq-img, .pd-cam { transition: none; }
+}
+
+/* 左栏在 ≤1100px 收成 250px：装备栏同步缩一圈，五个道具 + C4 仍能排在一行。 */
+@media (max-width: 1100px) {
+  .pc-gear { padding: 5px 6px 4px; }
+  .pc-loadout { gap: 2px 4px; min-height: 26px; }
+  .pc-loadout .ld-main { gap: 3px; }
+  .pc-loadout .ld-utility { padding-left: 4px; }
+  .pc-loadout .eq-primary { width: 50px; height: 27px; }
+  .pc-loadout .eq-secondary { width: 29px; height: 21px; }
+  .pc-loadout .eq-knife { width: 18px; height: 18px; }
+  .pc-loadout .eq-utility { width: 12px; height: 12px; }
+}
 /* 进入第一人称后，卡片上留一条状态提示；相机锁定期间不该再点别的卡片 */
 .player-card.fp-source {
-  border-color: rgba(52, 211, 153, 0.55);
+  border-top-color: rgba(52, 211, 153, 0.55);
+  border-right-color: rgba(52, 211, 153, 0.55);
+  border-bottom-color: rgba(52, 211, 153, 0.55);
   box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.30), 0 4px 18px rgba(52, 211, 153, 0.12);
 }
 
@@ -1118,10 +1298,10 @@ body {
 @media (max-width: 1100px) {
   /* 中间 340px 右栏要装得下选手指标和传统数据，缩到 320px 即可；
      1024 这类常见桌面宽度仍保留它。到 1000 以下才整栏收起并释放那一列。 */
-  .main-container { grid-template-columns: 210px minmax(0, 1fr) 320px; }
+  .main-container { grid-template-columns: 250px minmax(0, 1fr) 320px; }
 }
 @media (max-width: 1000px) {
-  .main-container { grid-template-columns: 210px minmax(0, 1fr); }
+  .main-container { grid-template-columns: 250px minmax(0, 1fr); }
   #right-panel { display: none; }
 }
 @media (max-width: 820px) {

@@ -61,6 +61,7 @@ import {
 } from './visibility.js';
 import { createPlayerXRayTester } from './player-xray.js';
 import { preloadSpriteSequences, assetDebugStats, weaponIconUrl } from './cs2-assets.js';
+import { buildPlayerLoadout, hasLoadout } from './player-loadout.js';
 import {
   attachWeapon, clearWeaponModels, setWeaponModelsVisible,
   renderWeaponShowcase, weaponModelDebugStats, preloadNadeModels,
@@ -2181,6 +2182,158 @@ function syncCameraSelects() {
   }
 }
 
+// ── 玩家面板：装备剪影 / 血量环 / 护甲图标 ───────────────────────────────
+//
+// 头像、状态、护甲和整套装备都只在卡片上画一次；展开详情只剩摄像机和下方
+// 的遥测数据，不再复制一份头像 / 名字 / 装备。装备只画 silhouette，当前使用
+// 的那件用 `.is-active` 点亮成白色。图标是 Valve 的 512×384 颜色图，用 CSS
+// filter 压成单色剪影（透明度只作用在图片 alpha 上，透明底不会被染色）。
+
+const ARMOR_SHIELD_SVG = `<svg class="pc-armor-svg pc-armor-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>`;
+const ARMOR_HELMET_SVG = `<svg class="pc-armor-svg pc-armor-helmet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 18a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v2z"/><path d="M10 10V5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v5"/><path d="M4 15v-3a6 6 0 0 1 6-6"/><path d="M14 6a6 6 0 0 1 6 6v3"/></svg>`;
+const DEFUSER_SVG = `<svg class="pc-defuser-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></svg>`;
+const CHEVRON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
+const CAMERA_SVG = `<svg class="pd-cam-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>`;
+
+/** 玩家头像沿用统计弹窗那一份（Steam 头像 + 名字首字兜底）。 */
+function playerAvatarHtml(i) {
+  const p = (matchData.players || [])[i] || {};
+  return statsAvatar({
+    name: p.name || `P${i + 1}`,
+    steamid: p.steamid || '',
+    idx: i,
+  }, 'pc-avatar');
+}
+
+/** 环形血条：SVG/CSS 都不画数字，数字落在头像右下角的小徽章里。 */
+function playerHpHtml(i) {
+  return `<div class="pc-hp-wrap" role="img" aria-label="${escHtml(t('replay.player.hp'))}">
+      <span class="pc-hp-ring" aria-hidden="true"></span>
+      ${playerAvatarHtml(i)}
+      <span class="pc-hp">—</span>
+    </div>`;
+}
+
+function updatePlayerHp(wrap, hp, alive) {
+  if (!wrap) return;
+  const n = alive ? Math.max(0, Math.min(100, Math.round(hp || 0))) : 0;
+  wrap.style.setProperty('--hp', String(n));
+  wrap.classList.toggle('low', alive && n <= 30);
+  wrap.setAttribute('aria-label', alive
+    ? `${t('replay.player.hp')} ${n} / 100`
+    : t('replay.player.status.dead'));
+  const num = wrap.querySelector('.pc-hp');
+  if (num) {
+    num.textContent = alive ? String(n) : '✕';
+    num.classList.toggle('low', alive && n <= 30);
+  }
+}
+
+function equipmentItemHtml(name, kind, active) {
+  const label = active ? t('replay.player.equip.current', { name }) : name;
+  return `<span class="eq-item eq-${kind}${active ? ' is-active' : ''}" role="img"
+      title="${escHtml(label)}" aria-label="${escHtml(label)}">
+      <img class="eq-img" data-eq-name="${escHtml(name)}" alt="" decoding="async">
+    </span>`;
+}
+
+/** 图标映射是异步加载的；没加载好时 weaponIconUrl 的 onReady 回来再补 src。 */
+function hydrateLoadoutIcons(root) {
+  for (const img of root.querySelectorAll('img.eq-img[data-eq-name]')) {
+    if (img.getAttribute('src')) continue;
+    const name = img.dataset.eqName;
+    const url = weaponIconUrl(name, (readyUrl) => {
+      if (readyUrl && img.isConnected) img.src = readyUrl;
+    });
+    if (url) img.src = url;
+  }
+}
+
+function loadoutMarkup(st) {
+  if (!st.alive) return `<span class="ld-empty">${escHtml(t('replay.player.status.dead'))}</span>`;
+  const activeName = st.weapon >= 0
+    ? weaponName(st.weapon).replace(/^weapon_/i, '')
+    : '';
+  const loadout = buildPlayerLoadout(
+    (st.inventory || []).map((id) => weaponName(id)),
+    activeName,
+  );
+  if (!hasLoadout(loadout)) {
+    return `<span class="ld-empty">${escHtml(t('replay.player.noEquipment'))}</span>`;
+  }
+  const item = (name, kind) => equipmentItemHtml(name, kind, name === activeName);
+  const main = [
+    ...loadout.primary.map((name) => item(name, 'primary')),
+    ...loadout.secondary.map((name) => item(name, 'secondary')),
+    ...loadout.knife.map((name) => item(name, 'knife')),
+  ].join('');
+  const utility = loadout.utility.map((name) => item(name, 'utility')).join('');
+  return (main ? `<div class="ld-main">${main}</div>` : '')
+    + (utility ? `<div class="ld-utility" role="group"
+        aria-label="${escHtml(t('replay.player.utility'))}">${utility}</div>` : '');
+}
+
+/**
+ * 只在状态真正变化时重建装备 DOM。updatePlayerPanelFrame 每帧都会走，所以
+ * 不能每帧 innerHTML（会打断 img 加载、也浪费）。用 inventory 的 id 串做
+ * 签名：没有 inventory 的旧文件里 inventoryAt() 每次都返回一个新的空数组，
+ * 所以不能只比数组引用（否则空数组会每帧重建）。
+ */
+function syncPlayerLoadout(el, st) {
+  if (!el) return;
+  const inv = st.inventory || [];
+  const sig = st.alive ? `${st.weapon}|${inv.join(',')}` : 'dead';
+  if (el._loadoutSig === sig) return;
+  el._loadoutSig = sig;
+  el.innerHTML = loadoutMarkup(st);
+  hydrateLoadoutIcons(el);
+}
+
+/** 护甲图标四态的可读提示（也顺便让 i18n 扫描器看得见每个 key）。 */
+function armorStateLabel(state) {
+  if (state === 'both') return t('replay.player.armorState.both');
+  if (state === 'armor') return t('replay.player.armorState.armor');
+  if (state === 'helmet') return t('replay.player.armorState.helmet');
+  return t('replay.player.armorState.none');
+}
+
+/**
+ * 状态 / 护甲四态 / 拆弹器只画在卡片头部。它们以前在展开详情里又画一遍，
+ * 于是点开后会看到同一副头像、同一行血量和同一套装备重复出现——这里统一
+ * 更新卡片上的那一份，详情只负责摄像机与遥测。
+ */
+function updatePlayerVitals(card, st) {
+  if (!card || !st) return;
+  const status = card.querySelector('.pc-status');
+  if (status) {
+    const bits = [];
+    if (st.flash > 0) bits.push(t('replay.player.flashed', { pct: Math.round(st.flash * 100) }));
+    status.textContent = st.alive
+      ? (bits.length ? bits.join(' · ') : t('replay.player.status.normal'))
+      : t('replay.player.status.dead');
+    status.dataset.state = !st.alive ? 'dead' : (bits.length ? 'flashed' : 'normal');
+  }
+
+  const armorChip = card.querySelector('.pc-armor-chip');
+  if (armorChip) {
+    const hasArmor = st.alive && st.armor > 0;
+    const hasHelmet = st.alive && !!st.helmet;
+    const armorState = !st.alive ? 'dead'
+      : hasArmor ? (hasHelmet ? 'both' : 'armor')
+        : (hasHelmet ? 'helmet' : 'none');
+    armorChip.dataset.state = armorState;
+    armorChip.classList.toggle('hidden', !st.alive);
+    const armorValue = armorChip.querySelector('.pc-armor');
+    if (armorValue) armorValue.textContent = st.alive ? String(Math.round(st.armor)) : '—';
+    const armorTitle = st.alive ? armorStateLabel(armorState) : '';
+    armorChip.title = armorTitle;
+    armorChip.setAttribute('aria-label', armorTitle);
+  }
+
+  const defuserChip = card.querySelector('.pc-defuser-chip');
+  if (defuserChip) defuserChip.classList.toggle('hidden', !(st.alive && st.defuser));
+}
+
 function updatePlayerPanel() {
   const list = $('player-list');
   if (!matchData || !currentRound) { list.innerHTML = '<div class="placeholder-text">—</div>'; return; }
@@ -2207,15 +2360,33 @@ function updatePlayerPanel() {
       card.className = 'player-card';
       card.id = `player-card-${i}`;
       card.dataset.player = i;
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+      card.setAttribute('aria-controls', `player-detail-${i}`);
+      card.setAttribute('aria-expanded', 'false');
       card.innerHTML = `
         <div class="pc-main">
-          <span class="pc-idx">${i + 1}</span>
-          <span class="pc-name">${(names[i] && names[i].name) || `P${i + 1}`}</span>
-          <span class="pc-hp">—</span>
-          <div class="pc-hpbar"><div class="pc-hpfill"></div></div>
-          <span class="pc-chevron">▾</span>
+          ${playerHpHtml(i)}
+          <div class="pc-info">
+            <div class="pc-name-row">
+              <span class="pc-idx">${String(i + 1).padStart(2, '0')}</span>
+              <span class="pc-name">${escHtml((names[i] && names[i].name) || `P${i + 1}`)}</span>
+              <span class="pc-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+            </div>
+            <div class="pc-vitals">
+              <span class="pc-status" data-state="normal">—</span>
+              <span class="pc-armor-chip" data-state="none">
+                ${ARMOR_SHIELD_SVG}${ARMOR_HELMET_SVG}<b class="pc-armor">—</b>
+              </span>
+              <span class="pc-defuser-chip hidden">${DEFUSER_SVG}<span>${t('replay.player.defuser')}</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="pc-gear">
+          <div class="pc-loadout" role="group"
+               aria-label="${escHtml(t('replay.player.equipment'))}"><span class="ld-empty">—</span></div>
         </div>`;
-      card.addEventListener('click', () => {
+      const activateCard = () => {
         // 第一人称是「锁定」模式：点卡片不再换目标 / 收卡片，避免镜头被 UI
         // 带着跳走。要换人就先按 Esc / HUD 的退出按钮。
         if (isFirstPerson()) {
@@ -2223,31 +2394,37 @@ function updatePlayerPanel() {
           return;
         }
         if (togglePlayerDetail(i)) focusCameraOnPlayer(i);
+      };
+      card.addEventListener('click', activateCard);
+      card.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();   // Space 的全局快捷键是播放 / 暂停
+        activateCard();
       });
       grp.appendChild(card);
 
       const detail = document.createElement('div');
-      detail.className = 'player-detail hidden';
+      detail.className = `player-detail hidden ${team === 'CT' ? 'ct' : 't'}`;
       detail.id = `player-detail-${i}`;
       detail.innerHTML = `
         <div class="pd-row pd-cam-row">
-          <span class="pd-label">${t('replay.player.camera')}</span>
+          <label class="pd-label pd-cam-label" for="player-cam-${i}">
+            ${CAMERA_SVG}<span>${t('replay.player.camera')}</span>
+          </label>
           <select class="pd-cam" id="player-cam-${i}"
                   title="${t('replay.player.cam.title')}">
             <option value="follow">${t('replay.player.cam.follow')}</option>
             <option value="first">${t('replay.player.cam.first')}</option>
           </select>
         </div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.hp')}</span><b class="pd-hp">—</b></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.armor')}</span><b class="pd-armor">—</b></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.weapon')}</span><b class="pd-weapon">—</b></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.equipment')}</span><span class="pd-inv">—</span></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.status')}</span><span class="pd-status">—</span></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.place')}</span><span class="pd-place">—</span></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.speed')}</span><b class="pd-v">—</b></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.groundRow')}</span><span class="pd-ground">—</span></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.crouchRow')}</span><span class="pd-crouch">—</span></div>
-        <div class="pd-row"><span class="pd-label">${t('replay.player.eventsRow')}</span><span class="pd-events">—</span></div>`;
+        <div class="pd-stats">
+          <div class="pd-row"><span class="pd-label">${t('replay.player.place')}</span><span class="pd-place">—</span></div>
+          <div class="pd-row"><span class="pd-label">${t('replay.player.speed')}</span><b class="pd-v">—</b></div>
+          <div class="pd-row"><span class="pd-label">${t('replay.player.groundRow')}</span><span class="pd-ground">—</span></div>
+          <div class="pd-row"><span class="pd-label">${t('replay.player.crouchRow')}</span><span class="pd-crouch">—</span></div>
+          <div class="pd-row"><span class="pd-label">${t('replay.player.eventsRow')}</span><span class="pd-events">—</span></div>
+        </div>`;
       detail.querySelector('.pd-cam').addEventListener('change', (e) => {
         // 详情是卡片的兄弟节点，这里其实不会冒泡到卡片；停掉只是为了以后
         // 把下拉挪进卡片内部时行为不变。
@@ -2270,16 +2447,22 @@ function togglePlayerDetail(i, forceOpen = false) {
   for (let p = 0; p < 10; p++) {
     $(`player-detail-${p}`)?.classList.add('hidden');
     $(`player-card-${p}`)?.classList.remove('expanded');
+    $(`player-card-${p}`)?.setAttribute('aria-expanded', 'false');
   }
   if (willOpen) {
     detail.classList.remove('hidden');
     $(`player-card-${i}`)?.classList.add('expanded');
+    $(`player-card-${i}`)?.setAttribute('aria-expanded', 'true');
     expandedPlayerIdx = i;
   } else {
     // 取消选中 = 也把相机跟随一起停掉（跟随的语义是「跟着选中的那个人」）
     expandedPlayerIdx = -1;
     setFollowPlayer(-1);
   }
+  // 详情是点开才填的（每帧刷新只写可见的那张），立刻刷一次避免第一帧还是占位。
+  updatePlayerPanelFrame();
+  // 点选靠下的卡片时详情在折叠下方；把它滚进侧栏可见区（只滚最近的滚动容器）。
+  if (willOpen) detail.scrollIntoView({ block: 'nearest' });
   return willOpen;
 }
 
@@ -2517,43 +2700,23 @@ function updatePlayerPanelFrame() {
     const st = states[i];
     const team = currentRound.teams[i];
     // className 是整串覆盖的（队伍 / 存活状态每帧都可能变），所以 `expanded`
-    // 得自己带过来 —— 不带的话点开卡片的下一次刷新就被抹掉，选中态根本显示不出来。
-    card.className = `player-card ${team === 'CT' ? 'ct' : 't'}`
-      + (card.classList.contains('expanded') ? ' expanded' : '');
+    // / `fp-source` 得自己带过来 —— 不带的话下一帧刷新就被抹掉。
+    const wasExpanded = card.classList.contains('expanded');
+    const wasFpSource = card.classList.contains('fp-source');
+    card.className = `player-card ${team === 'CT' ? 'ct' : 't'}`;
+    if (wasExpanded) card.classList.add('expanded');
+    if (wasFpSource) card.classList.add('fp-source');
     if (st) {
-      if (!st.alive) {
-        card.classList.add('dead');
-        card.querySelector('.pc-hp').textContent = '✕';
-        card.querySelector('.pc-hpfill').style.width = '0%';
-      } else {
-        card.classList.remove('dead');
-        const hp = Math.round(st.hp);
-        const hpEl = card.querySelector('.pc-hp');
-        hpEl.textContent = hp;
-        hpEl.classList.toggle('low', hp <= 30);
-        card.querySelector('.pc-hpfill').style.width = hp + '%';
-      }
+      card.classList.toggle('dead', !st.alive);
+      updatePlayerHp(card.querySelector('.pc-hp-wrap'), st.hp, st.alive);
+      syncPlayerLoadout(card.querySelector('.pc-loadout'), st);
+      updatePlayerVitals(card, st);
     }
 
     const detail = $(`player-detail-${i}`);
     if (detail && !detail.classList.contains('hidden') && st) {
       const q = (sel) => detail.querySelector(sel);
-      if (q('.pd-hp')) q('.pd-hp').textContent = st.alive ? `${Math.round(st.hp)} / 100` : '—';
-      if (q('.pd-armor')) q('.pd-armor').textContent = st.alive ? `${Math.round(st.armor)} / 100` : '—';
-      if (q('.pd-weapon')) q('.pd-weapon').textContent = st.alive ? shortWeaponName(st.weapon) : '—';
-      if (q('.pd-inv')) {
-        q('.pd-inv').textContent = st.alive && st.inventory.length
-          ? st.inventory.map(shortWeaponName).join(' · ') : '—';
-      }
-      if (q('.pd-status')) {
-        const bits = [];
-        if (st.helmet) bits.push(t('replay.fp.helmet'));
-        if (st.defuser) bits.push(t('replay.player.defuser'));
-        if (st.flash > 0) bits.push(t('replay.player.flashed', { pct: Math.round(st.flash * 100) }));
-        q('.pd-status').textContent = st.alive
-          ? (bits.length ? bits.join(' · ') : t('replay.player.status.normal'))
-          : t('replay.player.status.dead');
-      }
+      detail.classList.toggle('dead', !st.alive);
       if (q('.pd-place')) q('.pd-place').textContent = st.place != null ? placeName(st.place) : '—';
       if (q('.pd-v')) q('.pd-v').textContent = st.alive ? `${st.v.toFixed(0)} u/s` : '—';
       if (q('.pd-ground')) {
@@ -4226,6 +4389,11 @@ function bindEvents() {
   });
   // 头像缺图（或独立运行时没有 /api/library/avatar 这条路由）：保留名字首字兜底。
   $('stats-body').addEventListener('error', (e) => {
+    const img = e.target;
+    if (img instanceof HTMLImageElement) img.classList.add('is-broken');
+  }, true);
+  // 玩家面板的头像和装备剪影也会遇到缺图（独立运行没有头像路由 / 新武器无图标）。
+  $('player-list').addEventListener('error', (e) => {
     const img = e.target;
     if (img instanceof HTMLImageElement) img.classList.add('is-broken');
   }, true);
