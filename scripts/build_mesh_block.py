@@ -13,8 +13,8 @@ mesh，就记 ``mesh_block[i, j] = 0``；只有全部被挡才记 1。
 两个方向都测，所以矩阵按构造就是对称的：``mesh_block[i, j] == mesh_block[j, i]``；
 对角固定为 0（自己总能看见自己）。
 
-顶点沿用上一版的 1 HU 内缩约定（避免射线端点正好贴在墙/地面上）。射线到
-目标的距离留 1 HU 容差（与 ``obstruction.py::_TOL`` 相同）。
+顶点就是体素原始的 8 个角点，不做内缩。射线必须以严格小于到目标顶点的
+距离撞到 mesh 才算遮挡，不留额外的距离容差。
 
 输入 / 输出
 -----------
@@ -61,17 +61,17 @@ from scripts.training_data.view_render import _cast  # noqa: E402
 DEFAULT_TILES_DIR = REPO_ROOT / "maps" / "walkable_tiles"
 DEFAULT_OUT_DIR = REPO_ROOT / "maps" / "mesh_block"
 
-#: 角点向内缩的距离，和之前 8×8 版本一致。
-INSET_HU = 1.0
+#: 严格口径：直接用原始体素角点，不做内缩。
+INSET_HU = 0.0
 #: 上面 4 个观察点沿 +Z 抬高的距离。
 RAISE_HU = 64.0
-#: 射线到端点前多少 HU 仍算通（避免端点贴面的浮点抖动）。
-TOL_HU = 1.0
+#: 严格口径：只有比目标顶点更近的 mesh 交点才算遮挡。
+TOL_HU = 0.0
 
 RULE = (
     "128cubes; 8 observer points per source (bottom4 as-is, top4 z+64) "
     "x 8 target vertices, BOTH directions; any unobstructed = mesh_block 0; "
-    "diag=0; corners inset 1 HU; hit tolerance 1 HU"
+    "diag=0; corners are exact voxel vertices; no hit tolerance"
 )
 
 
@@ -144,7 +144,7 @@ def block_pairs(observer, corners, ai, bi, verts, order, node_min, node_max,
 
 
 def _tile_corners(origin, tiles, cell):
-    """128³ 体素的 8 个内缩顶点；上方 4 个再抬高 64 → observer 点。"""
+    """128³ 体素的 8 个原始顶点；上方 4 个再抬高 64 → observer 点。"""
     lo = np.asarray(origin, dtype=np.float64) + tiles.astype(np.float64) * cell
     hi = lo + cell
     corners = np.empty((len(tiles), 8, 3), dtype=np.float64)
@@ -268,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             summary = {}
     else:
         summary = {}
-    summary.setdefault("rule", RULE)
+    summary["rule"] = RULE
     summary.setdefault("threads", int(args.threads))
     summary.setdefault("maps", {})
 
