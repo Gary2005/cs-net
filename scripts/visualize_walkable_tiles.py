@@ -1,4 +1,4 @@
-"""把 ``maps/walkable_tiles`` 里每张图的 64³ 可行走体素画成预览图。
+"""把 ``maps/walkable_tiles`` 里每张图的 128³ 可行走体素画成预览图。
 
 用法::
 
@@ -9,11 +9,11 @@
 
     topdown.png      4×2 的俯视投影：每个 (ix,iy) 列把 z 上所有体素合成一格，
                      亮度 = 该列累计的 alive 脚底采样数（log 色标）
-    voxels_3d.png   4×2 的三维散点：每个点是一个 64×64×64 HU 体素，颜色 = z 层
+    voxels_3d.png   4×2 的三维散点：每个点是一个 128×128×128 HU 体素，颜色 = z 层
     summary_bars.png  每张图的可行走体素 / 被覆盖的 xy 列数量对比
 
-只读 npz + matplotlib / numpy，不改 npz。体素是 64 HU 的立方体，z 层号
-0..62 对应的世界 z 范围 = origin_hu[2] + iz*64 .. +64（见每个 npz 的 origin_hu）。
+只读 npz + matplotlib / numpy，不改 npz。体素是 128 HU 的立方体，z 层号
+0..31 对应的世界 z 范围 = origin_hu[2] + iz*128 .. +128（见每个 npz 的 origin_hu）。
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ def plot_topdown(maps: list[dict], out_path: Path, dpi: int) -> None:
     cbar.set_label("alive foot samples per (ix,iy) column, summed over z (log scale)",
                    color=FG, fontsize=9)
     fig.suptitle(
-        "Walkable 64×64×64 HU voxels — XY projection, alive players only",
+        "Walkable 128×128×128 HU voxels — XY projection, alive players only",
         color=FG, fontsize=16, fontweight="bold",
     )
     fig.savefig(out_path, dpi=dpi, facecolor=BG)
@@ -173,10 +173,10 @@ def plot_3d(maps: list[dict], out_path: Path, dpi: int) -> None:
     sm.set_array([])
     cax = fig.add_axes([0.92, 0.30, 0.008, 0.40])
     cbar = fig.colorbar(sm, cax=cax)
-    cbar.set_label("z layer (64 HU each)", color=FG, fontsize=9)
+    cbar.set_label("z layer (128 HU each)", color=FG, fontsize=9)
     cbar.ax.tick_params(colors=DIM, labelsize=8)
     fig.suptitle(
-        "Walkable 64×64×64 HU voxels — 3D view (z exaggerated ×3; colour = z layer)",
+        "Walkable 128×128×128 HU voxels — 3D view (z exaggerated ×3; colour = z layer)",
         color=FG, fontsize=16, fontweight="bold", y=0.985,
     )
     fig.subplots_adjust(left=0.01, right=0.91, bottom=0.02, top=0.93, wspace=0.02, hspace=0.05)
@@ -192,7 +192,7 @@ def plot_counts(maps: list[dict], out_path: Path, dpi: int) -> None:
     y = np.arange(len(names))
     fig, ax = plt.subplots(figsize=(9.5, 0.5 * len(names) + 1.2), facecolor=BG)
     ax.set_facecolor(BG)
-    ax.barh(y - 0.2, vox, height=0.38, color="#58a6ff", label="voxels (64³)")
+    ax.barh(y - 0.2, vox, height=0.38, color="#58a6ff", label="voxels (128³)")
     ax.barh(y + 0.2, cols, height=0.38, color="#f0883e", label="occupied xy columns")
     for yi, v, c in zip(y, vox, cols):
         ax.text(v + max(vox) * 0.01, yi - 0.2, f"{v:,}", va="center", color=FG, fontsize=8)
@@ -213,7 +213,7 @@ def plot_counts(maps: list[dict], out_path: Path, dpi: int) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="可视化 walkable 64³ 体素")
+    parser = argparse.ArgumentParser(description="可视化 walkable 128³ 体素")
     parser.add_argument("--tiles-dir", type=Path, default=DEFAULT_TILES_DIR,
                         help=f"walkable npz 所在目录（默认 {DEFAULT_TILES_DIR}）")
     parser.add_argument("--out-dir", type=Path, default=None,

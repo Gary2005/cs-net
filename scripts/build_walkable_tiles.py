@@ -1,4 +1,4 @@
-"""从 spatial_prediction 的逐帧玩家状态里统计每张地图的可行走体素（64×64×64 HU）。
+"""从 spatial_prediction 的逐帧玩家状态里统计每张地图的可行走体素（128×128×128 HU）。
 
 用法（在仓库根目录；只用 numpy，不需要 torch）::
 
@@ -22,13 +22,13 @@
     x01 = clip(x_world - cx, -5000, 5000) / 5000 * 0.5 + 0.5
     z01 = clip(z_world - cz, -2000, 2000) / 2000 * 0.5 + 0.5
 
-反过来，x01 所在的格子的**世界坐标**下角是 ``(cx - 5000 + ix*64, ...)``，所以::
+反过来，x01 所在的格子的**世界坐标**下角是 ``(cx - 5000 + ix*128, ...)``，所以::
 
-    ix = floor(x01 * 10000 / 64)   # 0..156
-    iy = floor(y01 * 10000 / 64)   # 0..156
-    iz = floor(z01 * 4000 / 64)    # 0..62
+    ix = floor(x01 * 10000 / 128)  # 0..78
+    iy = floor(y01 * 10000 / 128)  # 0..78
+    iz = floor(z01 * 4000 / 128)   # 0..31
 
-每张地图的网格相同：shape = (157, 157, 63)，x/y/z 三个方向的体素边长都是 64 HU
+每张地图的网格相同：shape = (79, 79, 32)，x/y/z 三个方向的体素边长都是 128 HU
 （空间体素，不再是薄薄的地板）；原点（下角）存在输出文件的 ``origin_hu``。所有坐标
 在归一化的 ±5000 / ±2000 HU 范围之外会被训练侧裁掉，因此直接用 [0,1] 算格号即可
 （最后再 clip 兜底）。
@@ -36,7 +36,7 @@
 「可行走」口径
 -------------
 **只看 alive（ctx_player_mask == True）**，不再按竖直速度 / on_ground 过滤：
-一个活着的玩家这一帧的脚底点 (x,y,z) 落在哪个 64³ 体素，就把那个体素标成可行走。
+一个活着的玩家这一帧的脚底点 (x,y,z) 落在哪个 128³ 体素，就把那个体素标成可行走。
 这包含站立、走路、斜坡，以及跳跃途中 / 空中的点——所以得到的是「alive 玩家脚底
 轨迹覆盖到的体素」；跳跃能达到的体素也算可行走。
 
@@ -48,11 +48,11 @@
 ----
 ``<out>/<map>.npz`` 每张地图一个文件，字段：
 
-    walkable       (157,157,63) bool       walkable[ix,iy,iz]
+    walkable       (79,79,32) bool         walkable[ix,iy,iz]
     tiles          (N,3) int16             True 体素的 (ix,iy,iz)，按 tile_id 排序
     visit_count    (N,) int64              每个体素被 alive 玩家脚底点踩到的帧数
-    shape          (3,) int32              (157,157,63)
-    cell_size_hu   (3,) float64            (64,64,64)
+    shape          (3,) int32              (79,79,32)
+    cell_size_hu   (3,) float64            (128,128,128)
     origin_hu      (3,) float64            格子 (0,0,0) 下角的世界坐标
     map_name, map_id
     n_files, n_rows, n_alive, n_points      统计（int64）
@@ -94,9 +94,9 @@ DEFAULT_OUT_DIR = REPO_ROOT / "maps" / "walkable_tiles"
 
 SPLITS = ("train", "valid", "test")
 
-#: 体素边长（Hammer 单位），x/y/z 都是 64。
-TILE_XY = 64
-TILE_Z = 64
+#: 体素边长（Hammer 单位），x/y/z 都是 128。
+TILE_XY = 128
+TILE_Z = 128
 
 #: ctx_player 的列（= aim.AIM_FEATURES）：脚底坐标 x, y, z。
 COL_X, COL_Y, COL_Z = 0, 1, 2
@@ -111,14 +111,14 @@ MAP_RANGE_Z = 2000.0
 
 #: 归一化区间对应的物理范围（±5000 / ±2000 HU）→ 网格大小与每单位归一化坐标的格数。
 GRID_SHAPE = (
-    int(np.ceil(2.0 * MAP_RANGE_X / TILE_XY)),   # 157
-    int(np.ceil(2.0 * MAP_RANGE_Y / TILE_XY)),   # 157
-    int(np.ceil(2.0 * MAP_RANGE_Z / TILE_Z)),    # 63
+    int(np.ceil(2.0 * MAP_RANGE_X / TILE_XY)),   # 79
+    int(np.ceil(2.0 * MAP_RANGE_Y / TILE_XY)),   # 79
+    int(np.ceil(2.0 * MAP_RANGE_Z / TILE_Z)),    # 32
 )
 GRID_SCALE = (
-    2.0 * MAP_RANGE_X / TILE_XY,                 # 156.25
-    2.0 * MAP_RANGE_Y / TILE_XY,                 # 156.25
-    2.0 * MAP_RANGE_Z / TILE_Z,                  # 62.5
+    2.0 * MAP_RANGE_X / TILE_XY,                 # 78.125
+    2.0 * MAP_RANGE_Y / TILE_XY,                 # 78.125
+    2.0 * MAP_RANGE_Z / TILE_Z,                  # 31.25
 )
 _SHAPE_NP = np.asarray(GRID_SHAPE, dtype=np.int64)
 _SCALE_NP = np.asarray(GRID_SCALE, dtype=np.float64)
@@ -300,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     parser = argparse.ArgumentParser(
-        description="统计 spatial_prediction 数据里每张地图的可行走体素（64x64x64 HU）"
+        description="统计 spatial_prediction 数据里每张地图的可行走体素（128x128x128 HU）"
     )
     parser.add_argument(
         "--data", type=Path, default=DEFAULT_DATA_ROOT,

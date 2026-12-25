@@ -5,12 +5,12 @@
     "valid",
     "test"
   ],
-  "tile_xy_hu": 64,
-  "tile_z_hu": 64,
+  "tile_xy_hu": 128,
+  "tile_z_hu": 128,
   "grid_shape": [
-    157,
-    157,
-    63
+    79,
+    79,
+    32
   ],
   "rule": "alive (ctx_player_mask); no vz/on_ground filter; includes jumping",
   "maps": {
@@ -20,8 +20,8 @@
       "n_points": 29869925,
       "n_nonfinite_xyz": 0,
       "n_files": 50529,
-      "n_tiles": 4247,
-      "bytes": 25422
+      "n_tiles": 967,
+      "bytes": 8174
     },
     "de_anubis": {
       "n_rows": 2463868,
@@ -29,8 +29,8 @@
       "n_points": 18687744,
       "n_nonfinite_xyz": 0,
       "n_files": 28010,
-      "n_tiles": 5388,
-      "bytes": 30677
+      "n_tiles": 1241,
+      "bytes": 9405
     },
     "de_cache": {
       "n_rows": 1059727,
@@ -38,8 +38,8 @@
       "n_points": 8026409,
       "n_nonfinite_xyz": 0,
       "n_files": 12359,
-      "n_tiles": 6082,
-      "bytes": 32720
+      "n_tiles": 1233,
+      "bytes": 9277
     },
     "de_dust2": {
       "n_rows": 5289163,
@@ -47,8 +47,8 @@
       "n_points": 40903885,
       "n_nonfinite_xyz": 0,
       "n_files": 60517,
-      "n_tiles": 6275,
-      "bytes": 35174
+      "n_tiles": 1314,
+      "bytes": 9871
     },
     "de_inferno": {
       "n_rows": 3737623,
@@ -56,8 +56,8 @@
       "n_points": 28919841,
       "n_nonfinite_xyz": 0,
       "n_files": 40328,
-      "n_tiles": 4955,
-      "bytes": 28763
+      "n_tiles": 1189,
+      "bytes": 9285
     },
     "de_mirage": {
       "n_rows": 4411367,
@@ -65,8 +65,8 @@
       "n_points": 33609810,
       "n_nonfinite_xyz": 0,
       "n_files": 53798,
-      "n_tiles": 5339,
-      "bytes": 30694
+      "n_tiles": 1296,
+      "bytes": 9822
     },
     "de_nuke": {
       "n_rows": 4112433,
@@ -74,8 +74,8 @@
       "n_points": 30837824,
       "n_nonfinite_xyz": 0,
       "n_files": 48974,
-      "n_tiles": 7931,
-      "bytes": 42944
+      "n_tiles": 1598,
+      "bytes": 11344
     },
     "de_overpass": {
       "n_rows": 1920727,
@@ -83,9 +83,9 @@
       "n_points": 14818557,
       "n_nonfinite_xyz": 0,
       "n_files": 20907,
-      "n_tiles": 6495,
-      "bytes": 34761
+      "n_tiles": 1468,
+      "bytes": 10433
     }
   },
-  "elapsed_s": 167.61
+  "elapsed_s": 31.61
 }
