@@ -1205,6 +1205,34 @@ def test_ai_prewarm_wiring() -> None:
     check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
 
 
+def test_map_control_wiring() -> None:
+    """设置项 + 回放页图权 UI 的静态接线（运行效果见 test_map_control.mjs）。"""
+    print("\nmap-control wiring")
+    lib_html = LIB_HTML.read_text(encoding="utf-8")
+    lib_js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    html = REPLAY_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(REPLAY_JS.read_text(encoding="utf-8"))
+    check("默认打开 auto_map_control", config.DEFAULTS.get("auto_map_control") is True)
+    check("设置里有导入时预处理图权的复选框", 'id="auto-map-control"' in lib_html)
+    check("library.js 读默认开的值", "CFG.auto_map_control !== false" in lib_js)
+    check("library.js 把选择存回去", "auto_map_control: $('auto-map-control').checked" in lib_js)
+    check("回放页有图权开关", 'id="toggle-map-control"' in html)
+    check("回放页有右栏图权面板", 'id="map-control-panel"' in html)
+    check("回放页有选手筛选区", 'id="mc-players"' in html)
+    check("main.js 引入 3D 图权层", "from './map-control.js'" in js)
+    check("main.js 按回合拉图权缓存", "/api/map-control/round/${idx}" in js)
+    check("main.js 把图权接进每帧更新", "updateMapControlFrame();" in js)
+
+    from flask import Flask
+    from app.map_control_api import bp as map_control_bp
+
+    app = Flask(__name__)
+    app.register_blueprint(map_control_bp)
+    served = {str(r) for r in app.url_map.iter_rules()}
+    check("图权 blueprint 提供按回合读取接口",
+          "/api/map-control/round/<int:idx>" in served)
+
+
 def test_one_click_analysis_wiring() -> None:
     """库页面和玩家索引页顶栏的「一键分析」：同一个按钮、同一批接口。
 
@@ -1251,7 +1279,7 @@ def test_one_click_analysis_wiring() -> None:
           re.search(r"async function analyzeAll\(\)[\s\S]{0,900}?openDrawer\(\);",
                     lib_js) is not None)
     check("the library list refreshes when the batch finishes",
-          re.search(r"job\.state === 'done'[\s\S]{0,700}?load\(\{ keepSelection: true \}\)",
+          re.search(r"job\.state === 'done'[\s\S]{0,900}?load\(\{ keepSelection: true \}\)",
                     lib_js) is not None)
 
     for key in ("common.analyze", "common.analyze.title", "common.analyze.running",
@@ -1406,6 +1434,7 @@ def main() -> int:
     test_replay_stats_panel()
     test_replay_ai_overlay()
     test_ai_prewarm_wiring()
+    test_map_control_wiring()
     test_one_click_analysis_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")

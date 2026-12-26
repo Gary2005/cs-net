@@ -877,7 +877,7 @@ def _library_info() -> dict[str, Any]:
 def api_config_put():
     body = _body()
     allowed = {
-        "watched_players", "sampling", "auto_extract", "auto_ai", "copy_demo",
+        "watched_players", "sampling", "auto_extract", "auto_ai", "auto_map_control", "copy_demo",
         "make_thumbnails", "watch_enabled", "watch_interval_sec",
         "fetch_avatars", "avatar_ttl_days",
     }

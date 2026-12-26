@@ -1,4 +1,4 @@
-"""库页面 / 选手页共用的「一键分析」：把每一场的**传统统计**和 **AI 统计**都算完并落盘。
+"""库页面 / 选手页共用的「一键分析」：传统统计 + AI 统计 + 图权缓存一次补齐。
 
 为什么是"每一场"而不是"每个选手"
 --------------------------------
@@ -18,8 +18,10 @@
 * AI：:func:`app.ai.prewarm.demo_cached` —— 比赛级汇总 + **每个回合**的载荷都在，
   而且版本对得上（少一个回合文件就要重算）。
 
-一个 Demo 只有在两份都齐了之后才算"分析过"；待办里剩下的是"缺传统"、"缺 AI"或
-两者都缺。已经齐了的一场一个字节都不碰。
+一个 Demo 只有在**三份**都齐了之后才算"分析过"：传统统计、AI 统计、以及 4Hz
+图权 s(v) 缓存。待办里缺任何一份都算没完成（AI 不可用时仍沿用原来的规则，
+不把算不出来的 AI 计进 pending，但图权是本地几何，没有这个豁免）。已经齐了
+的一场一个字节都不碰。
 
 AI 那一半为什么又是"逐个提交"
 ----------------------------
@@ -74,19 +76,24 @@ def _one_line(exc: BaseException, limit: int = 200) -> str:
 
 
 def _pending(rows: list[dict[str, Any]], *, stride: int, ok: bool,
-             model_key: Optional[str]) -> tuple[list[int], int, int, int]:
-    """``(待办 id, 缺传统几场, 缺 AI 几场, AI 不可用几场)``。
+             model_key: Optional[str]) -> tuple[list[int], int, int, int, int]:
+    """``(待办 id, 缺传统几场, 缺 AI 几场, AI 不可用几场, 缺图权几场)``。
 
     顺序就是 `ai_analysis_rows()` 的顺序（新→旧）。阵容不是 10 人的场不计进
     "缺 AI"（它们的 AI 永远算不出来），单独数在第四项里，界面上说明原因。
     """
+    from . import map_control
     from .ai import prewarm
     from .stats_api import trad_cached
 
-    trad_n = ai_n = unavailable_n = 0
+    trad_n = ai_n = unavailable_n = control_n = 0
     ids: list[int] = []
     for row in rows:
         need_trad = not trad_cached(row.get("csz_path"))
+        need_control = not map_control.demo_cached(
+            row.get("csz_path"), int(row.get("total_rounds") or 0),
+            str(row.get("map_name") or ""),
+        )
         roster_ok = prewarm.roster_ok(row)
         usable = bool(ok and model_key and roster_ok)
         need_ai = bool(
@@ -97,17 +104,19 @@ def _pending(rows: list[dict[str, Any]], *, stride: int, ok: bool,
             unavailable_n += 1
         trad_n += need_trad
         ai_n += need_ai
-        if need_trad or need_ai:
+        control_n += need_control
+        if need_trad or need_ai or need_control:
             ids.append(int(row["id"]))
-    return ids, trad_n, ai_n, unavailable_n
+    return ids, trad_n, ai_n, unavailable_n, control_n
 
 
 def status(*, stride: Optional[int] = None) -> dict[str, Any]:
     """两个页面的按钮要的全部信息：几场、缺什么、批量任务在不在跑。
 
-    `pending` 是"还缺传统统计或还缺 AI 统计"的场数 —— 和按钮的角标、点击后真正
-    排队的那批是同一个数。模型不可用时 `ai_ok=false` + `reason`，而且 AI 那部分
-    不计进 `pending`（现在就算不出来，用户得先下权重）。
+    `pending` 是"还缺传统统计、AI 统计或图权 s(v) 缓存任意一份"的场数 —— 和
+    按钮的角标、点击后真正排队的那批是同一个数。模型不可用时 `ai_ok=false` +
+    `reason`，而且 AI 那部分不计进 `pending`（现在就算不出来，用户得先下权重）；
+    图权是本地几何，没有这个豁免，缺了就一直算没分析完。
     """
     from .ai import prewarm
     from .ai.cache import DEFAULT_STRIDE
@@ -115,7 +124,7 @@ def status(*, stride: Optional[int] = None) -> dict[str, Any]:
     stride = int(stride or DEFAULT_STRIDE)
     rows = db.ai_analysis_rows()
     ok, reason, model_key = prewarm.model_status()
-    ids, trad_n, ai_n, unavailable_n = _pending(
+    ids, trad_n, ai_n, unavailable_n, control_n = _pending(
         rows, stride=stride, ok=ok, model_key=model_key
     )
     return {
@@ -127,10 +136,12 @@ def status(*, stride: Optional[int] = None) -> dict[str, Any]:
         "pending": len(ids),
         "trad_pending": trad_n,
         "ai_pending": ai_n,
+        "map_control_pending": control_n,
         #: 阵容不是 10 人（替补 / 换人 / 残局）所以 AI 永远不可用的场数。
         "ai_unavailable": unavailable_n,
         "trad_cached": len(rows) - trad_n,
         "ai_cached": (len(rows) - ai_n) if ok else None,
+        "map_control_cached": len(rows) - control_n,
         "job": _active_job(),
     }
 
@@ -150,8 +161,8 @@ def queue_batch(*, stride: Optional[int] = None) -> dict[str, Any]:
     """给库里还没分析完的每一场排一次「一键分析」。
 
     返回 ``{job_id, queued, pending, already, ai_ok, reason}``；`job_id=None` 表示
-    没有要做的活（全都齐了，或者模型不可用而传统统计也齐了）。连点两下、两个
-    浏览器同时点：第二个跟着看第一个任务，不排第二份。
+    没有要做的活（三份都齐了，或者模型不可用但传统统计 / 图权也齐了）。连点
+    两下、两个浏览器同时点：第二个跟着看第一个任务，不排第二份。
     """
     from .ai import prewarm
     from .ai.cache import DEFAULT_STRIDE
@@ -159,7 +170,7 @@ def queue_batch(*, stride: Optional[int] = None) -> dict[str, Any]:
     stride = int(stride or DEFAULT_STRIDE)
     rows = db.ai_analysis_rows()
     ok, reason, model_key = prewarm.model_status()
-    ids, _trad_n, _ai_n, _unavailable = _pending(
+    ids, _trad_n, _ai_n, _unavailable, _control_n = _pending(
         rows, stride=stride, ok=ok, model_key=model_key
     )
 
@@ -204,6 +215,7 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
     total = len(ids)
     ok = failed = skipped = 0
     built_trad = cached_trad = built_ai = cached_ai = skipped_ai = 0
+    built_control = cached_control = 0
     #: 阵容不是 10 人、AI 整场不做的场（不是失败，原因直接给用户）。
     unavailable: list[str] = []
     errors: list[str] = []
@@ -238,6 +250,43 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
             if len(errors) < 10:
                 errors.append(f"{name} · 传统统计：{_one_line(exc)}")
             _log(f"{name} 传统统计失败：{_one_line(exc)}")
+
+        # ── 图权 s(v)：4Hz 逐回合缓存。缺缓存就算「这一场没分析完」──────────
+        try:
+            from . import map_control
+            from .ingest import _demo_extract
+
+            rounds = int(row.get("total_rounds") or 0)
+            map_name = str(row.get("map_name") or "")
+            if map_control.demo_cached(csz, rounds, map_name):
+                cached_control += 1
+            else:
+                job.set_step(f"分析 {i + 1}/{total} · {name} · 图权…",
+                             (i + 0.2) / max(1, total))
+                codec, _ = _demo_extract()
+                data = codec.load(csz)
+                info = map_control.build_demo(
+                    csz, data,
+                    progress=lambda frac, msg, _i=i, _total=total: job.set_step(
+                        msg, (_i + 0.2 + 0.05 * float(frac)) / max(1, _total)
+                    ),
+                )
+                if info.get("failed"):
+                    detail = info["failed"][0].get("error", "")
+                    raise RuntimeError(
+                        f"{len(info['failed'])} 个回合图权未完成"
+                        + (f"：{detail}" if detail else "")
+                    )
+                if not map_control.demo_cached(csz, rounds, map_name):
+                    raise RuntimeError("图权缓存没有写全")
+                built_control += 1
+        except _FATAL:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - 一场失败不该停掉整批
+            bad = True
+            if len(errors) < 10:
+                errors.append(f"{name} · 图权：{_one_line(exc)}")
+            _log(f"{name} 图权失败：{_one_line(exc)}")
 
         # ── AI 统计：交给 AI 队列并等它（已经缓存 / 没有权重就跳过）────────
         try:
@@ -287,6 +336,7 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
     _log(
         f"一键分析结束：{' / '.join(parts)}；"
         f"传统 {built_trad} 新算 + {cached_trad} 已有，"
+        f"图权 {built_control} 新算 + {cached_control} 已有，"
         f"AI {built_ai} 新算 + {cached_ai} 已有 + {skipped_ai} 跳过"
         + ("（没有权重，AI 未跑）" if not ai_ok else "")
     )
@@ -298,6 +348,8 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
         "errors": errors,
         "trad_built": built_trad,
         "trad_cached": cached_trad,
+        "map_control_built": built_control,
+        "map_control_cached": cached_control,
         "ai_built": built_ai,
         "ai_cached": cached_ai,
         "ai_skipped": skipped_ai,

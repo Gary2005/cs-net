@@ -77,6 +77,11 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
     from .ai.api import bp as ai_bp
 
     app.register_blueprint(ai_bp)
+    # 图权 s(v) 的按回合读取接口。核心算法在 scripts/training_data，缓存入口在
+    # app.map_control；这里只是当前回放会话 → sv 数组的小桥。
+    from .map_control_api import bp as map_control_bp
+
+    app.register_blueprint(map_control_bp)
 
     # 玩家页的两份统计（传统 / AI，每场明细 + 跨场合计）。单独一个 blueprint：
     # 它们要解码 .csz、跑模型、写磁盘缓存，和库的元数据接口是两件事。

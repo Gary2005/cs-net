@@ -1191,6 +1191,10 @@ export function renderMinimap(playerStates, teams, bombPos) {
     mapGroup.visible = false;
     if (sceneGrid) sceneGrid.visible = false;
   }
+  // 图权是主视图的透明叠层，不是小地图的底层数据；小地图期间先藏掉，画完再恢复。
+  const mapControlLayer = scene.getObjectByName('map-control-layer');
+  const mapControlWasVisible = mapControlLayer ? mapControlLayer.visible : false;
+  if (mapControlLayer) mapControlLayer.visible = false;
   try {
     // 只在这一次绘制期间生效的视觉调整（现在只有「烟压暗」），画完必须还原
     if (minimapPassHook) minimapPassHook(true);
@@ -1205,6 +1209,7 @@ export function renderMinimap(playerStates, teams, bombPos) {
     } else {
       restoreMapStyle();
     }
+    if (mapControlLayer) mapControlLayer.visible = mapControlWasVisible;
   }
 
   scene.background = origBg;

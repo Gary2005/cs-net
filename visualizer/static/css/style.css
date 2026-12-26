@@ -1011,6 +1011,114 @@ body {
 .ai-chart-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-chart-death { color: rgba(248, 113, 113, 0.85); white-space: nowrap; }
 
+/* ── 图权 s(v)（右栏）─────────────────────────────────────────────────
+   固定成一小块“雷达控制台”卡片：深绿边框 / 玻璃底；四格颜色就是 3D 图层的
+   实际颜色，选中选手的芯片只在当前播放头对应的 4Hz 状态上重画。 */
+.mc-panel {
+  width: auto;
+  margin: 0 0 12px;
+  padding: 10px 11px 11px;
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(77, 227, 161, 0.12), transparent 42%),
+    linear-gradient(180deg, rgba(9, 22, 28, 0.97), rgba(7, 14, 23, 0.97));
+  border: 1px solid rgba(77, 227, 161, 0.25);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(180, 255, 225, 0.06);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.mc-head { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.mc-mark {
+  padding: 1px 6px 2px; border-radius: 4px;
+  background: linear-gradient(90deg, #45e3a1, #7bf2c4);
+  color: #061915; font-weight: 900; font-size: 9px; letter-spacing: 0.7px;
+  box-shadow: 0 0 14px rgba(77, 227, 161, 0.28);
+}
+.mc-title { color: rgba(214, 245, 232, 0.92); font-weight: 700; letter-spacing: 1px; }
+.mc-state {
+  margin-left: auto; color: #a6ebcf; font-family: var(--mono); font-size: 9.5px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.mc-message {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 9px; border-radius: 8px;
+  background: rgba(77, 227, 161, 0.055); color: rgba(197, 225, 214, 0.76);
+  line-height: 1.55;
+}
+.mc-message #mc-message-text { flex: 1; }
+.mc-retry {
+  flex: none; padding: 3px 8px; border-radius: 5px; cursor: pointer;
+  border: 1px solid rgba(77, 227, 161, 0.34); color: #c5ffe7;
+  background: rgba(77, 227, 161, 0.1); font: inherit;
+}
+.mc-retry:hover { background: rgba(77, 227, 161, 0.2); }
+.mc-body { display: block; }
+.mc-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.mc-leg {
+  display: flex; align-items: center; gap: 6px;
+  min-width: 0; height: 28px; padding: 0 7px;
+  border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.028);
+  color: rgba(213, 232, 242, 0.78); cursor: help;
+}
+.mc-leg > i {
+  flex: none; width: 10px; height: 10px; border-radius: 3px;
+  box-shadow: 0 0 9px currentColor;
+}
+.mc-leg > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-leg > b {
+  margin-left: auto; font-family: var(--mono); font-size: 11px;
+  font-weight: 700; color: rgba(234, 248, 255, 0.95);
+  font-variant-numeric: tabular-nums;
+}
+.mc-leg.ct > i { background: #55b7ff; color: #55b7ff; }
+.mc-leg.t > i { background: #ffd24a; color: #ffd24a; }
+.mc-leg.both > i { background: #4de3a1; color: #4de3a1; }
+.mc-leg.empty > i { background: transparent; border: 1px dashed rgba(200, 220, 230, 0.35); box-shadow: none; }
+.mc-leg.empty { color: rgba(176, 197, 210, 0.55); }
+.mc-now {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  margin: 7px 1px 8px; padding-top: 7px;
+  border-top: 1px dashed rgba(77, 227, 161, 0.16);
+  font-size: 9.5px; line-height: 1.4;
+}
+#mc-summary { color: rgba(181, 230, 210, 0.78); white-space: nowrap; }
+#mc-filter-note {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: rgba(147, 180, 174, 0.7); text-align: right;
+}
+.mc-players-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
+  margin-bottom: 5px; color: rgba(211, 238, 228, 0.86);
+}
+.mc-players-hint { font-size: 9px; color: rgba(147, 180, 174, 0.65); }
+.mc-players { display: flex; flex-wrap: wrap; gap: 4px; }
+.mc-player {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 126px; height: 22px; padding: 0 7px;
+  border-radius: 5px; border: 1px solid rgba(160, 190, 198, 0.15);
+  background: rgba(255, 255, 255, 0.025); color: rgba(204, 224, 230, 0.72);
+  font: inherit; font-size: 9.5px; line-height: 1; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.mc-player > i {
+  flex: none; width: 4px; height: 9px; border-radius: 2px; background: #55b7ff;
+}
+.mc-player.t > i { background: #ffd24a; }
+.mc-player:hover { color: #ecfff8; border-color: rgba(77, 227, 161, 0.35); background: rgba(77, 227, 161, 0.08); }
+.mc-player.active {
+  color: #f2fff9; border-color: rgba(77, 227, 161, 0.6);
+  background: rgba(77, 227, 161, 0.16);
+  box-shadow: 0 0 12px rgba(77, 227, 161, 0.1);
+}
+.mc-player-all > i { display: none; }
+.mc-foot {
+  margin: 9px 1px 0; padding-top: 7px;
+  border-top: 1px dashed rgba(77, 227, 161, 0.13);
+  font-size: 9px; line-height: 1.55; color: rgba(143, 171, 175, 0.65);
+}
+
 /* AI 开关：和普通开关区分一下（左边一条淡紫竖线 + 悬停提示已经在 title 里） */
 .toggle-ai > span {
   color: #c8b6ff;
@@ -1018,6 +1126,11 @@ body {
   line-height: 1.25;
 }
 .toggle-ai input:disabled + span { color: rgba(160, 160, 180, 0.5); border-color: transparent; }
+.toggle-map-control > span {
+  color: #a9f5d1;
+  border-bottom: 1px dashed rgba(77, 227, 161, 0.45);
+  line-height: 1.25;
+}
 
 /* 相机提示 */
 .camera-hint {

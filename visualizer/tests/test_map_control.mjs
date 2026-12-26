@@ -1,0 +1,342 @@
+#!/usr/bin/env node
+/**
+ * test_map_control.mjs — 图权 s(v) 的 3D 层 / 右栏面板的浏览器测试（headless Chrome + CDP）。
+ *
+ * 先决条件：服务端已经给该 demo 的回合算过 `.obs/rNN.sv.npz`（导入或一键分析）。
+ * 用法：
+ *   node visualizer/tests/test_map_control.mjs http://127.0.0.1:5099 path/to/a.csz
+ *
+ * 核对的是“浏览器真的画了什么”，不是算法本身：
+ *   * 打开「图权」→ 当前回合缓存被拉取、右栏出现图例/选手筛选
+ *   * 三个类别（仅 CT 蓝 / 仅 T 黄 / 双方共有绿）的颜色、半透明度
+ *   * 空集合不画：外壳覆盖的体素数 < 体素总数（N - 空）
+ *   * 两个相邻同色体素合成一张封闭网格：没有内部面、内部描边或空隙
+ *   * 跳到有双方共有的状态 → 颜色/数量切换；选某位选手 → 只剩含它的体素
+ *   * 关闭开关 → 整层和面板藏掉，并还原自动打开的「透视地图」
+ *   * 全程没有 JS 异常
+ */
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium',
+].filter(Boolean);
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const BASE = process.argv[2] || 'http://127.0.0.1:5099';
+const CSZ = process.argv[3];
+const SHOT = process.argv[4] || join(ROOT, '.build', 'map_control_test.png');
+if (!CSZ) {
+  console.error('用法: node visualizer/tests/test_map_control.mjs <server-url> <match.csz>');
+  process.exit(2);
+}
+const CHROME = CHROME_CANDIDATES.find((p) => existsSync(p));
+if (!CHROME) {
+  console.log('SKIP: no Chrome found (set CHROME_PATH)');
+  process.exit(2);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let passed = 0;
+let failed = 0;
+const check = (name, ok, detail = '') => {
+  if (ok) { passed++; console.log(`  ok   ${name}`); }
+  else { failed++; console.log(`  FAIL ${name}${detail ? '   ' + detail : ''}`); }
+};
+
+function expected(payload, stateIndex, filter = -1) {
+  const raw = Buffer.from(payload.sv_b64, 'base64');
+  const sv = new Uint16Array(raw.buffer, raw.byteOffset, raw.length >> 1);
+  let ct = 0; let t = 0;
+  for (let i = 0; i < payload.teams.length; i++) {
+    if (payload.teams[i] === 'CT') ct |= 1 << i;
+    else if (payload.teams[i] === 'T') t |= 1 << i;
+  }
+  const counts = [0, 0, 0];
+  const base = stateIndex * payload.n_tiles;
+  const bit = filter >= 0 ? 1 << filter : 0;
+  for (let v = 0; v < payload.n_tiles; v++) {
+    const m = sv[base + v];
+    if (!m || (bit && !(m & bit))) continue;
+    const hc = !!(m & ct); const ht = !!(m & t);
+    if (hc && ht) counts[2]++;
+    else if (hc) counts[0]++;
+    else if (ht) counts[1]++;
+  }
+  return counts;
+}
+
+// 建好当前会话（visualizer 的 /api/load 是异步任务）
+const loadRes = await fetch(BASE + '/api/load', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: CSZ }),
+});
+const load = await loadRes.json();
+if (loadRes.status !== 200 || !load.job_id) throw new Error(`无法加载 csz: ${JSON.stringify(load)}`);
+for (let i = 0; i < 900; i++) {
+  const st = await (await fetch(`${BASE}/api/load/status?job_id=${load.job_id}`)).json();
+  if (st.state === 'done') break;
+  if (st.state === 'error') throw new Error('解析失败: ' + st.error);
+  await sleep(1000);
+}
+const summary = await (await fetch(BASE + '/api/session')).json();
+check('会话已载入', !!summary.loaded);
+const round0 = await (await fetch(BASE + '/api/map-control/round/0')).json();
+check('回合 0 有图权缓存', !!round0.ok, JSON.stringify(round0).slice(0, 200));
+if (!round0.ok) process.exit(1);
+
+// 找一个“双方共有”最多的状态当第二次取样（不依赖某一张图的具体数值）
+function bestMixed(payload) {
+  const raw = Buffer.from(payload.sv_b64, 'base64');
+  const sv = new Uint16Array(raw.buffer, raw.byteOffset, raw.length >> 1);
+  let ct = 0; let t = 0;
+  for (let i = 0; i < payload.teams.length; i++) {
+    if (payload.teams[i] === 'CT') ct |= 1 << i;
+    else if (payload.teams[i] === 'T') t |= 1 << i;
+  }
+  let bestI = 0; let bestN = -1;
+  for (let k = 0; k < payload.n_states; k++) {
+    let n = 0;
+    for (let v = 0; v < payload.n_tiles; v++) {
+      const m = sv[k * payload.n_tiles + v];
+      if ((m & ct) && (m & t)) n++;
+    }
+    if (n > bestN) { bestN = n; bestI = k; }
+  }
+  return bestI;
+}
+const mixedState = bestMixed(round0);
+const mixedFrame = round0.sample_frames[mixedState];
+
+// ── Chrome + CDP ────────────────────────────────────────────────────────────
+const PORT = 20000 + Math.floor(Math.random() * 20000);
+const profile = mkdtempSync(join(tmpdir(), 'csmc-'));
+const chrome = spawn(CHROME, [
+  '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
+  '--no-first-run', '--no-default-browser-check', '--no-sandbox',
+  '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+  '--window-size=1440,1000', 'about:blank',
+], { stdio: ['ignore', 'ignore', 'ignore'] });
+let wsUrl = null;
+for (let i = 0; i < 80 && !wsUrl; i++) {
+  await sleep(250);
+  try {
+    const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+    wsUrl = list.find((t) => t.type === 'page')?.webSocketDebuggerUrl;
+  } catch { /* retry */ }
+}
+if (!wsUrl) throw new Error('Chrome CDP 不可用');
+const ws = new WebSocket(wsUrl);
+await new Promise((r) => { ws.onopen = r; });
+let msgId = 0;
+const pending = new Map();
+const jsErrors = [];
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.method === 'Runtime.exceptionThrown') jsErrors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+  if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') jsErrors.push(m.params.args.map((a) => a.value || a.description).join(' '));
+  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+};
+const send = (method, params = {}) => new Promise((res) => {
+  const id = ++msgId; pending.set(id, res); ws.send(JSON.stringify({ id, method, params }));
+});
+const evaluate = async (expression) => {
+  const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 600));
+  return r.result?.result?.value;
+};
+await send('Runtime.enable');
+await send('Page.enable');
+await send('Page.navigate', { url: `${BASE}/replay` });
+let ready = false;
+for (let i = 0; i < 120 && !ready; i++) {
+  await sleep(500);
+  ready = await evaluate(`!!window.__v5 && !!document.getElementById('player-card-0') && !document.getElementById('app').classList.contains('hidden')`).catch(() => false);
+}
+check('回放页已起来', ready);
+if (!ready) { chrome.kill(); process.exit(1); }
+const xrayBefore = await evaluate(`document.getElementById('toggle-xray').checked`);
+await sleep(3000);   // 让 OBJ / 地图 BVH 有空加载，截图才有地图背景
+
+// 真正点开开关（走 change 事件）
+await evaluate(`(() => { const el=document.getElementById('toggle-map-control'); el.checked=true; el.dispatchEvent(new Event('change')); })()`);
+let mc = null;
+for (let i = 0; i < 60; i++) {
+  await sleep(500);
+  mc = await evaluate('window.__v5.mapControl').catch(() => null);
+  if (mc && mc.loaded) break;
+}
+check('勾上「图权」后载入当前回合的缓存', !!mc?.loaded && mc.loadedFor === 0, JSON.stringify(mc));
+check('空 s(v) 不画：外壳覆盖体素数 = 有控制的体素数', mc?.fills?.reduce((a, b) => a + b, 0) === mc?.total, JSON.stringify(mc?.fills));
+check('三类计数和原始 sv 逐体素重算一致',
+  JSON.stringify(mc?.counts) === JSON.stringify(expected(round0, 0)),
+  `${JSON.stringify(mc?.counts)} vs ${JSON.stringify(expected(round0, 0))}`);
+check('自动开启了半透明地图透视', (await evaluate(`document.getElementById('toggle-xray').checked`)) === true);
+const layer = await evaluate(`(() => {
+  const g=window.__v5.scene.getObjectByName('map-control-layer');
+  const meshes=g.children.filter(c=>c.isMesh);
+  const lines=g.children.filter(c=>c.isLineSegments);
+  return { visible:g.visible, isMesh:meshes.every(c=>c.isMesh),
+    colors:meshes.map(c=>c.material.color.getHexString()),
+    opacities:meshes.map(c=>c.material.opacity),
+    meshes:meshes.length, lines:lines.length,
+    filled:meshes.filter(c=>c.geometry.index && c.geometry.index.count>0).length };
+})()`);
+check('3D 层是合并后的半透明表面网格 + 轮廓线',
+  layer.visible && layer.isMesh && layer.meshes === 3 && layer.lines === 3 && layer.filled > 0, JSON.stringify(layer));
+check('颜色：仅 CT 蓝 / 仅 T 黄 / 共有绿', JSON.stringify(layer.colors) === JSON.stringify(['55b7ff', 'ffd24a', '4de3a1']), JSON.stringify(layer.colors));
+check('填充是半透明', layer.opacities.every((v) => v > 0 && v < 1), JSON.stringify(layer.opacities));
+check('右栏图例的数字和网格覆盖的体素数一致',
+  Number(await evaluate(`document.getElementById('mc-count-ct').textContent`)) === mc.counts[0]
+  && Number(await evaluate(`document.getElementById('mc-count-t').textContent`)) === mc.counts[1]
+  && Number(await evaluate(`document.getElementById('mc-count-both').textContent`)) === mc.counts[2]);
+const shells = await evaluate(`(() => {
+  const g=window.__v5.scene.getObjectByName('map-control-layer');
+  return g.children.filter(c=>c.isMesh && c.visible && c.geometry.index).map(mesh=>{
+    const p=mesh.geometry.getAttribute('position').array;
+    const ix=mesh.geometry.index.array;
+    const key=(x,y,z)=>Math.round(x*100000)+','+Math.round(y*100000)+','+Math.round(z*100000);
+    const edges=new Map();
+    for(let i=0;i<ix.length;i+=3){
+      const ids=[ix[i],ix[i+1],ix[i+2]];
+      for(let e=0;e<3;e++){
+        const a=ids[e]*3,b=ids[(e+1)%3]*3;
+        const ka=key(p[a],p[a+1],p[a+2]),kb=key(p[b],p[b+1],p[b+2]);
+        const ek=ka<kb?ka+'|'+kb:kb+'|'+ka;
+        edges.set(ek,(edges.get(ek)||0)+1);
+      }
+    }
+    let rim=0; for(const n of edges.values()) if(n===1) rim++;
+    return {name:mesh.name,triangles:ix.length/3,rim};
+  });
+})()`);
+check('实际回合的三类外壳都没有破洞（不存在只属于一个面的边）',
+  shells.length > 0 && shells.every(s=>s.rim===0), JSON.stringify(shells));
+
+// 跳到双方共有最多的状态，核对绿块确实画出来了
+const beforeShot = await send('Page.captureScreenshot', { format: 'png' });
+writeFileSync(SHOT, Buffer.from(beforeShot.result.data, 'base64'));
+await evaluate(`window.__v5.seekSample(${mixedFrame})`);
+await sleep(250);
+const mc2 = await evaluate('window.__v5.mapControl');
+const exp2 = expected(round0, mixedState);
+check('跳到双方共有的检查点', mc2?.stateIndex === mixedState, `${mc2?.stateIndex} vs ${mixedState}`);
+check('双方共有的体素被画出来（绿色）', exp2[2] > 0 && mc2.counts[2] === exp2[2], `${JSON.stringify(mc2?.counts)} vs ${JSON.stringify(exp2)}`);
+check('状态切换后三类计数一致', JSON.stringify(mc2?.counts) === JSON.stringify(exp2));
+
+// 真正点一个选手芯片：找到该状态含此人最多的那一位
+let bestP = 0; let bestPn = -1;
+{
+  const raw = Buffer.from(round0.sv_b64, 'base64');
+  const sv = new Uint16Array(raw.buffer, raw.byteOffset, raw.length >> 1);
+  const base = mixedState * round0.n_tiles;
+  for (let p = 0; p < round0.teams.length; p++) {
+    let n = 0;
+    for (let v = 0; v < round0.n_tiles; v++) if (sv[base + v] & (1 << p)) n++;
+    if (n > bestPn) { bestPn = n; bestP = p; }
+  }
+}
+await evaluate(`document.querySelector('#mc-players [data-mc-player="${bestP}"]').click()`);
+await sleep(100);
+const mc3 = await evaluate('window.__v5.mapControl');
+check('点选手芯片 → 只画 s(v) 包含他的体素',
+  JSON.stringify(mc3.counts) === JSON.stringify(expected(round0, mixedState, bestP)),
+  JSON.stringify(mc3.counts));
+check('选手筛选被高亮成 active', await evaluate(`document.querySelector('#mc-players [data-mc-player="${bestP}"]').classList.contains('active')`));
+const afterShot = await send('Page.captureScreenshot', { format: 'png' });
+writeFileSync(SHOT.replace(/\.png$/, '_filter.png'), Buffer.from(afterShot.result.data, 'base64'));
+
+// 换回合：旧层先清掉，新回合的缓存异步加载；选手筛选保留。
+const round1 = await (await fetch(BASE + '/api/map-control/round/1')).json();
+check('回合 1 也有图权缓存', !!round1.ok);
+await evaluate(`document.querySelectorAll('#round-grid .round-btn')[1].click()`);
+let mc4 = null;
+for (let i = 0; i < 60; i++) {
+  await sleep(500);
+  mc4 = await evaluate('window.__v5.mapControl').catch(() => null);
+  if (mc4?.loadedFor === 1) break;
+}
+check('换回合后载入新的图权缓存', mc4?.loadedFor === 1 && mc4?.round === 1, JSON.stringify({ loadedFor: mc4?.loadedFor, round: mc4?.round }));
+check('换回合后筛选仍只画该选手的体素',
+  JSON.stringify(mc4?.counts) === JSON.stringify(expected(round1, mc4.stateIndex, bestP)),
+  JSON.stringify(mc4?.counts));
+
+// 用两个相邻的蓝色体素做接缝回归：外壳应是单个 2×1×1 长方体。
+// 10 个外露面（20 个三角形）而不是两颗方块的 12 个面，12 条外轮廓边；
+// 每条三角形边恰好被两个面共享（封闭、没有缺口，也没有内部共享面 / 平面拼缝）。
+const seam = await evaluate(`(async () => {
+  const mod = await import('/static/js/map-control.js');
+  const payload = { ok:true, round:77, n_tiles:2, n_states:1, n_frames:1, rate_hz:4,
+    sample_frames:[0], sample_seconds:[0], teams:['CT'],
+    players:[{name:'A'}], tiles:[[0,0,0],[1,0,0]], origin_hu:[0,0,0],
+    cell_size_hu:[128,128,128], sv_b64:btoa(String.fromCharCode(1,0,1,0)) };
+  mod.setMapControlData(payload);
+  const result = mod.updateMapControlLayer(0, -1);
+  const g = window.__v5.scene.getObjectByName('map-control-layer');
+  const mesh = g.children.find(c=>c.name==='map-control-fill-ct');
+  const line = g.children.find(c=>c.name==='map-control-edge-ct');
+  const p = mesh.geometry.getAttribute('position').array;
+  const ix = mesh.geometry.index.array;
+  const lp = line.geometry.getAttribute('position').array;
+  const key = (x,y,z) => Math.round(x*100000)+','+Math.round(y*100000)+','+Math.round(z*100000);
+  const lo=[Infinity,Infinity,Infinity], hi=[-Infinity,-Infinity,-Infinity];
+  for (let i=0;i<p.length;i+=3) for (let a=0;a<3;a++) {
+    const v=p[i+a]; if(v<lo[a])lo[a]=v; if(v>hi[a])hi[a]=v;
+  }
+  const edges = new Map();
+  for (let i=0;i<ix.length;i+=3) {
+    const ids=[ix[i],ix[i+1],ix[i+2]];
+    for (let e=0;e<3;e++) {
+      const a=ids[e]*3, b=ids[(e+1)%3]*3;
+      const ka=key(p[a],p[a+1],p[a+2]), kb=key(p[b],p[b+1],p[b+2]);
+      const ek=ka<kb?ka+'|'+kb:kb+'|'+ka;
+      edges.set(ek,(edges.get(ek)||0)+1);
+    }
+  }
+  let twice=0, other=0;
+  for (const n of edges.values()) { if(n===2)twice++; else other++; }
+  return { counts:result.counts, triangles:ix.length/3, lineSegments:lp.length/6,
+    distinctEdges:edges.size, twice, other,
+    dims:[hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]].map(v=>Math.round(v*10000)/10000) };
+})()`);
+check('相邻同色体素合并：2×1×1 只有一个外壳（20 个三角形，无内部面）',
+  JSON.stringify(seam.counts) === '[2,0,0]' && seam.triangles === 20, JSON.stringify(seam));
+check('相邻同色体素之间无空隙：外壳尺寸是完整的两个格子',
+  Math.abs(seam.dims[0] - 3.2512) < 0.001
+  && Math.abs(seam.dims[1] - 3.2512) < 0.001
+  && Math.abs(seam.dims[2] - 6.5024) < 0.001, JSON.stringify(seam.dims));
+check('合并后的外壳封闭无缝：每条边恰好两个面共享',
+  seam.twice === seam.distinctEdges && seam.other === 0, JSON.stringify(seam));
+check('描边只留外轮廓：12 条边而不是每颗体素的 24 条', seam.lineSegments === 12, JSON.stringify(seam));
+
+// 合成 payload 只用于上面的几何检查，恢复真实回合并继续做开关检查。
+await evaluate('window.__v5.ensureMapControl(true)');
+let restored = null;
+for (let i=0; i<60; i++) {
+  await sleep(250);
+  restored = await evaluate('window.__v5.mapControl').catch(() => null);
+  if (restored?.loadedFor === 1 && restored?.round === 1 && restored?.loadingFor === -1) break;
+}
+check('接缝回归后恢复真实回合图层', restored?.round === 1 && restored?.triangles > 0,
+  JSON.stringify({ round: restored?.round, triangles: restored?.triangles }));
+
+// 关掉开关：整层 / 面板藏掉 + 自动透视还原
+await evaluate(`(() => { const el=document.getElementById('toggle-map-control'); el.checked=false; el.dispatchEvent(new Event('change')); })()`);
+await sleep(150);
+const off = await evaluate(`({ panelHidden:document.getElementById('map-control-panel').classList.contains('hidden'), visible:window.__v5.scene.getObjectByName('map-control-layer').visible, xray:document.getElementById('toggle-xray').checked, enabled:window.__v5.mapControl.enabled })`);
+check('关掉图权：图层和面板都隐藏', off.panelHidden && !off.visible && !off.enabled, JSON.stringify(off));
+check('关掉图权：自动开的透视地图也还原', off.xray === xrayBefore, `${off.xray} vs ${xrayBefore}`);
+check('全程无 JS 异常', jsErrors.length === 0, JSON.stringify(jsErrors).slice(0, 500));
+
+console.log(`\n${passed} passed, ${failed} failed`);
+console.log('screenshot:', SHOT);
+chrome.kill();
+process.exit(failed ? 1 : 0);

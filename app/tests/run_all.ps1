@@ -92,10 +92,11 @@ Step 'AI cache (per-demo check / queue / auto after ingest)' 'app/tests/test_ai_
 # 打开库之后的后台预热：只排一次、跑在后台、失败不炸；以及"库页面/开库接口会
 # 触发它、统计端点不再顶层 import service"这几条防回归的源码约定。
 Step 'AI runtime preload (library open)'                'app/tests/test_preload.py'
-# 库页面和玩家索引页共用的「一键分析」：每一场的传统统计 + AI 统计一次补齐，
+# 库页面和玩家索引页共用的「一键分析」：每一场的传统统计 + AI 统计 + 图权一次补齐，
 # 已缓存的跳过，没有权重时只补传统统计。推理和 build_stats 都换成假的，
 # 只跑控制器、去重和两条 HTTP 路由。
 Step 'one-click analysis (trad + AI batch, both pages)'    'app/tests/test_analysis.py'
+Step 'map control s(v) core + cache rules'             'app/tests/test_map_control.py'
 # scripts/download_models.py (mirror fallback, resume, size checks) and the two
 # /api/ai/models* routes.  A local HTTP server impersonates the HF repo, so this
 # neither downloads 665 MB nor needs the real checkpoints.

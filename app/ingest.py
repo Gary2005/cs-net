@@ -664,7 +664,27 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
     except Exception as exc:  # noqa: BLE001 - 缓存失败绝不能让提取失败
         print(f"[obstruction] demo {demo_id} 遮挡缓存失败：{type(exc).__name__}: {exc}")
 
-    job.set_step("统计比分与选手数据…", 0.85)
+    # 图权 s(v)：导入时默认就算（`auto_map_control`，默认开）。同样只依赖 csz +
+    # 地图体素，和模型 / 采样窗口无关；每个回合一份独立缓存，失败只记日志。
+    if cfg.get("auto_map_control", True):
+        job.set_step("缓存图权…", 0.83)
+        try:
+            from . import map_control as _map_control
+
+            control_info = _map_control.build_demo(
+                csz,
+                data,
+                progress=lambda frac, msg: job.set_step(msg, 0.83 + 0.04 * float(frac)),
+            )
+            if control_info.get("failed"):
+                print(
+                    f"[map-control] demo {demo_id} 有 {len(control_info['failed'])} "
+                    f"个回合的图权缓存没建成"
+                )
+        except Exception as exc:  # noqa: BLE001 - 图权是可视化派生数据，不能挡住导入
+            print(f"[map-control] demo {demo_id} 图权缓存失败：{type(exc).__name__}: {exc}")
+
+    job.set_step("统计比分与选手数据…", 0.88)
     md = metadata.build_metadata(
         data,
         filename=src.name,
@@ -676,7 +696,7 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
 
     thumb = None
     if cfg.get("make_thumbnails", True):
-        job.set_step("生成雷达缩略图…", 0.92)
+        job.set_step("生成雷达缩略图…", 0.93)
         try:
             out = thumb_path_for(demo_id)
             if radar.render_demo_thumbnail(

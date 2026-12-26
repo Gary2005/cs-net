@@ -406,6 +406,7 @@ function pollAnalysis(jobId) {
         const parts = t('common.analyze.parts', {
           trad: Number(r.trad_built || 0) + Number(r.trad_cached || 0),
           ai: Number(r.ai_built || 0) + Number(r.ai_cached || 0),
+          ctrl: Number(r.map_control_built || 0) + Number(r.map_control_cached || 0),
         });
         let msg = t('common.analyze.done', { ok: r.ok || 0 }) + parts
           + (failed ? t('common.analyze.failed', { n: failed }) : '')

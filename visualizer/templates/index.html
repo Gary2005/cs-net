@@ -229,6 +229,47 @@
         <span data-i18n="replay.stats.open">详细统计</span>
       </button>
 
+      <!-- 图权 s(v)：4Hz 的逐体素控制状态。默认不显示，打开底部「图权」开关后
+           才拉当前回合的缓存并长出来。绿=两队都在 s(v) 中，蓝=仅 CT，黄=仅 T，
+           空集合不画任何体素。 -->
+      <div id="map-control-panel" class="mc-panel hidden">
+        <div class="mc-head">
+          <span class="mc-mark" aria-hidden="true">S(v)</span>
+          <span class="mc-title" data-i18n="replay.mapControl.title">图权</span>
+          <span id="mc-state" class="mc-state"></span>
+        </div>
+        <div id="mc-message" class="mc-message">
+          <span id="mc-message-text" data-i18n="replay.mapControl.loading">正在读取图权缓存…</span>
+          <button id="mc-retry" class="mc-retry hidden" type="button" data-i18n="replay.mapControl.retry">重试</button>
+        </div>
+        <div id="mc-body" class="mc-body hidden">
+          <div class="mc-legend">
+            <div class="mc-leg both" title="s(v) 同时包含 CT 和 T" data-i18n-title="replay.mapControl.bothHint">
+              <i></i><span data-i18n="replay.mapControl.both">双方共有</span><b id="mc-count-both">—</b>
+            </div>
+            <div class="mc-leg ct" title="s(v) 只包含 CT 选手" data-i18n-title="replay.mapControl.ctHint">
+              <i></i><span data-i18n="replay.mapControl.ct">仅 CT</span><b id="mc-count-ct">—</b>
+            </div>
+            <div class="mc-leg t" title="s(v) 只包含 T 选手" data-i18n-title="replay.mapControl.tHint">
+              <i></i><span data-i18n="replay.mapControl.t">仅 T</span><b id="mc-count-t">—</b>
+            </div>
+            <div class="mc-leg empty" title="s(v) 为空：完全透明、不绘制" data-i18n-title="replay.mapControl.emptyHint">
+              <i></i><span data-i18n="replay.mapControl.empty">未控制</span><b id="mc-count-empty">—</b>
+            </div>
+          </div>
+          <div class="mc-now">
+            <span id="mc-summary"></span>
+            <span id="mc-filter-note"></span>
+          </div>
+          <div class="mc-players-head">
+            <span data-i18n="replay.mapControl.byPlayer">按选手查看</span>
+            <span class="mc-players-hint" data-i18n="replay.mapControl.byPlayerHint">只看 s(v) 包含他的体素</span>
+          </div>
+          <div id="mc-players" class="mc-players" role="group" aria-label="按选手筛选图权" data-i18n-aria-label="replay.mapControl.playersAria"></div>
+          <p class="mc-foot" data-i18n="replay.mapControl.foot">每 0.25 秒一个检查点。任一原始顶点同时通过视锥、地图与烟雾判定，体素才算可见。</p>
+        </div>
+      </div>
+
       <!-- AI 回合胜率（底部的「AI 预测面板」「AI 对枪」开关打开后出现）。
            数据来自 /api/ai/round/<idx>；放赢面 + 进度条。选手级五项指标紧跟在
            下面的 #ai-table 里。百分比本身能点，打开整回合胜率曲线。 -->
@@ -383,6 +424,7 @@
       <label class="toggle" title="画碰撞盒、眼睛位置和脚到眼的标尺。" data-i18n-title="replay.toggle.crouch.title"><input type="checkbox" id="toggle-crouch"><span data-i18n="replay.toggle.crouch">碰撞盒 / 眼睛</span></label>
       <label class="toggle" title="从眼睛沿瞄准方向画射线，在最近的遮挡处截断。" data-i18n-title="replay.toggle.aim.title"><input type="checkbox" id="toggle-aim"><span data-i18n="replay.toggle.aim">瞄准射线</span></label>
       <label class="toggle" title="每次开火画一段曳光，打到人或墙就停。" data-i18n-title="replay.toggle.tracers.title"><input type="checkbox" id="toggle-tracers" checked><span data-i18n="replay.toggle.tracers">子弹曳光</span></label>
+      <label class="toggle toggle-map-control" title="显示 4 Hz 的图权 s(v) 体素层：绿=双方共有 · 蓝=仅 CT · 黄=仅 T · 空集不显示。" data-i18n-title="replay.mapControl.toggle.title"><input type="checkbox" id="toggle-map-control"><span data-i18n="replay.mapControl.toggle">图权</span></label>
       <label class="toggle"><input type="checkbox" id="toggle-xray"><span data-i18n="replay.toggle.xray">透视地图</span></label>
       <label class="toggle" title="被墙挡住的选手显示为半透明。" data-i18n-title="replay.toggle.playerXray.title"><input type="checkbox" id="toggle-player-xray" checked><span data-i18n="replay.toggle.playerXray">选手 X 光</span></label>
       <label class="toggle" title="标出选中选手当前能看见的人。" data-i18n-title="replay.toggle.spotted.title"><input type="checkbox" id="toggle-spotted" checked><span data-i18n="replay.toggle.spotted">可见性（眼睛，实时几何）</span></label>

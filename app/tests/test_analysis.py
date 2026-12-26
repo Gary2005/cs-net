@@ -140,6 +140,30 @@ def write_trad_cache(csz: Path, *, version: int | None = None) -> None:
     })
 
 
+def write_map_control_cache(csz: Path, rounds: int, *,
+                            map_name: str = "de_mirage") -> None:
+    """写出“这场已有图权缓存”的轻量占位文件。
+
+    分析控制器只查 ``.sv.npz`` 的头部（basis / 回合数），并不读位图本体。
+    真要算图权时另有 :mod:`scripts.training_data.map_control` 的测试，不在这里
+    搬 1189 个体素 × 4000 帧。
+    """
+    import numpy as np
+
+    from app import map_control
+
+    b = map_control.basis(map_name)
+    path = map_control.round_path(csz, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for i in range(rounds):
+        np.savez(
+            map_control.round_path(csz, i),
+            basis=np.asarray(b), map_name=np.asarray(map_name),
+            n_frames=np.int64(1), round_id=np.int64(i),
+            sv=np.zeros((1, 1), dtype=np.uint16),
+        )
+
+
 @contextlib.contextmanager
 def fake_models(ok: bool = True):
     from app.ai import prewarm
@@ -258,6 +282,8 @@ def test_status() -> None:
         write_trad_cache(csz_a)
         write_ai_cache(csz_a, 2)
         write_ai_cache(csz_b, 2)
+        write_map_control_cache(csz_a, 2)
+        write_map_control_cache(csz_b, 2)
 
         st = analysis.status()
         eq("库里三场", st["total"], 3)
@@ -282,6 +308,14 @@ def test_status() -> None:
         demo = cache.demo_key(csz_a, {})
         cache.cache_path(demo, MODEL, 16, 1).unlink()
         eq("少一个回合文件 → 又缺 AI", analysis.status()["ai_pending"], 2)
+
+        # 图权缓存也是「这一场分析完没有」的一部分：缺一场就算没完成。
+        eq("还缺 c 一场图权", analysis.status()["map_control_pending"], 1)
+        map_control_round = csz_a.with_suffix(".obs") / "r01.sv.npz"
+        map_control_round.unlink()
+        st = analysis.status()
+        eq("再少一个图权回合 → 缺图权两场", st["map_control_pending"], 2)
+        eq("… 仍算没分析完", st["pending"], 2)   # a 缺 AI+图权；c 还全缺
 
     with scratch_env() as tmp, fake_models(ok=False):
         _a, _csz = make_demo(tmp, "a.dem")
@@ -309,6 +343,9 @@ def test_queue_batch() -> None:
         write_trad_cache(csz_a)
         write_ai_cache(csz_a, 2)
         write_ai_cache(csz_b, 2)
+        write_map_control_cache(csz_a, 2)
+        write_map_control_cache(csz_b, 2)
+        write_map_control_cache(csz_c, 2)
 
         r = analysis.queue_batch()
         check("排出一个任务", bool(r["job_id"]), str(r))
@@ -331,6 +368,50 @@ def test_queue_batch() -> None:
         r2 = analysis.queue_batch()
         eq("没有可做的活 → 不排队", r2["job_id"], None)
         eq("queued 0", r2["queued"], 0)
+
+
+def test_queue_batch_fills_map_control() -> None:
+    """传统 + AI 都齐、只缺图权时仍要排进来；算完图权才算全部完成。"""
+    from app import analysis, ingest, map_control
+
+    class FakeCodec:
+        def load(self, _path):
+            return {}
+
+    calls: list[str] = []
+    saved_build = map_control.build_demo
+    saved_extract = ingest._demo_extract
+
+    def fake_build(csz, _data, progress=None):
+        calls.append(str(csz))
+        if progress:
+            progress(0.5, "假图权")
+        write_map_control_cache(Path(csz), 2)
+        return {"rounds": 2, "built": 2, "cached": 0, "failed": []}
+
+    with scratch_env() as tmp, fake_models(), fake_ai(), fake_trad():
+        a, csz = make_demo(tmp, "a.dem", rounds=2)
+        write_trad_cache(csz)
+        write_ai_cache(csz, 2)
+        try:
+            map_control.build_demo = fake_build
+            ingest._demo_extract = lambda: (FakeCodec(), None)
+            st = analysis.status()
+            eq("只缺图权也算没分析完", st["pending"], 1)
+            eq("缺图权一场", st["map_control_pending"], 1)
+            r = analysis.queue_batch()
+            check("缺图权也能排进一键分析", bool(r["job_id"]), str(r))
+            job = wait_job(analysis.manager, r["job_id"])
+            check("任务完成", job is not None and job.state == "done",
+                  str(job.state if job else None))
+            eq("图权新算一场", job.result.get("map_control_built"), 1)
+            eq("图权只算缺的那一场", calls, [str(csz)])
+            eq("补完图权 pending 归零", analysis.status()["pending"], 0)
+            eq("图权回合文件落盘", len(list(csz.with_suffix(".obs").glob("*.sv.npz"))), 2)
+            check("这一场 AI 缓存没有被重算", a not in AI_CALLS, str(AI_CALLS))
+        finally:
+            map_control.build_demo = saved_build
+            ingest._demo_extract = saved_extract
 
 
 def test_trad_failure_does_not_block_ai() -> None:
@@ -422,6 +503,7 @@ def test_routes() -> None:
         app.register_blueprint(api.bp)
         client = app.test_client()
         _a, _csz = make_demo(tmp, "a.dem")
+        write_map_control_cache(_csz, 2)
 
         r = client.get("/api/library/analysis")
         eq("状态 → 200", r.status_code, 200)
@@ -472,6 +554,7 @@ def main() -> int:
         ("cache helpers", test_cache_helpers),
         ("status", test_status),
         ("queue batch", test_queue_batch),
+        ("queue batch fills map control", test_queue_batch_fills_map_control),
         ("trad failure keeps ai", test_trad_failure_does_not_block_ai),
         ("queue batch dedupes", test_queue_batch_dedupes),
         ("no models -> trad only", test_no_models_trad_only),
