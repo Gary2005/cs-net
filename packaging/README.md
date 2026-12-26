@@ -16,7 +16,7 @@
 cs-net-<x.y.z>-win64\
 ├─ cs-net.exe                 双击这个（图标是 logo）
 ├─ _internal\                 Python 运行时 + 依赖 + 模板/静态资源（不能删）
-├─ maps\optimized_obj_files\*.obj
+├─ maps\optimized_obj_files\*.obj + *.vertex_tile.npz
 ├─ models\...                 仅 full 版
 ├─ build-info.json            版本、commit、torch 版本、权重 sha256
 └─ （没有 data\）              库在你自己选的文件夹里，不在程序目录
@@ -49,6 +49,7 @@ bash tools/demo_extract/build_sidechannel.sh
 
 # 3) 地图先解压，权重先就位（full 版要用）
 python scripts/extract_maps.py
+python scripts/build_vertex_tile.py      # 顶点染色的体素归属缓存
 python scripts/download_models.py
 
 # 4) 打 onedir，再压成两个 zip

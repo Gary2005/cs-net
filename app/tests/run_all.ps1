@@ -97,6 +97,7 @@ Step 'AI runtime preload (library open)'                'app/tests/test_preload.
 # 只跑控制器、去重和两条 HTTP 路由。
 Step 'one-click analysis (trad + AI batch, both pages)'    'app/tests/test_analysis.py'
 Step 'map control s(v) core + cache rules'             'app/tests/test_map_control.py'
+Step 'map vertex-tile cache (boundary / order / npz)'   'app/tests/test_map_vertex_cache.py'
 # scripts/download_models.py (mirror fallback, resume, size checks) and the two
 # /api/ai/models* routes.  A local HTTP server impersonates the HF repo, so this
 # neither downloads 665 MB nor needs the real checkpoints.

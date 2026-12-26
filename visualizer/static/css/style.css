@@ -1053,6 +1053,30 @@ body {
 }
 .mc-retry:hover { background: rgba(77, 227, 161, 0.2); }
 .mc-body { display: block; }
+.mc-modebar { display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 8px; }
+.mc-mode-label { flex: none; color: rgba(143, 171, 175, 0.65); font-size: 9px; }
+.mc-modes {
+  display: inline-flex; flex: none; gap: 2px; padding: 2px;
+  border: 1px solid rgba(77, 227, 161, 0.2); border-radius: 7px;
+  background: rgba(0, 0, 0, 0.22);
+}
+.mc-mode {
+  appearance: none; border: 0; border-radius: 5px; padding: 3px 7px;
+  background: transparent; color: rgba(204, 224, 230, 0.72);
+  font: inherit; font-size: 9.5px; line-height: 1.25; cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.mc-mode:hover { color: #ecfff8; background: rgba(77, 227, 161, 0.1); }
+.mc-mode.active {
+  color: #061915; font-weight: 800;
+  background: linear-gradient(90deg, rgba(77, 227, 161, 0.9), rgba(125, 242, 196, 0.9));
+}
+.mc-mode-note {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; text-align: right;
+  color: rgba(143, 171, 175, 0.7); font-size: 9px;
+}
+.mc-mode-note.error { color: #ffb4a8; }
 .mc-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 .mc-leg {
   display: flex; align-items: center; gap: 6px;

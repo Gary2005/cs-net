@@ -44,6 +44,10 @@ let tMask = 0;
 let stateFrames = null;
 let lastStateIdx = -1;
 let lastFilter = -1;
+// 外壳网格上次真正重建时对应的状态 / 筛选。顶点染色模式只要 classes + counts，
+// 不需要外壳时不重建网格（同一状态的笔画数量也照样正确）；切回外壳时再补。
+let geometryStateIdx = -1;
+let geometryFilter = -2;
 let lastResult = null;
 let lastRound = -1;
 
@@ -75,6 +79,8 @@ function disposeObjects() {
   objects = null;
   lastStateIdx = -1;
   lastFilter = -1;
+  geometryStateIdx = -1;
+  geometryFilter = -2;
   lastResult = null;
 }
 
@@ -356,72 +362,86 @@ function lineGeometry(bytes) {
  * 按当前采样点更新外壳。播放头停在同一档上时是 O(1) 的 no-op。
  * @param {number} sampleIdx currentSampleIdx
  * @param {number} filter  -1 = 全部；否则只看 s(v) 里包含这个玩家下标的体素
+ * @param {{geometry?: boolean}} [opts] geometry=false 只算 classes / counts，不重建外壳
+ *   （顶点染色模式用；否则会因为隐藏着的外壳白做 18ms 的网格重建）。
  * @returns {{stateIndex:number, counts:number[], total:number, drawn:number, filter:number}|null}
  */
-export function updateMapControlLayer(sampleIdx, filter = -1) {
+export function updateMapControlLayer(sampleIdx, filter = -1, opts = {}) {
   if (!data || !objects) return null;
   const st = stateIndexForSample(sampleIdx);
   const fl = Number.isInteger(filter) ? filter : -1;
-  if (st === lastStateIdx && fl === lastFilter && lastResult) return lastResult;
-  lastStateIdx = st;
-  lastFilter = fl;
+  const wantGeometry = opts.geometry !== false;
 
-  const { sv, nTiles } = data;
-  const { meshes, lines, stats } = objects;
-  const counts = [0, 0, 0];
-  const base = st * nTiles;
-  const bit = fl >= 0 ? (1 << fl) : 0;
-  const cls = new Int8Array(nTiles).fill(-1);
-
-  for (let v = 0; v < nTiles; v++) {
-    const mask = sv[base + v];
-    if (!mask) continue;
-    if (bit && !(mask & bit)) continue;
-    const hasCT = (mask & ctMask) !== 0;
-    const hasT = (mask & tMask) !== 0;
-    let k;
-    if (hasCT && hasT) k = 2;
-    else if (hasCT) k = 0;
-    else if (hasT) k = 1;
-    else continue;
-    cls[v] = k;
-    counts[k]++;
-  }
-
-  let triangles = 0;
-  let lineSegments = 0;
-  for (let k = 0; k < 3; k++) {
-    const built = buildClassGeometry(k, cls, data);
-    const mesh = meshes[k];
-    mesh.geometry.dispose();
-    mesh.geometry = meshGeometry(built.positions, built.indices);
-    mesh.visible = counts[k] > 0;
-    const line = lines[k];
-    line.geometry.dispose();
-    line.geometry = lineGeometry(built.linePositions);
-    line.visible = counts[k] > 0;
-    triangles += built.triangles;
-    lineSegments += built.lineSegments;
-    stats[k] = {
-      triangles: built.triangles,
-      vertices: built.positions.length / 3,
-      lineSegments: built.lineSegments,
+  if (st !== lastStateIdx || fl !== lastFilter || !lastResult) {
+    lastStateIdx = st;
+    lastFilter = fl;
+    const { sv, nTiles } = data;
+    const counts = [0, 0, 0];
+    const base = st * nTiles;
+    const bit = fl >= 0 ? (1 << fl) : 0;
+    // 给顶点染色模式查表用：-1=无色，0=仅 CT，1=仅 T，2=双方共有。
+    const cls = new Int8Array(nTiles).fill(-1);
+    for (let v = 0; v < nTiles; v++) {
+      const mask = sv[base + v];
+      if (!mask) continue;
+      if (bit && !(mask & bit)) continue;
+      const hasCT = (mask & ctMask) !== 0;
+      const hasT = (mask & tMask) !== 0;
+      let k;
+      if (hasCT && hasT) k = 2;
+      else if (hasCT) k = 0;
+      else if (hasT) k = 1;
+      else continue;
+      cls[v] = k;
+      counts[k]++;
+    }
+    const total = counts[0] + counts[1] + counts[2];
+    lastResult = {
+      stateIndex: st,
+      counts,
+      total,
+      drawn: total,
+      filter: fl,
+      nTiles,
+      sampleFrame: stateFrames[st],
+      triangles: 0,
+      lineSegments: 0,
+      classes: cls,
     };
+    geometryStateIdx = -1;
+    geometryFilter = -2;
   }
-  group.visible = true;
 
-  const total = counts[0] + counts[1] + counts[2];
-  lastResult = {
-    stateIndex: st,
-    counts,
-    total,
-    drawn: total,
-    filter: fl,
-    nTiles,
-    sampleFrame: stateFrames[st],
-    triangles,
-    lineSegments,
-  };
+  if (wantGeometry && (geometryStateIdx !== st || geometryFilter !== fl)) {
+    const { meshes, lines, stats } = objects;
+    const counts = lastResult.counts;
+    const cls = lastResult.classes;
+    let triangles = 0;
+    let lineSegments = 0;
+    for (let k = 0; k < 3; k++) {
+      const built = buildClassGeometry(k, cls, data);
+      const mesh = meshes[k];
+      mesh.geometry.dispose();
+      mesh.geometry = meshGeometry(built.positions, built.indices);
+      mesh.visible = counts[k] > 0;
+      const line = lines[k];
+      line.geometry.dispose();
+      line.geometry = lineGeometry(built.linePositions);
+      line.visible = counts[k] > 0;
+      triangles += built.triangles;
+      lineSegments += built.lineSegments;
+      stats[k] = {
+        triangles: built.triangles,
+        vertices: built.positions.length / 3,
+        lineSegments: built.lineSegments,
+      };
+    }
+    lastResult.triangles = triangles;
+    lastResult.lineSegments = lineSegments;
+    geometryStateIdx = st;
+    geometryFilter = fl;
+    group.visible = true;
+  }
   return lastResult;
 }
 

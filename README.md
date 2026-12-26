@@ -54,7 +54,10 @@ bash tools/demo_extract/build_sidechannel.sh      # PowerShell: bash is Git Bash
 # 2) unpack the map geometry (maps/*.obj.zip -> *.obj, ~1 GB on disk)
 python scripts/extract_maps.py
 
-# 3) run the app
+# 3) preprocess each map vertex's walkable-voxel id for vertex-tint map control
+python scripts/build_vertex_tile.py
+
+# 4) run the app
 python -m app --port 5000                         # pick a library, then serve
 ```
 

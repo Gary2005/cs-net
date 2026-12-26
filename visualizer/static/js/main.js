@@ -74,6 +74,10 @@ import {
   setMapControlVisible, mapControlDebug,
 } from './map-control.js';
 import {
+  setMapControlVertexIds, clearMapControlVertexLayer, updateMapControlVertexLayer,
+  setMapControlVertexVisible, mapControlVertexDebug,
+} from './map-control-vertex.js';
+import {
   TREND_GROUPS, renderTrendChart, trendPlayerColor,
 } from './stats-charts.js';
 // 中英文案。`t()` 取当前语言的字符串，`data-i18n*` 由这个模块在加载时统一刷。
@@ -4033,6 +4037,16 @@ let mapControlError = '';
 let mapControlFilter = -1;          // -1 = 全部；否则只看 s(v) 含该玩家
 let mapControlPaintKey = '';
 let mapControlXrayOwned = false;    // 透视地图是不是本开关自动打开的
+const MAP_CONTROL_MODE_KEY = 'csnet.mapControlMode';
+let mapControlMode = 'shell';       // 'shell' = 体素外壳，'vertex' = 顶点染色
+try {
+  if (localStorage.getItem(MAP_CONTROL_MODE_KEY) === 'vertex') mapControlMode = 'vertex';
+} catch { /* 隐私模式 / 无 localStorage 时就用默认的 shell */ }
+let mapControlVertexLoadingMap = '';
+let mapControlVertexError = '';
+let mapControlVertexPromise = null;
+let mapControlVertexSeq = 0;
+let mapControlModePaintKey = '';
 
 function mapControlWanted() {
   return !!$('toggle-map-control')?.checked;
@@ -4040,6 +4054,12 @@ function mapControlWanted() {
 
 function setTextIfChanged(el, text) {
   if (el && el.textContent !== text) el.textContent = text;
+}
+
+function mapControlVertexReady() {
+  if (!mapControlData) return false;
+  const v = mapControlVertexDebug();
+  return !!(v.loaded && v.map === mapControlData.map);
 }
 
 function mapControlPlayerName(i) {
@@ -4072,6 +4092,33 @@ function paintMapControlPlayers() {
   host.innerHTML = parts.join('');
 }
 
+function paintMapControlMode(force = false) {
+  const bar = $('mc-modes');
+  if (!bar) return;
+  const ready = mapControlVertexReady();
+  const loading = !!mapControlData
+    && mapControlVertexLoadingMap === mapControlData.map && !ready;
+  const error = mapControlMode === 'vertex' ? mapControlVertexError : '';
+  const key = `${mapControlWanted() ? 1 : 0}|${mapControlMode}|${ready ? 1 : 0}|${loading ? 1 : 0}|${error}`;
+  if (!force && key === mapControlModePaintKey) return;
+  mapControlModePaintKey = key;
+  for (const btn of bar.querySelectorAll('[data-mc-mode]')) {
+    const on = btn.dataset.mcMode === mapControlMode;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  const note = $('mc-mode-note');
+  if (!note) return;
+  let text = '';
+  if (mapControlWanted() && mapControlMode === 'vertex') {
+    if (error) text = t('replay.mapControl.vertexLoadFail');
+    else if (loading) text = t('replay.mapControl.vertexLoading');
+  }
+  setTextIfChanged(note, text);
+  note.title = error || '';
+  note.classList.toggle('error', !!error);
+}
+
 function paintMapControlPanel() {
   const panel = $('map-control-panel');
   if (!panel) return;
@@ -4089,6 +4136,7 @@ function paintMapControlPanel() {
     body?.classList.remove('hidden');
     message?.classList.add('hidden');
     setTextIfChanged($('mc-state'), '');
+    paintMapControlMode();
     return;
   }
   body?.classList.add('hidden');
@@ -4132,26 +4180,53 @@ function paintMapControlResult(result) {
 function updateMapControlFrame() {
   if (!mapControlWanted()) {
     setMapControlVisible(false);
+    setMapControlVertexVisible(false);
     return;
   }
   if (!mapControlData || mapControlDataRound !== activeRoundIdx) {
     setMapControlVisible(false);
+    setMapControlVertexVisible(false);
     return;
   }
-  const result = updateMapControlLayer(currentSampleIdx, mapControlFilter);
-  setMapControlVisible(true);
+  const wantVertex = mapControlMode === 'vertex' && mapControlVertexReady();
+  // 顶点染色只需要 classes / counts，不重建隐藏着的外壳。这样 4Hz 状态切换
+  // 不会跑 1189 个体素的网格生成，只更新 1189 项调色板。
+  let result = updateMapControlLayer(currentSampleIdx, mapControlFilter, { geometry: !wantVertex });
+  let vertexActive = false;
+  if (wantVertex) {
+    const vr = updateMapControlVertexLayer(result.classes, result.stateIndex, result.filter);
+    vertexActive = !!(vr && vr.boundMeshes > 0);
+    if (!vertexActive) {
+      // 地图还没加载完 / 刚切过去：先用外壳兜底，下一帧绑上几何再切。
+      result = updateMapControlLayer(currentSampleIdx, mapControlFilter);
+    }
+  }
   paintMapControlResult(result);
+  if (vertexActive) {
+    setMapControlVisible(false);
+    setMapControlVertexVisible(true);
+  } else {
+    setMapControlVertexVisible(false);
+    setMapControlVisible(true);
+  }
+  paintMapControlMode();
 }
 
 function resetMapControlForMatch() {
   mapControlSeq++;
+  mapControlVertexSeq++;
   mapControlData = null;
   mapControlDataRound = -1;
   mapControlLoadingRound = -1;
   mapControlLoadPromise = null;
   mapControlError = '';
+  mapControlVertexLoadingMap = '';
+  mapControlVertexError = '';
+  mapControlVertexPromise = null;
   mapControlFilter = -1;
   mapControlPaintKey = '';
+  mapControlModePaintKey = '';
+  clearMapControlVertexLayer();
   clearMapControlLayer();
   paintMapControlPlayers();
   paintMapControlPanel();
@@ -4165,7 +4240,9 @@ function resetMapControlForRound() {
   mapControlLoadPromise = null;
   mapControlError = '';
   mapControlPaintKey = '';
+  mapControlModePaintKey = '';
   clearMapControlLayer();
+  setMapControlVertexVisible(false);
   paintMapControlPlayers();
   paintMapControlPanel();
 }
@@ -4222,6 +4299,9 @@ function ensureMapControl(force = false) {
     if (mapControlFilter >= (body.teams || []).length) mapControlFilter = -1;
     paintMapControlPlayers();
     paintMapControlPanel();
+    // 顶点归属按地图预处理；打开图权就开始读（如果用户待会儿选「顶点染色」，
+    // 这里已经读完/正在读，不用在点击那一刻再等）。
+    ensureMapControlVertex();
     updateMapControlFrame();
     // 数据到齐后 mc-body 才展开，右栏内容会变高。前面在 loading 小卡片阶段
     // 滚到的位置受当时 maxScroll 限制，展开后要再对齐一次，才能让图例和选手
@@ -4230,6 +4310,88 @@ function ensureMapControl(force = false) {
     return body;
   })();
   return mapControlLoadPromise;
+}
+
+/** 拉当前地图的顶点归属缓存。同一张图只读一次 NPZ，后续都复用。 */
+function ensureMapControlVertex(force = false) {
+  if (!mapControlWanted() || !mapControlData) return Promise.resolve(null);
+  const name = String(mapControlData.map || '');
+  if (!name) {
+    mapControlVertexError = t('replay.mapControl.vertexLoadFail');
+    paintMapControlMode();
+    return Promise.resolve(null);
+  }
+  const cur = mapControlVertexDebug();
+  if (!force && cur.loaded && cur.map === name) return Promise.resolve(cur);
+  if (!force && mapControlVertexLoadingMap === name && mapControlVertexPromise) {
+    return mapControlVertexPromise;
+  }
+
+  const seq = ++mapControlVertexSeq;
+  mapControlVertexLoadingMap = name;
+  mapControlVertexError = '';
+  mapControlModePaintKey = '';
+  paintMapControlMode();
+  mapControlVertexPromise = (async () => {
+    try {
+      const res = await fetch(`/api/map/${encodeURIComponent(name)}/vertex-tile`, { cache: 'no-store' });
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body && (body.error || body.message)) detail = body.error || body.message;
+        } catch { /* 非 JSON 错误就保留 HTTP 状态 */ }
+        throw new Error(detail);
+      }
+      const buf = await res.arrayBuffer();
+      const ids = new Uint16Array(buf);
+      const want = Number(res.headers.get('X-Vertex-Count') || 0);
+      const tileCount = Number(res.headers.get('X-Vertex-Tile-Count') || 0);
+      if (!want || ids.length !== want || !tileCount) {
+        throw new Error(t('replay.mapControl.vertexBadData'));
+      }
+      const knownTiles = Number(mapControlData?.n_tiles || 0);
+      if (knownTiles && knownTiles !== tileCount) {
+        throw new Error(t('replay.mapControl.vertexBadData'));
+      }
+      if (seq !== mapControlVertexSeq) return null;
+      setMapControlVertexIds(ids, tileCount, name);
+      mapControlVertexLoadingMap = '';
+      mapControlVertexPromise = null;
+      mapControlVertexError = '';
+      mapControlModePaintKey = '';
+      paintMapControlMode();
+      if (mapControlWanted()) updateMapControlFrame();
+      return ids;
+    } catch (err) {
+      if (seq !== mapControlVertexSeq) return null;
+      mapControlVertexLoadingMap = '';
+      mapControlVertexPromise = null;
+      mapControlVertexError = String((err && err.message) || err || t('replay.mapControl.vertexLoadFail'));
+      mapControlModePaintKey = '';
+      paintMapControlMode();
+      if (mapControlWanted()) updateMapControlFrame();
+      return null;
+    }
+  })();
+  return mapControlVertexPromise;
+}
+
+function selectMapControlMode(mode) {
+  if (mode !== 'shell' && mode !== 'vertex') return;
+  if (mapControlMode === mode) {
+    // 上一次失败后再点一次就是重试。
+    if (mode === 'vertex' && mapControlVertexError) ensureMapControlVertex(true);
+    return;
+  }
+  mapControlMode = mode;
+  try { localStorage.setItem(MAP_CONTROL_MODE_KEY, mode); } catch { /* 隐私模式 */ }
+  mapControlModePaintKey = '';
+  paintMapControlMode(true);
+  if (!mapControlWanted()) return;
+  syncMapControlXrayForMode();
+  if (mode === 'vertex') ensureMapControlVertex();
+  updateAllVisuals();
 }
 
 function revealMapControlPanel() {
@@ -4247,6 +4409,25 @@ function restoreMapControlXray() {
   if (xbox && xbox.checked) {
     xbox.checked = false;
     setXRayMode(false);
+  }
+}
+
+/**
+ * 体素外壳是透视图层，需要半透明地图；顶点染色是不透明地图上的颜色，
+ * 不需要把建筑削成 30% 透明。只在“是图权自己开的透视”时切换，用户自己
+ * 点过「透视地图」就尊重他的选择（用户改过之后 mapControlXrayOwned=false）。
+ * 切回体素外壳时，同一份 ownership 会把它再打开。
+ */
+function syncMapControlXrayForMode() {
+  if (!mapControlWanted()) return;
+  const xbox = $('toggle-xray');
+  if (!xbox || !mapControlXrayOwned) return;
+  if (mapControlMode === 'vertex' && xbox.checked) {
+    xbox.checked = false;
+    setXRayMode(false);
+  } else if (mapControlMode === 'shell' && !xbox.checked) {
+    xbox.checked = true;
+    setXRayMode(true);
   }
 }
 
@@ -4497,13 +4678,13 @@ function bindEvents() {
     if (e.target.checked) {
       // 图层是透过墙看的：地图和人物一起切成半透明，空间体素才不会全被墙挡住。
       // 如果透视本来不是用户开的，关掉图权时再恢复原样（见 restoreMapControlXray）。
-      if (!$('toggle-xray').checked) {
-        $('toggle-xray').checked = true;
-        mapControlXrayOwned = true;
-        setXRayMode(true);
-      }
+      if (!$('toggle-xray').checked) mapControlXrayOwned = true;
+      // 但顶点染色是不透明地图上的顶点颜色，不要替它打开透视。仅自动管的
+      // 透视会随模式切换；用户手动点过之后 ownership=false，不再抢他的选择。
+      syncMapControlXrayForMode();
       paintMapControlPanel();
       ensureMapControl();
+      ensureMapControlVertex();
       revealMapControlPanel();
     } else {
       restoreMapControlXray();
@@ -4523,6 +4704,12 @@ function bindEvents() {
     updateAllVisuals();
   });
   $('mc-retry').addEventListener('click', () => ensureMapControl(true));
+  $('mc-modes').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mc-mode]');
+    if (!btn) return;
+    selectMapControlMode(btn.dataset.mcMode);
+  });
+  paintMapControlMode(true);
 
   // 等待分析时用户自己滚了右栏：别等算完再把他拽回来。
   $('right-panel').addEventListener('wheel', () => { aiRevealPending = false; }, { passive: true });
@@ -5045,6 +5232,10 @@ function init() {
         loadingFor: mapControlLoadingRound,
         error: mapControlError,
         filter: mapControlFilter,
+        mode: mapControlMode,
+        vertex: mapControlVertexDebug(),
+        vertexError: mapControlVertexError,
+        vertexLoadingFor: mapControlVertexLoadingMap,
         players: (mapControlData?.players || []).map((p) => p.name),
         teams: (mapControlData?.teams || []).slice(),
         sampleFrames: mapControlData ? mapControlData.sample_frames.slice() : [],
@@ -5052,6 +5243,10 @@ function init() {
     },
     /** 测试 / 调试：手动拉当前回合的图权缓存（true = 重试）。 */
     ensureMapControl: (force = false) => ensureMapControl(!!force),
+    setMapControlMode: (mode) => {
+      selectMapControlMode(mode);
+      return mapControlMode;
+    },
     setMapControlFilter: (i) => {
       mapControlFilter = Number.isInteger(i) && i >= 0 ? i : -1;
       mapControlPaintKey = '';

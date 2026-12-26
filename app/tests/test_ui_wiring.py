@@ -52,6 +52,7 @@ PLAYERS_CSS = APP / "static" / "css" / "players.css"
 REPLAY_HTML = _ROOT / "visualizer" / "templates" / "index.html"
 REPLAY_JS = _ROOT / "visualizer" / "static" / "js" / "main.js"
 REPLAY_CSS = _ROOT / "visualizer" / "static" / "css" / "style.css"
+REPLAY_SERVER = _ROOT / "visualizer" / "server.py"
 TOPBAR_CSS = _ROOT / "visualizer" / "static" / "css" / "topbar.css"
 VIS_STATIC = _ROOT / "visualizer" / "static"
 I18N_DIR = VIS_STATIC / "js" / "i18n"
@@ -1219,8 +1220,16 @@ def test_map_control_wiring() -> None:
     check("回放页有图权开关", 'id="toggle-map-control"' in html)
     check("回放页有右栏图权面板", 'id="map-control-panel"' in html)
     check("回放页有选手筛选区", 'id="mc-players"' in html)
+    check("回放页有两种图权显示方式",
+          'id="mc-modes"' in html and 'data-mc-mode="shell"' in html
+          and 'data-mc-mode="vertex"' in html)
     check("main.js 引入 3D 图权层", "from './map-control.js'" in js)
+    check("main.js 引入顶点染色层", "from './map-control-vertex.js'" in js)
     check("main.js 按回合拉图权缓存", "/api/map-control/round/${idx}" in js)
+    check("main.js 按地图拉 vertex-tile 缓存",
+          "/api/map/${encodeURIComponent(name)}/vertex-tile" in js)
+    check("地图服务提供 vertex-tile 路由",
+          '/api/map/<name>/vertex-tile' in REPLAY_SERVER.read_text(encoding="utf-8"))
     check("main.js 把图权接进每帧更新", "updateMapControlFrame();" in js)
 
     from flask import Flask

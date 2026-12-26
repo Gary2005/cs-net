@@ -352,11 +352,112 @@ for (let i=0; i<60; i++) {
 check('接缝回归后恢复真实回合图层', restored?.round === 1 && restored?.triangles > 0,
   JSON.stringify({ round: restored?.round, triangles: restored?.triangles }));
 
+// ── 第二种显示方式：顶点染色（GPU 顶点查表）──────────────────────────────
+let vbase = await evaluate('window.__v5.mapControl');
+for (let i=0; i<80 && !vbase?.vertex?.loaded; i++) {
+  await sleep(250);
+  vbase = await evaluate('window.__v5.mapControl');
+}
+check('顶点归属 NPZ 已随图权读入，默认仍是体素外壳',
+  vbase?.vertex?.loaded === true && vbase.vertex.map === round1.map
+  && vbase.vertex.nVertices > 0 && vbase.mode === 'shell');
+await evaluate(`document.querySelector('#mc-modes [data-mc-mode="vertex"]').click()`);
+let vv = null;
+for (let i=0; i<40; i++) {
+  await sleep(100);
+  vv = await evaluate('window.__v5.mapControl');
+  if (vv?.mode === 'vertex' && vv?.vertex?.enabled && vv?.vertex?.boundMeshes > 0) break;
+}
+check('点「顶点染色」：切到顶点着色，并挂上当前地图的顶点属性',
+  vv?.mode === 'vertex' && vv.vertex.enabled === true && vv.vertex.boundMeshes === 1,
+  JSON.stringify({mode: vv?.mode, vertex: vv?.vertex}));
+const vOpaque = await evaluate(`(() => {
+  let m=null; window.__v5.scene.getObjectByName('map-root')?.traverse(o=>{if(o.isMesh&&!m)m=o;});
+  return { xray:document.getElementById('toggle-xray').checked,
+    type:m?.material?.type, transparent:m?.material?.transparent, opacity:m?.material?.opacity };
+})()`);
+check('顶点染色自动取消原来的透视地图，建筑恢复不透明',
+  vOpaque.xray === false && vOpaque.type === 'MeshStandardMaterial'
+  && vOpaque.transparent === false && vOpaque.opacity === 1, JSON.stringify(vOpaque));
+check('顶点染色读取的是刚查到的真实体素编号',
+  vv?.vertex?.nVertices > 0 && vv?.vertex?.nVertices === vbase.vertex.nVertices
+  && vv?.vertex?.nTiles === round1.n_tiles
+  && vv?.vertex?.paletteCounts?.length === 3
+  && JSON.stringify(vv.vertex.paletteCounts) === JSON.stringify(vv.counts),
+  JSON.stringify(vv?.vertex));
+const vgeom = await evaluate(`(() => {
+  const root=window.__v5.scene.getObjectByName('map-root');
+  const meshes=[]; root.traverse(o=>{if(o.isMesh) meshes.push(o);});
+  const mesh=meshes[0];
+  const a=mesh.geometry.getAttribute('mcTileId');
+  const p=mesh.geometry.getAttribute('position').array;
+  const tiles=${JSON.stringify(round0.tiles)};
+  const origin=${JSON.stringify(round0.origin_hu)};
+  const cell=${JSON.stringify(round0.cell_size_hu)};
+  const lookup=new Map();
+  for(let i=0;i<tiles.length;i++) lookup.set(tiles[i][0]+','+tiles[i][1]+','+tiles[i][2],i);
+  let bad=0, checked=0, hit=0;
+  for(let i=0;i<p.length/3;i+=997){
+    const i3=i*3;
+    const tx=Math.floor((p[i3+2]/0.0254-origin[0])/cell[0]);
+    const ty=Math.floor((p[i3]/0.0254-origin[1])/cell[1]);
+    const tz=Math.floor((p[i3+1]/0.0254-origin[2])/cell[2]);
+    const got=lookup.get(tx+','+ty+','+tz);
+    const want=got===undefined?65535:got;
+    if(a.array[i]!==want) bad++;
+    if(want!==65535) hit++;
+    checked++;
+  }
+  const o=mesh.userData._origMat;
+  return {count:a?.count,itemSize:a?.itemSize,kind:a?.array?.constructor?.name,
+    bad,checked,hit,
+    mats:[mesh.material,o].filter(Boolean).map(m=>({type:m.type,key:m.customProgramCacheKey?.()}))};
+})()`);
+check('顶点属性 Uint16，按浏览器 position 的顺序逐点对上了可行走体素（抽样）',
+  vgeom.count === vv.vertex.nVertices && vgeom.itemSize === 1 && vgeom.kind === 'Uint16Array'
+  && vgeom.bad === 0 && vgeom.checked > 9000 && vgeom.hit > 0,
+  JSON.stringify(vgeom));
+check('正常地图材质与透视地图材质都挂上了顶点查色 shader',
+  vgeom.mats.length === 2 && vgeom.mats.every(m=>m.key === 'csnet-map-control-vertex-v1'),
+  JSON.stringify(vgeom.mats));
+check('切到顶点染色后外壳隐身，只留 GPU 顶点色图层',
+  (await evaluate(`window.__v5.scene.getObjectByName('map-control-layer').visible`)) === false
+  && (await evaluate(`document.querySelector('#mc-modes [data-mc-mode="vertex"]').getAttribute('aria-pressed')`)) === 'true');
+
+// 选手筛选 / 4Hz 状态切换都要让调色板跟着变，且和外壳计数完全一致。
+await evaluate('window.__v5.setMapControlFilter(-1)');
+await sleep(120);
+const vAll = await evaluate('window.__v5.mapControl');
+check('顶点染色也会跟随选手筛选 / 时间：调色板三类计数等于当前状态',
+  vAll?.vertex?.enabled && vAll.vertex.coloredTiles === vAll.counts.reduce((a,b)=>a+b,0)
+  && JSON.stringify(vAll.vertex.paletteCounts) === JSON.stringify(vAll.counts),
+  JSON.stringify({counts:vAll?.counts, vertex:vAll?.vertex}));
+await evaluate(`window.__v5.seekSample(${round1.sample_frames[round1.sample_frames.length-1]})`);
+await sleep(150);
+const vLast = await evaluate('window.__v5.mapControl');
+check('顶点染色跟随 4Hz 检查点切换，且不重建隐藏的外壳网格', vLast.stateIndex === round1.n_states - 1
+  && vLast.vertex.stateIndex === vLast.stateIndex
+  && JSON.stringify(vLast.vertex.paletteCounts) === JSON.stringify(vLast.counts)
+  && vLast.triangles === 0 && vLast.lineSegments === 0,
+  JSON.stringify({triangles: vLast.triangles, lines: vLast.lineSegments, v: vLast.vertex}));
+const vertexShot = await send('Page.captureScreenshot', { format: 'png' });
+writeFileSync(SHOT.replace(/\.png$/, '_vertex.png'), Buffer.from(vertexShot.result.data, 'base64'));
+
+// 切回第一种方法，外壳重新出现，顶点色层关掉。
+await evaluate(`document.querySelector('#mc-modes [data-mc-mode="shell"]').click()`);
+await sleep(100);
+const vBack = await evaluate('window.__v5.mapControl');
+check('切回体素外壳：外壳恢复显示，顶点染色关闭',
+  vBack?.mode === 'shell' && vBack.vertex.enabled === false && vBack.triangles > 0
+  && (await evaluate(`window.__v5.scene.getObjectByName('map-control-layer').visible`)) === true
+  && (await evaluate(`document.getElementById('toggle-xray').checked`)) === true,
+  JSON.stringify({mode: vBack?.mode, vertex: vBack?.vertex}));
+
 // 关掉开关：整层 / 面板藏掉 + 自动透视还原
 await evaluate(`(() => { const el=document.getElementById('toggle-map-control'); el.checked=false; el.dispatchEvent(new Event('change')); })()`);
 await sleep(150);
-const off = await evaluate(`({ panelHidden:document.getElementById('map-control-panel').classList.contains('hidden'), visible:window.__v5.scene.getObjectByName('map-control-layer').visible, xray:document.getElementById('toggle-xray').checked, enabled:window.__v5.mapControl.enabled })`);
-check('关掉图权：图层和面板都隐藏', off.panelHidden && !off.visible && !off.enabled, JSON.stringify(off));
+const off = await evaluate(`({ panelHidden:document.getElementById('map-control-panel').classList.contains('hidden'), visible:window.__v5.scene.getObjectByName('map-control-layer').visible, xray:document.getElementById('toggle-xray').checked, enabled:window.__v5.mapControl.enabled, vertexEnabled:window.__v5.mapControl.vertex.enabled })`);
+check('关掉图权：图层和面板都隐藏', off.panelHidden && !off.visible && !off.enabled && !off.vertexEnabled, JSON.stringify(off));
 check('关掉图权：自动开的透视地图也还原', off.xray === xrayBefore, `${off.xray} vs ${xrayBefore}`);
 check('全程无 JS 异常', jsErrors.length === 0, JSON.stringify(jsErrors).slice(0, 500));
 

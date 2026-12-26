@@ -102,6 +102,15 @@ def main() -> int:
         r = client.get("/api/map/de_dust2")
         eq("/api/map/de_dust2 → 200", r.status_code, 200)
         check("… 返回的就是那份 OBJ", b"f 1 2 3" in r.data, str(r.data[:40]))
+        r = client.get("/api/map/de_dust2/vertex-tile")
+        eq("顶点归属缓存接口 → 200", r.status_code, 200)
+        check("… 返回每个展开顶点的 Uint16（3 个顶点）",
+              r.data == b"\xff\xff" * 3 and r.headers.get("X-Vertex-Count") == "3",
+              f"len={len(r.data)}, headers={dict(r.headers)}")
+        check("… 首轮读不到 NPZ 会补建，第二次直接命中缓存",
+              r.headers.get("X-Vertex-Cache") == "built"
+              and (tmp / "de_dust2.vertex_tile.npz").is_file()
+              and client.get("/api/map/de_dust2/vertex-tile").headers.get("X-Vertex-Cache") == "cache")
         check("回放页不再说没找到",
               "未找到地图 OBJ" not in client.get("/replay").get_data(as_text=True))
 
@@ -117,6 +126,8 @@ def main() -> int:
            client.get("/api/map/unknown/colors").status_code, 404)
         eq("没有 .colors.bin 时 colors → 404",
            client.get("/api/map/de_dust2/colors").status_code, 404)
+        eq("未知地图的 vertex-tile → 404",
+           client.get("/api/map/unknown/vertex-tile").status_code, 404)
     finally:
         vs._resolve_maps_dir = real_resolver
         shutil.rmtree(tmp, ignore_errors=True)

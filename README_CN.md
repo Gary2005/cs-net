@@ -53,7 +53,10 @@ bash tools/demo_extract/build_sidechannel.sh      # PowerShell 里用 Git Bash
 # 2) 解压地图几何（maps/*.obj.zip -> *.obj，解压后约 1 GB）
 python scripts/extract_maps.py
 
-# 3) 起工作台
+# 3) 预处理地图顶点的可行走体素归属（“图权 → 顶点染色”用）
+python scripts/build_vertex_tile.py
+
+# 4) 起工作台
 python -m app --port 5000                         # 先选一个库，再起工作台
 ```
 

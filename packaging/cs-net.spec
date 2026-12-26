@@ -19,9 +19,10 @@
   的 ``RESOURCES_DIR`` 对得上；
 * Go 辅助程序落到 ``demo_extract/sidechannel_go/``：``sidechannel.HERE`` 在冻结后
   就是 ``_internal/demo_extract``，它从旁边的 ``sidechannel_go/`` 找二进制；
-* ``maps/`` 和 ``models/`` **不在这里**。它们是发行版的运行期数据，由
-  ``packaging/package.ps1`` 在构建之后拷到 exe 旁边（地图本来就解压好，
-  lite 版不带权重）。
+* 大块的 ``maps/optimized_obj_files`` 和 ``models/`` **不在这里**。它们是发行版
+  的运行期数据，由 ``packaging/package.ps1`` 在构建之后拷到 exe 旁边（地图本来
+  就解压好，lite 版不带权重）。只有约 1 MB 的体素表（``walkable_tiles`` /
+  ``mesh_block``）随 datas 进 ``_internal/maps``，图权 / 顶点归属按仓库根找它们。
 """
 
 from pathlib import Path
@@ -38,6 +39,10 @@ datas = [
     (str(ROOT / "visualizer" / "templates"), "visualizer/templates"),
     # 295 MB：武器模型、贴图、雷达图。派生自 Valve 的内容，玩家机器上重建不了。
     (str(ROOT / "visualizer" / "static"), "visualizer/static"),
+    # 图权 s(v) / 顶点归属要用的小表：可行走体素与 mesh_block（合计约 1 MB）。
+    # 它们按仓库根解析，冻结后要落到 _internal/maps/ 下才找得到。
+    (str(ROOT / "maps" / "walkable_tiles"), "maps/walkable_tiles"),
+    (str(ROOT / "maps" / "mesh_block"), "maps/mesh_block"),
 ]
 
 # 图标：exe 的图标在 EXE(icon=) 里，这两份是给托盘 / 小窗口运行时读的。

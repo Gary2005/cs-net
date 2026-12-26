@@ -243,6 +243,18 @@
           <button id="mc-retry" class="mc-retry hidden" type="button" data-i18n="replay.mapControl.retry">重试</button>
         </div>
         <div id="mc-body" class="mc-body hidden">
+          <div class="mc-modebar">
+            <span class="mc-mode-label" data-i18n="replay.mapControl.mode">显示方式</span>
+            <div id="mc-modes" class="mc-modes" role="group" aria-label="选择图权显示方式" data-i18n-aria-label="replay.mapControl.modeAria">
+              <button type="button" class="mc-mode active" data-mc-mode="shell" aria-pressed="true"
+                      title="每个有控制的体素画成带轮廓的连续半透明外壳" data-i18n-title="replay.mapControl.modeShellTitle"
+                      data-i18n="replay.mapControl.modeShell">体素外壳</button>
+              <button type="button" class="mc-mode" data-mc-mode="vertex" aria-pressed="false"
+                      title="给地图顶点染上所在体素的颜色（建筑保持不透明），三角形内部自动插值" data-i18n-title="replay.mapControl.modeVertexTitle"
+                      data-i18n="replay.mapControl.modeVertex">顶点染色</button>
+            </div>
+            <span id="mc-mode-note" class="mc-mode-note" aria-live="polite"></span>
+          </div>
           <div class="mc-legend">
             <div class="mc-leg both" title="s(v) 同时包含 CT 和 T" data-i18n-title="replay.mapControl.bothHint">
               <i></i><span data-i18n="replay.mapControl.both">双方共有</span><b id="mc-count-both">—</b>
