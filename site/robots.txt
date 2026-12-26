@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://gary2005.github.io/cs-net/sitemap.xml

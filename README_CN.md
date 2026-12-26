@@ -11,6 +11,8 @@
 <p align="center">
   <a href="README.md">English</a>
   ·
+  <a href="https://gary2005.github.io/cs-net/">官网</a>
+  ·
   <a href="#快速开始">快速开始</a>
   ·
   <a href="#下载-ai-模型">下载模型</a>
@@ -128,6 +130,7 @@ python -m training.spatial_prediction.calibrate models/spatial_prediction/<run>.
 ```
 app/                              Web app 本体：Demo 库、玩家页、AI 面板（Flask + SQLite）
 visualizer/                       3D 回放页（Flask + Three.js），站点 logo 也在这
+site/                             静态项目主页（GitHub Pages，无需构建）
 tools/demo_extract/               .dem -> .csz 提取器：逐 tick、zstd、烟雾/火焰解码
 training/                         PyTorch 模型与训练脚本（AI 面板加载的就是它训出来的权重）
 scripts/training_data/            .csz -> 训练用数据集
