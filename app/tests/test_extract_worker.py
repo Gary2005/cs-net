@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -82,11 +83,33 @@ class FakeJob:
         self.step = ""
         self.progress = None
         self.error_kind = None
+        self._cancelled = False
+        self._paused = False
 
     def set_step(self, step, progress=None) -> None:
         self.step = str(step)
         if progress is not None:
             self.progress = float(progress)
+
+    def checkpoint(self) -> None:
+        from app import jobs
+
+        if self._cancelled:
+            raise jobs.JobCancelled()
+        if self._paused:
+            raise jobs.JobPaused()
+
+    def attach_cancel_hook(self, hook) -> None:
+        self._hook = hook
+
+    def clear_cancel_hook(self) -> None:
+        self._hook = None
+
+    def is_cancel_requested(self) -> bool:
+        return self._cancelled
+
+    def is_pause_requested(self) -> bool:
+        return self._paused
 
 
 def _child_script(body: str) -> str:
@@ -233,12 +256,84 @@ def test_frozen_entry() -> None:
         extract_child.main = original_main
 
 
+def test_extraction_child_can_be_paused_and_cancelled() -> None:
+    print("\npausing / cancelling a child-process extraction")
+    from app import jobs as jobs_mod
+
+    body = (
+        "import time\n"
+        "for i in range(400):\n"
+        "    emit('progress', step=f'tick {i}', progress=0.1)\n"
+        "    time.sleep(0.02)\n"
+    )
+    original_argv = ingest._child_argv
+    ingest._child_argv = lambda demo_id: [sys.executable, "-c", _child_script(body)]
+    manager = jobs_mod.JobManager(workers=1)
+    manager.start()
+    try:
+        with scratch_env() as tmp:
+            src = tmp / "slow.dem"
+            src.write_bytes(b"x")
+            demo_id = db.upsert_demo(str(src), filename="slow.dem",
+                                     status=db.STATUS_DISCOVERED)
+
+            def wait_state(job, states, timeout=8.0):
+                deadline = time.time() + timeout
+                while job.state not in states and time.time() < deadline:
+                    time.sleep(0.01)
+                return job.state
+
+            job = manager.submit(
+                "extract", "提取 slow.dem",
+                lambda j: ingest._run_extraction_in_child(demo_id, j),
+            )
+            deadline = time.time() + 8.0
+            while not (job.step.startswith("tick ") and job.state == "running") \
+                    and time.time() < deadline:
+                time.sleep(0.01)
+            eq("the fake child is emitting ticks", job.step.startswith("tick "), True)
+            # The child's own run_extraction_here marks the row while working.
+            db.update_demo(demo_id, status=db.STATUS_EXTRACTING)
+            manager.pause(job.id)
+            eq("a pause kills the child and reaches paused",
+               wait_state(job, ("paused",)), "paused")
+            eq("the interrupted row goes back to discovered",
+               db.get_demo(demo_id)["status"], db.STATUS_DISCOVERED)
+            eq("cancelling a paused job is immediate",
+               manager.cancel(job.id).state, "cancelled")
+
+            # Now the running-cancel path: the child is alive and blocked on
+            # its tick loop, the parent is blocked reading its stdout.
+            job2 = manager.submit(
+                "extract", "提取 slow.dem",
+                lambda j: ingest._run_extraction_in_child(demo_id, j),
+            )
+            deadline = time.time() + 8.0
+            while not (job2.step.startswith("tick ") and job2.state == "running") \
+                    and time.time() < deadline:
+                time.sleep(0.01)
+            eq("second child is running", job2.state, "running")
+            db.update_demo(demo_id, status=db.STATUS_EXTRACTING)
+            manager.cancel(job2.id)
+            check("running cancel starts in cancelling",
+                  job2.state in ("cancelling", "cancelled"), job2.state)
+            eq("the child is killed and the job cancelled",
+               wait_state(job2, ("cancelled",)), "cancelled")
+            eq("cancel is not an error", job2.error, None)
+            eq("the row is not stuck in extracting",
+               db.get_demo(demo_id)["status"], db.STATUS_DISCOVERED)
+    finally:
+        ingest._child_argv = original_argv
+        manager.stop(timeout=2.0)
+
+
 def main() -> int:
     test_parent_mirrors_progress()
     test_child_error_reaches_row_and_job()
     test_child_protocol()
     test_switch()
     test_frozen_entry()
+    test_extraction_child_can_be_paused_and_cancelled()
     print()
     if _failed:
         print(f"{len(_failed)} failed / {_passed} passed")

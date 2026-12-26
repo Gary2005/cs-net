@@ -1383,6 +1383,26 @@ def test_one_click_analysis_wiring() -> None:
           "still in the url_map")
 
 
+def test_job_drawer_wiring() -> None:
+    """任务抽屉：排序 / 暂停 / 恢复 / 取消要接到真正的 API。"""
+    print("\ntask drawer controls")
+    html = LIB_HTML.read_text(encoding="utf-8")
+    js = LIB_JS.read_text(encoding="utf-8")
+    css = LIB_CSS.read_text(encoding="utf-8")
+    for el_id in ("job-summary", "job-live", "job-list", "btn-clear-jobs"):
+        check(f"library.html has #{el_id}", f'id="{el_id}"' in html)
+    for needle in (
+        "handleJobAction", "data-job-act", "jobControlButton",
+        "JOB_ACTIVE_STATES", "'cancelling'", "'paused'",
+        "/api/library/jobs/reorder", "/cancel`", "/pause`", "/resume`",
+        "lib.job.action.cancel", "lib.job.action.pause", "lib.job.action.resume",
+    ):
+        check(f"library.js wires {needle}", needle in js)
+    for needle in ("job-card", "job-actions", "job-section", "state-paused",
+                   "state-cancelling"):
+        check(f"library.css styles {needle}", needle in css)
+
+
 def test_i18n_wiring() -> None:
     """中英切换：四页都接上同一个运行时，且默认仍然是中文。
 
@@ -1498,6 +1518,7 @@ def main() -> int:
     test_map_control_wiring()
     test_display_layers_wiring()
     test_one_click_analysis_wiring()
+    test_job_drawer_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")
     if _failed:

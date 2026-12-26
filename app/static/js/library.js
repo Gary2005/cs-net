@@ -118,6 +118,7 @@ const S = {
   inspect: null,
   sources: [], sourceLabels: {},
   jobPoll: null, lastJobSig: '',
+  jobs: [], jobBusy: new Set(),
   analysisJob: null,
 };
 
@@ -1391,47 +1392,237 @@ function openDrawer() {
   startJobPolling();
 }
 
-const JOB_STATE = {
-  queued: [t('lib.job.queued'), 'var(--text-dim)'], running: [t('lib.job.running'), 'var(--cyan-bright)'],
-  done: [t('lib.job.done'), 'var(--green)'], error: [t('lib.job.error'), 'var(--red)'], cancelled: [t('lib.job.cancelled'), 'var(--orange)'],
+//: 四条队列状态之外，另有 paused / cancelling 两个非终态。前端所有
+//: “还在跑吗”的判断都走这里，别只认 queued/running。
+const JOB_ACTIVE_STATES = new Set(['queued', 'running', 'paused', 'cancelling']);
+const jobActive = (job) => Boolean(job && JOB_ACTIVE_STATES.has(job.state));
+
+const JOB_QUEUE_ORDER = ['extract', 'ai', 'analysis'];
+const JOB_QUEUE_LABEL = {
+  extract: 'lib.job.queue.extract',
+  ai: 'lib.job.queue.ai',
+  analysis: 'lib.job.queue.analysis',
 };
+const jobQueueLabel = (queue) =>
+  (JOB_QUEUE_LABEL[queue] ? t(JOB_QUEUE_LABEL[queue]) : (queue || t('lib.job.queue.unknown')));
+const jobQueueIndex = (queue) => {
+  const i = JOB_QUEUE_ORDER.indexOf(queue);
+  return i < 0 ? JOB_QUEUE_ORDER.length : i;
+};
+
+const JOB_STATE_LABEL = {
+  queued: 'lib.job.queued',
+  running: 'lib.job.running',
+  paused: 'lib.job.state.paused',
+  pausing: 'lib.job.state.pausing',
+  cancelling: 'lib.job.state.cancelling',
+  done: 'lib.job.done',
+  error: 'lib.job.error',
+  cancelled: 'lib.job.cancelled',
+};
+
+/** The state we show: a pause request on a running job reads "pausing". */
+function jobVisualState(job) {
+  if (job.state === 'running' && job.pause_requested) return 'pausing';
+  return job.state;
+}
+
+function jobStateLabel(job) {
+  const key = JOB_STATE_LABEL[jobVisualState(job)];
+  return key ? t(key) : (job.step || job.state || '');
+}
+
+function jobControlButton(job, action, labelKey, opts = {}) {
+  const label = t(labelKey);
+  const disabled = S.jobBusy.has(job.id) || Boolean(opts.disabled);
+  const cls = `job-act${opts.icon ? ' icon' : ''}${opts.danger ? ' danger' : ''}`;
+  const inside = opts.icon
+    ? `<span aria-hidden="true">${opts.glyph || ''}</span>`
+    : esc(label);
+  return `<button type="button" class="${cls}" data-job-act="${action}" data-job-id="${esc(job.id)}" title="${esc(label)}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}>${inside}</button>`;
+}
+
+function jobCardHTML(job, queuePos = null) {
+  const visual = jobVisualState(job);
+  const can = job.can || {};
+  const queue = job.queue || 'unknown';
+  const queueClass = JOB_QUEUE_LABEL[queue] ? queue : 'unknown';
+  const pct = job.progress != null
+    ? Math.max(0, Math.min(100, Math.round(Number(job.progress) * 100)))
+    : null;
+  const showBar = pct != null && ['running', 'paused', 'cancelling', 'pausing'].includes(visual);
+  const actions = [];
+  if (job.state === 'queued' && queuePos) {
+    actions.push(jobControlButton(job, 'up', 'lib.job.action.up',
+      { icon: true, glyph: '↑', disabled: queuePos.index <= 1 }));
+    actions.push(jobControlButton(job, 'down', 'lib.job.action.down',
+      { icon: true, glyph: '↓', disabled: queuePos.index >= queuePos.total }));
+  }
+  if (can.resume) actions.push(jobControlButton(job, 'resume', 'lib.job.action.resume'));
+  if (can.pause) actions.push(jobControlButton(job, 'pause', 'lib.job.action.pause'));
+  if (can.cancel) actions.push(jobControlButton(job, 'cancel', 'lib.job.action.cancel',
+    { danger: true }));
+
+  return `<article class="job-card state-${esc(visual)} q-${esc(queueClass)}" data-job-id="${esc(job.id)}">
+    <div class="job-card-head">
+      <span class="job-kind q-${esc(queueClass)}">${esc(jobQueueLabel(job.queue))}</span>
+      <span class="job-label" title="${esc(job.label)}">${esc(job.label)}</span>
+      <span class="job-state">${esc(jobStateLabel(job))}</span>
+    </div>
+    <div class="job-step">${esc(job.error || job.step || '')}</div>
+    ${visual === 'paused'
+      ? `<div class="job-paused-note">${esc(t('lib.job.pausedHint'))}</div>` : ''}
+    ${showBar ? `<div class="job-bar"><i style="width:${pct}%"></i></div>` : ''}
+    <div class="job-foot">
+      ${queuePos
+        ? `<span class="job-rank">${esc(t('lib.job.rank', { n: queuePos.index, total: queuePos.total }))}</span>`
+        : ''}
+      <span class="job-elapsed">${esc(t('lib.job.elapsed', { s: job.elapsed }))}</span>
+      <span class="spacer"></span>
+      <span class="job-actions">${actions.join('')}</span>
+    </div>
+  </article>`;
+}
+
+function jobSectionHTML(key, count, body, note = '') {
+  const sectionLabels = {
+    active: t('lib.job.section.active'),
+    paused: t('lib.job.section.paused'),
+    queued: t('lib.job.section.queued'),
+    finished: t('lib.job.section.finished'),
+  };
+  return `<section class="job-section" data-job-section="${key}">
+    <div class="job-section-head">
+      <span>${esc(sectionLabels[key] || key)}</span>
+      <span class="job-section-count">${count}</span>
+      ${note ? `<span class="job-section-note">${esc(note)}</span>` : ''}
+    </div>
+    <div class="job-section-body">${body}</div>
+  </section>`;
+}
 
 function renderJobs(jobs) {
   const list = $('job-list');
-  if (!jobs.length) {
-    list.innerHTML = `<div class="dim" style="font-size:12.5px">${t('lib.job.empty')}</div>`;
+  if (!list) return;
+  const all = jobs || [];
+  const active = all.filter((j) => j.state === 'running' || j.state === 'cancelling');
+  const paused = all.filter((j) => j.state === 'paused');
+  const queued = all.filter((j) => j.state === 'queued');
+  const finished = all.filter((j) => !jobActive(j));
+
+  const live = $('job-live');
+  if (live) live.classList.toggle('on', active.length > 0);
+  const summary = $('job-summary');
+  if (summary) {
+    summary.textContent = (active.length + paused.length + queued.length) === 0
+      ? t('lib.job.summaryIdle')
+      : t('lib.job.summary', {
+        running: active.length, paused: paused.length, queued: queued.length,
+      });
+  }
+
+  if (!all.length) {
+    list.innerHTML = `<div class="job-empty">
+      <div class="job-empty-icon" aria-hidden="true">⚙</div>
+      <div class="job-empty-title">${esc(t('lib.job.empty'))}</div>
+      <div class="job-empty-sub">${esc(t('lib.job.emptyHint'))}</div>
+    </div>`;
     return;
   }
-  list.innerHTML = jobs.map((j) => {
-    const [label, color] = JOB_STATE[j.state] || [j.state, 'var(--text-dim)'];
-    return `<div class="job ${j.state === 'error' ? 'err' : ''}">
-      <div class="job-top">
-        <span class="job-label">${esc(j.label)}</span>
-        <span class="job-state" style="color:${color}">${label}</span>
-        <span class="dim" style="font-size:11px">${j.elapsed}s</span>
-      </div>
-      <div class="job-step">${esc(j.error || j.step)}</div>
-      ${j.progress != null && j.state === 'running'
-        ? `<div class="job-bar"><i style="width:${Math.round(j.progress * 100)}%"></i></div>` : ''}
-    </div>`;
-  }).join('');
+
+  let html = '';
+  if (active.length) {
+    html += jobSectionHTML('active', active.length,
+      active.map((j) => jobCardHTML(j)).join(''));
+  }
+  if (paused.length) {
+    html += jobSectionHTML('paused', paused.length,
+      paused.map((j) => jobCardHTML(j)).join(''));
+  }
+  if (queued.length) {
+    // 队列顺序由后端给好：同一队列内 priority 越大越前，seq 做稳定次序。
+    // 前端只在同队列里交换，不允许把 AI 任务“拖到”提取任务前面制造假象。
+    const queues = [...new Set(queued.map((j) => j.queue || 'unknown'))]
+      .sort((a, b) => jobQueueIndex(a) - jobQueueIndex(b));
+    const lanes = queues.map((queue) => {
+      const qjobs = queued.filter((j) => (j.queue || 'unknown') === queue);
+      const cards = qjobs.map((j, i) => jobCardHTML(j, {
+        index: i + 1, total: qjobs.length,
+      })).join('');
+      return `<div class="job-lane">
+          <span class="job-lane-dot q-${esc(queue)}"></span>
+          <span>${esc(jobQueueLabel(queue))}</span>
+          <span class="job-lane-count">${qjobs.length}</span>
+        </div>${cards}`;
+    }).join('');
+    html += jobSectionHTML('queued', queued.length, lanes, t('lib.job.reorderHint'));
+  }
+  if (finished.length) {
+    html += jobSectionHTML('finished', finished.length,
+      finished.map((j) => jobCardHTML(j)).join(''));
+  }
+  list.innerHTML = html;
+}
+
+async function handleJobAction(action, jobId) {
+  if (S.jobBusy.has(jobId)) return;
+  const job = (S.jobs || []).find((j) => j.id === jobId);
+  if (!job) return;
+
+  S.jobBusy.add(jobId);
+  try {
+    if (action === 'up' || action === 'down') {
+      const queue = job.queue;
+      const sameQueue = (S.jobs || []).filter(
+        (j) => j.state === 'queued' && j.queue === queue,
+      );
+      const i = sameQueue.findIndex((j) => j.id === jobId);
+      const swap = action === 'up' ? i - 1 : i + 1;
+      if (i < 0 || swap < 0 || swap >= sameQueue.length) return;
+      [sameQueue[i], sameQueue[swap]] = [sameQueue[swap], sameQueue[i]];
+      renderJobs(S.jobs);
+      await post('/api/library/jobs/reorder', {
+        queue, ids: sameQueue.map((j) => j.id),
+      });
+    } else {
+      renderJobs(S.jobs);
+      if (action === 'cancel') {
+        await post(`/api/library/jobs/${encodeURIComponent(jobId)}/cancel`);
+      } else if (action === 'pause') {
+        await post(`/api/library/jobs/${encodeURIComponent(jobId)}/pause`);
+      } else if (action === 'resume') {
+        await post(`/api/library/jobs/${encodeURIComponent(jobId)}/resume`);
+      }
+    }
+    await refreshJobs();
+  } catch (err) {
+    toast(err.message || String(err), 'error');
+    await refreshJobs();
+  } finally {
+    S.jobBusy.delete(jobId);
+    renderJobs(S.jobs || []);
+  }
 }
 
 async function refreshJobs() {
   try {
     const r = await api('/api/library/jobs');
-    renderJobs(r.jobs || []);
+    const jobs = r.jobs || [];
+    S.jobs = jobs;
+    renderJobs(jobs);
     const pending = r.pending || 0;
     const badge = $('job-badge');
     badge.textContent = pending;
     badge.classList.toggle('hidden', pending === 0);
 
     // 有任务完成时刷新列表（签名变化 = 状态变了）。AI 批量分析也是任务，
-    // 所以「还有几场没缓存」的数字跟着一起刷新。
-    const sig = (r.jobs || []).map((j) => `${j.id}:${j.state}`).join('|');
+    // 所以「还有几场没缓存」的数字跟着一起刷新。取消也会改变库里的提取状态，
+    // 所以要一起算进来（用户取消提取后卡片要回到“待入库”）。
+    const sig = jobs.map((j) =>
+      `${j.id}:${j.state}:${j.pause_requested ? 1 : 0}:${j.cancel_requested ? 1 : 0}`).join('|');
     if (S.lastJobSig && sig !== S.lastJobSig) {
-      const finished = (r.jobs || []).some((j) =>
-        (j.state === 'done' || j.state === 'error'));
+      const finished = jobs.some((j) =>
+        j.state === 'done' || j.state === 'error' || j.state === 'cancelled');
       if (finished) {
         load({ keepSelection: true });
         loadAnalysisStatus();
@@ -1441,7 +1632,7 @@ async function refreshJobs() {
 
     if (pending === 0) stopJobPolling();
     return r;
-  } catch { return { jobs: [], pending: 0 }; }
+  } catch { return { jobs: S.jobs || [], pending: 0 }; }
 }
 
 function startJobPolling() {
@@ -1502,7 +1693,7 @@ function setupBanner(cfg) {
     if (!box) return;
     const state = st.state || { ok: true, missing: [] };
     const job = state[cfg.jobKey];
-    const running = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+    const running = jobActive(job);
     const failed = Boolean(job && job.state === 'error' && !state.ok);
     const missing = state.missing || [];
 
@@ -1513,7 +1704,14 @@ function setupBanner(cfg) {
     if (running) {
       const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
       // 后端 step 里已经带了"第几个文件 / 处理到多少字节"，直接显示，不重复翻译
-      detail = `${t(cfg.texts.running)}${pct} · ${job.step || t(cfg.texts.queued)}`;
+      const stateText = job.state === 'paused'
+        ? t('lib.job.state.paused')
+        : job.state === 'cancelling'
+          ? t('lib.job.state.cancelling')
+          : job.pause_requested
+            ? t('lib.job.state.pausing')
+            : t(cfg.texts.running);
+      detail = `${stateText}${pct} · ${job.step || t(cfg.texts.queued)}`;
     } else if (failed) {
       detail = t(cfg.texts.failed, { msg: job.error || job.step || '' });
     } else {
@@ -1537,7 +1735,7 @@ function setupBanner(cfg) {
     }
     render();
     const job = st.state && st.state[cfg.jobKey];
-    if (job && (job.state === 'running' || job.state === 'queued')) watch(job.id);
+    if (job && jobActive(job)) watch(job.id);
   }
 
   function watch(jobId) {
@@ -1658,7 +1856,7 @@ function renderAnalysisStatus(st) {
   if (!btn || !badge) return;
   const pending = Number(st.pending || 0);
   const job = st.job || null;
-  const running = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+  const running = jobActive(job);
 
   badge.textContent = pending;
   badge.classList.toggle('hidden', pending <= 0);
@@ -1666,7 +1864,14 @@ function renderAnalysisStatus(st) {
   btn.disabled = running || pending <= 0;
   if (running) {
     const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
-    btn.title = `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+    const stateText = job.state === 'paused'
+      ? t('lib.job.state.paused')
+      : job.state === 'cancelling'
+        ? t('lib.job.state.cancelling')
+        : job.pause_requested
+          ? t('lib.job.state.pausing')
+          : t('common.analyze.running');
+    btn.title = `${stateText}${pct} · ${job.step || ''}`;
     setAnalysisStat(job.progress, job.step);
     // 已经有一个在跑（比如上次打开页面时排的）：接着看它，不用再点一次。
     if (job.id) pollAnalysis(job.id);
@@ -1692,10 +1897,16 @@ function pollAnalysis(jobId) {
   if (S.analysisJob === jobId) return;
   S.analysisJob = jobId;
   pollJobUntilDone(jobId, (job) => {
-    if (job.state === 'running' || job.state === 'queued') {
+    if (jobActive(job)) {
       const pct = job.progress != null ? ` ${Math.round(job.progress * 100)}%` : '';
-      $('btn-analyze-all').title =
-        `${t('common.analyze.running')}${pct} · ${job.step || ''}`;
+      const stateText = job.state === 'paused'
+        ? t('lib.job.state.paused')
+        : job.state === 'cancelling'
+          ? t('lib.job.state.cancelling')
+          : job.pause_requested
+            ? t('lib.job.state.pausing')
+            : t('common.analyze.running');
+      $('btn-analyze-all').title = `${stateText}${pct} · ${job.step || ''}`;
       setAnalysisStat(job.progress, job.step);
       return;
     }
@@ -1970,10 +2181,7 @@ function bindEvents() {
   $('btn-settings').onclick = openSettings;
   MODEL_BANNER.bind();
   MAP_BANNER.bind();
-  $('btn-activity').onclick = () => {
-    $('activity-drawer').classList.remove('hidden');
-    startJobPolling();
-  };
+  $('btn-activity').onclick = openDrawer;
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
     btn.onclick = () => {
@@ -2034,6 +2242,11 @@ function bindEvents() {
     await post('/api/library/jobs/clear');
     refreshJobs();
   };
+  $('job-list').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-job-act]');
+    if (!btn || btn.disabled) return;
+    handleJobAction(btn.dataset.jobAct, btn.dataset.jobId);
+  });
 
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {

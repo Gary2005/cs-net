@@ -20,6 +20,9 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const JOB_ACTIVE_STATES = new Set(['queued', 'running', 'paused', 'cancelling']);
+const jobActive = (job) => Boolean(job && JOB_ACTIVE_STATES.has(job.state));
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: options.body ? { 'Content-Type': 'application/json' } : {},
@@ -284,7 +287,8 @@ function pollJob(jobId) {
   S.jobPoll = setInterval(async () => {
     try {
       const job = await api(`/api/library/jobs/${jobId}`);
-      $('avatar-stat').textContent = job.state === 'running' ? job.step : '';
+      $('avatar-stat').textContent = (job.state === 'running' || job.state === 'paused')
+        ? job.step : '';
       if (!['done', 'error', 'cancelled'].includes(job.state)) return;
       clearInterval(S.jobPoll);
       S.jobPoll = null;
@@ -352,7 +356,7 @@ function renderAnalysisStatus(st) {
   if (!btn || !badge) return;
   const pending = Number(st.pending || 0);
   const job = st.job || null;
-  const running = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+  const running = jobActive(job);
 
   badge.textContent = pending;
   badge.classList.toggle('hidden', pending <= 0);
@@ -390,7 +394,7 @@ function pollAnalysis(jobId) {
   S.analysisPoll = setInterval(async () => {
     try {
       const job = await api(`/api/library/jobs/${jobId}`);
-      if (job.state === 'running' || job.state === 'queued') {
+      if (jobActive(job)) {
         setAnalysisStat(job.progress, job.step);
         return;
       }

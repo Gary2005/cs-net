@@ -405,7 +405,8 @@ function pollAvatarJob(jobId) {
   S.jobPoll = setInterval(async () => {
     try {
       const job = await api(`/api/library/jobs/${jobId}`);
-      $('avatar-stat').textContent = job.state === 'running' ? job.step : '';
+      $('avatar-stat').textContent = (job.state === 'running' || job.state === 'paused')
+        ? job.step : '';
       if (!['done', 'error', 'cancelled'].includes(job.state)) return;
       clearInterval(S.jobPoll);
       S.jobPoll = null;

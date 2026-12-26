@@ -315,6 +315,7 @@ def sync(
     errors: list[str] = []
     for i, sid in enumerate(todo):
         if job:
+            job.checkpoint()
             job.set_step(f"获取头像 {i + 1}/{len(todo)}…", i / len(todo))
         result = fetch_and_store(sid)
         if result["ok"]:
@@ -327,6 +328,7 @@ def sync(
             time.sleep(delay)
 
     if job:
+        job.checkpoint()
         job.set_step("完成", 1.0)
     return {"total": len(todo), "ok": ok, "failed": failed, "skipped": False,
             "errors": errors}
@@ -352,12 +354,17 @@ def _submit(steamids: Optional[list[str]], force: bool) -> str:
 
 def _run(job: jobs.Job, steamids: Optional[list[str]], force: bool) -> dict[str, Any]:
     global _again
+    completed = False
     try:
-        return sync(steamids, force=force, job=job)
+        result = sync(steamids, force=force, job=job)
+        completed = True
+        return result
     finally:
         with _queue_lock:
             again, _again = _again, False
-        if again:
+        # A pause/cancel is a deliberate stop: do not immediately schedule the
+        # coalesced "run again" while this job is no longer running.
+        if again and completed:
             # Submitted directly rather than through queue_sync: this job is
             # still "running" as far as the manager is concerned, so the active
             # check would suppress the very job it is trying to schedule.

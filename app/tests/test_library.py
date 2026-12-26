@@ -973,6 +973,141 @@ def test_duplicate_extraction_guard() -> None:
             manager.clear_finished()
 
 
+def _wait_job(job, states, timeout: float = 5.0) -> str:
+    """Wait until ``job.state`` is one of ``states`` and return it."""
+    deadline = time.time() + timeout
+    while job.state not in states and time.time() < deadline:
+        time.sleep(0.01)
+    return job.state
+
+
+def test_job_control() -> None:
+    """Priority, pause and cancel actually control the worker.
+
+    These are the guarantees the UI is built on: a higher priority runs first,
+    a queued cancel never runs, pausing a running job lets the next job use the
+    worker, and resuming re-runs it.  All of this has to go through real
+    JobManager workers, not by calling internal helpers.
+    """
+    print("\njob control: priority / pause / cancel")
+    from app import jobs
+
+    manager = jobs.JobManager(workers=1)
+    ran: list[str] = []
+    release = threading.Event()
+    try:
+        manager.start()
+        blocker = manager.submit("block", "block", lambda job: release.wait(timeout=10.0))
+        eq("worker is running the blocker", _wait_job(blocker, ("running",)), "running")
+
+        a = manager.submit("x", "a", lambda job: ran.append("a"))
+        b = manager.submit("x", "b", lambda job: ran.append("b"), priority=5)
+        c = manager.submit("x", "c", lambda job: ran.append("c"))
+        manager.reorder([c.id, a.id, b.id])
+        eq("reorder rewrites priorities densely", (c.priority, a.priority, b.priority), (3, 2, 1))
+        try:
+            manager.reorder([c.id])
+            check("a partial reorder is refused", False)
+        except jobs.JobStateError:
+            check("a partial reorder is refused", True)
+        eq("a refused reorder leaves the order alone",
+           (c.priority, a.priority, b.priority), (3, 2, 1))
+
+        release.set()
+        eq("blocker finishes", _wait_job(blocker, ("done",)), "done")
+        deadline = time.time() + 5.0
+        while len(ran) < 3 and time.time() < deadline:
+            time.sleep(0.01)
+        eq("reordered jobs run high priority first, then submission order",
+           ran, ["c", "a", "b"])
+        manager.clear_finished()
+
+        # Cancel queued: it disappears immediately and never runs.
+        release = threading.Event()
+        blocker = manager.submit("block", "block", lambda job: release.wait(timeout=10.0))
+        _wait_job(blocker, ("running",))
+        victim = manager.submit("x", "victim", lambda job: ran.append("victim"))
+        eq("cancelling a queued job is immediate", manager.cancel(victim.id).state, "cancelled")
+        check("and cleared from active work", not manager.has_active("x"))
+        release.set()
+        _wait_job(blocker, ("done",))
+        time.sleep(0.1)
+        check("a cancelled queued job never ran", "victim" not in ran)
+        try:
+            manager.cancel(victim.id)
+            check("cancelling a finished job is refused", False)
+        except jobs.JobStateError:
+            check("cancelling a finished job is refused", True)
+        manager.clear_finished()
+
+        # Pause queued: removed from the ready queue, survives clear_finished,
+        # and resume puts it back.
+        release = threading.Event()
+        blocker = manager.submit("block", "block", lambda job: release.wait(timeout=10.0))
+        _wait_job(blocker, ("running",))
+        held = manager.submit("x", "held", lambda job: ran.append("held"))
+        after = manager.submit("x", "after", lambda job: ran.append("after"))
+        eq("pause a queued job", manager.pause(held.id).state, "paused")
+        check("paused still counts as unfinished", manager.has_active("x"))
+        eq("clear finished does not delete a paused job", manager.clear_finished(), 0)
+        check("the paused job is still listed", manager.get(held.id) is not None)
+        release.set()
+        _wait_job(after, ("done",))
+        check("the job behind the pause ran first", "after" in ran and "held" not in ran)
+        manager.resume(held.id)
+        eq("resume finishes the held job", _wait_job(held, ("done",)), "done")
+        eq("and then it really ran", ran[-1], "held")
+
+        # Pause a running job: checkpoint pauses it, the worker serves the
+        # next queued task, and resume starts the function again.
+        attempts = {"slow": 0}
+        later_done = threading.Event()
+
+        def slow(job):
+            attempts["slow"] += 1
+            for _ in range(100):
+                job.checkpoint()
+                time.sleep(0.005)
+            ran.append("slow")
+
+        slow_job = manager.submit("x", "slow", slow)
+        _wait_job(slow_job, ("running",))
+        later = manager.submit("x", "later", lambda job: later_done.set())
+        manager.pause(slow_job.id)
+        eq("a running pause reaches the checkpoint", _wait_job(slow_job, ("paused",)), "paused")
+        check("the worker is free for the next job", later_done.wait(3.0))
+        eq("the paused job did not finish", "slow" in ran, False)
+        manager.resume(slow_job.id)
+        eq("a resumed job finishes", _wait_job(slow_job, ("done",)), "done")
+        check("resume re-ran the function", attempts["slow"] == 2, str(attempts))
+        eq("the resumed function really completed", ran[-1], "slow")
+
+        # Cancel a running job: cancelling -> cancelled, not error, worker
+        # proceeds to the next queued job.
+        next_done = threading.Event()
+
+        def forever(job):
+            while True:
+                job.checkpoint()
+                time.sleep(0.005)
+
+        running = manager.submit("x", "forever", forever)
+        _wait_job(running, ("running",))
+        following = manager.submit("x", "following", lambda job: next_done.set())
+        manager.cancel(running.id)
+        check("running cancel is visibly in flight first",
+              running.state in ("cancelling", "cancelled"), running.state)
+        eq("the running job reaches cancelled", _wait_job(running, ("cancelled",)), "cancelled")
+        eq("cancelled is not error", running.error, None)
+        check("cancel ends with a finish time", running.finished_at is not None)
+        check("the worker goes on to the next job", next_done.wait(3.0))
+        eq("the following job is done", _wait_job(following, ("done",)), "done")
+        check("a cancelled job has no result", running.result is None)
+    finally:
+        release.set()
+        manager.stop(timeout=2.0)
+
+
 def main() -> int:
     test_source_inference()
     test_team_grouping()
@@ -992,6 +1127,7 @@ def main() -> int:
     test_watched_resync()
     test_stop_drops_queued_jobs()
     test_duplicate_extraction_guard()
+    test_job_control()
     print(f"\n{_passed} passed, {len(_failed)} failed")
     if _failed:
         for name in _failed:

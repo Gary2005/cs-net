@@ -255,11 +255,15 @@ def _extract_one(target: Target, on_bytes: Callable[[int], None]) -> int:
                 dst.write(chunk)
                 written += len(chunk)
                 on_bytes(written)
-    except Exception as exc:  # noqa: BLE001 - 见下
+    except BaseException as exc:  # noqa: BLE001 - 见下
         # zip 里的坏数据可能是 `zlib.error` / `BadZipFile`，也可能是磁盘满 /
         # 文件被占用的 `OSError`；一个个列会漏。`Exception` 收得住它们，又不会
-        # 把 KeyboardInterrupt 当成普通失败。
+        # 把 KeyboardInterrupt 当成普通失败。 队列的 JobPaused/JobCancelled
+        # 是 BaseException 子类，这里同样要把 `.part` 清掉再原样抛出（它可能
+        # 来自 on_bytes 进度回调）。
         _unlink(part)
+        if not isinstance(exc, Exception):
+            raise
         raise MapExtractError(
             f"{target.obj_path.name} 解压失败：{_short(exc)}"
         ) from exc

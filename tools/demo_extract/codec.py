@@ -44,7 +44,9 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import struct
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -551,11 +553,35 @@ def loads(blob: bytes, verify: bool = True) -> Any:
 
 
 def save(data: Any, path: str | Path, level: int = DEFAULT_LEVEL) -> Path:
-    """Write `data` to `path` (a single `.csz` file)."""
+    """Write `data` to `path` (a single `.csz` file), atomically.
+
+    An extraction can now be cancelled (its child killed) at any moment.  A
+    direct ``write_bytes`` that dies half way would leave a truncated file
+    where the library expects a valid ``.csz``; writing a sibling temp file
+    and renaming it with ``os.replace`` means the old file stays intact until
+    the new one is complete.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     blob = dumps(data, level=level)
-    p.write_bytes(blob)
+    fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp",
+                                    dir=str(p.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(blob)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return p
 
 

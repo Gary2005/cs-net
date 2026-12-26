@@ -523,6 +523,148 @@ def test_jobs_and_errors(c) -> None:
     check("malformed body handled", r.status_code < 500, f"{r.status_code}")
 
 
+def test_job_controls(c) -> None:
+    """排序、暂停、取消走同一条 HTTP 面，列表也真的把运行中置顶。"""
+    print("\njob controls")
+    from app import jobs
+
+    manager = jobs.manager
+    manager.clear_finished()
+    ran: list[str] = []
+    release = threading.Event()
+
+    def wait_state(job, states, timeout=5.0):
+        deadline = time.time() + timeout
+        while job.state not in states and time.time() < deadline:
+            time.sleep(0.01)
+        return job.state
+
+    def ours(rows):
+        return [r["id"] for r in rows if r.get("kind") == "api-control"]
+
+    def cleanup() -> None:
+        release.set()
+        for row in manager.list(active_only=True):
+            if row.get("kind") == "api-control":
+                try:
+                    manager.cancel(row["id"])
+                except jobs.JobStateError:
+                    pass
+        deadline = time.time() + 5.0
+        while manager.has_active("api-control") and time.time() < deadline:
+            time.sleep(0.02)
+        manager.clear_finished()
+
+    try:
+        blocker = manager.submit("api-control", "blocker",
+                                 lambda job: release.wait(timeout=20.0))
+        eq("the blocker is running", wait_state(blocker, ("running",)), "running")
+        q1 = manager.submit("api-control", "q1", lambda job: ran.append("q1"))
+        q2 = manager.submit("api-control", "q2", lambda job: ran.append("q2"))
+
+        rows = c.get("/api/library/jobs").get_json()["jobs"]
+        eq("running sits on top, queued follows submission order",
+           ours(rows), [blocker.id, q1.id, q2.id])
+
+        detail = c.get(f"/api/library/jobs/{blocker.id}").get_json()
+        eq("GET one job carries its queue", detail["queue"], "extract")
+        check("and capability flags", detail["can"]["cancel"] is True
+              and detail["can"]["pause"] is True and detail["can"]["resume"] is False,
+              str(detail.get("can")))
+
+        r = c.post("/api/library/jobs/reorder",
+                   json={"queue": "extract", "ids": [q2.id, q1.id]})
+        eq("reorder returns 200", r.status_code, 200)
+        eq("reorder puts q2 ahead", ours(r.get_json()["jobs"]),
+           [blocker.id, q2.id, q1.id])
+        eq("priorities are dense", (manager.get(q2.id).priority,
+                                    manager.get(q1.id).priority), (2, 1))
+
+        r = c.post("/api/library/jobs/reorder",
+                   json={"queue": "extract", "ids": [q2.id]})
+        eq("a stale/partial order is 409", r.status_code, 409)
+        r = c.post("/api/library/jobs/reorder",
+                   json={"queue": "ai", "ids": [q2.id, q1.id]})
+        eq("the wrong queue is 409", r.status_code, 409)
+        r = c.post("/api/library/jobs/reorder", json={"queue": "extract", "ids": "x"})
+        eq("malformed ids are 400", r.status_code, 400)
+
+        r = c.post(f"/api/library/jobs/{q1.id}/pause")
+        eq("pause queued via API", r.get_json()["state"], "paused")
+        rows = c.get("/api/library/jobs").get_json()["jobs"]
+        eq("paused is between running and queued",
+           [r["state"] for r in rows if r["id"] in (blocker.id, q1.id, q2.id)],
+           ["running", "paused", "queued"])
+        active = c.get("/api/library/jobs?active=1").get_json()["jobs"]
+        check("active=1 still includes a paused job",
+              any(x["id"] == q1.id for x in active))
+        eq("resume via API", c.post(f"/api/library/jobs/{q1.id}/resume")
+           .get_json()["state"], "queued")
+
+        release.set()
+        eq("q2 finishes first", wait_state(q2, ("done",)), "done")
+        eq("q1 finishes after", wait_state(q1, ("done",)), "done")
+        eq("the API reorder is what the worker used", ran, ["q2", "q1"])
+        eq("cancelling a finished job is 409",
+           c.post(f"/api/library/jobs/{q1.id}/cancel").status_code, 409)
+        eq("unknown job is 404",
+           c.post("/api/library/jobs/nope/cancel").status_code, 404)
+
+        # A running job paused at a checkpoint frees the worker.
+        attempts = [0]
+
+        def slow(job):
+            attempts[0] += 1
+            for _ in range(80):
+                job.checkpoint()
+                time.sleep(0.005)
+
+        slow_job = manager.submit("api-control", "slow", slow)
+        eq("slow job is running", wait_state(slow_job, ("running",)), "running")
+        r = c.post(f"/api/library/jobs/{slow_job.id}/pause")
+        eq("pause running accepts", r.status_code, 200)
+        check("the response says pause was requested",
+              r.get_json().get("pause_requested") is True, str(r.get_json()))
+        eq("pause reaches the checkpoint", wait_state(slow_job, ("paused",)), "paused")
+        follower = manager.submit("api-control", "follower",
+                                  lambda job: ran.append("follower"))
+        eq("worker serves the follower while slow is paused",
+           wait_state(follower, ("done",)), "done")
+        eq("resume via API", c.post(f"/api/library/jobs/{slow_job.id}/resume")
+           .status_code, 200)
+        eq("slow finishes after resume", wait_state(slow_job, ("done",)), "done")
+        eq("slow ran twice (paused then restarted)", attempts[0], 2)
+
+        # Cancel a running job through the API.
+        def forever(job):
+            while True:
+                job.checkpoint()
+                time.sleep(0.005)
+
+        victim = manager.submit("api-control", "victim", forever)
+        eq("victim is running", wait_state(victim, ("running",)), "running")
+        r = c.post(f"/api/library/jobs/{victim.id}/cancel")
+        eq("running cancel returns 200", r.status_code, 200)
+        check("state is cancelling immediately",
+              r.get_json()["state"] in ("cancelling", "cancelled"),
+              r.get_json()["state"])
+        eq("victim becomes cancelled", wait_state(victim, ("cancelled",)), "cancelled")
+        eq("cancelled is not error", victim.error, None)
+
+        release.clear()
+        blocker2 = manager.submit("api-control", "blocker2",
+                                  lambda job: release.wait(timeout=20.0))
+        eq("second blocker is running", wait_state(blocker2, ("running",)), "running")
+        queued = manager.submit("api-control", "queued", lambda job: None)
+        eq("a queued cancel through API is immediate",
+           c.post(f"/api/library/jobs/{queued.id}/cancel").get_json()["state"],
+           "cancelled")
+        release.set()
+        eq("the second blocker finishes", wait_state(blocker2, ("done",)), "done")
+    finally:
+        cleanup()
+
+
 def test_batch_handoff(c, tmp: Path) -> None:
     print("\nbatch handoff")
     from app import db
@@ -1446,6 +1588,7 @@ def main() -> int:
         ("config", test_config, False),
         ("watch", test_watch, True),
         ("jobs/errors", test_jobs_and_errors, False),
+        ("job controls", test_job_controls, False),
         ("batch handoff", test_batch_handoff, True),
         ("players/avatars", test_players_api, True),
         ("player search", test_player_search, True),

@@ -160,9 +160,13 @@ def api_ai_models_download():
     def run(job):
         # `job.set_step(一句话, 0..1)` 是 jobs 队列的进度 API；下载脚本通过
         # `progress` 回调把同一个动作报上来。
+        def progress(frac, msg):
+            job.checkpoint()
+            job.set_step(msg, frac)
+
         return download(
             force=force,
-            progress=lambda frac, msg: job.set_step(msg, frac),
+            progress=progress,
         )
 
     job = manager.submit(MODELS_JOB_KIND, "下载 AI 模型", run)
@@ -199,11 +203,15 @@ def stream_work(
     """
     from . import queue as ai_queue
 
+    def say(pct, stage, worker):
+        worker.checkpoint()
+        worker.set_step(stage, pct)
+
     job = ai_queue.find(subject)
     if job is None:
         job = ai_queue.submit(
             label,
-            lambda worker: fn(lambda pct, stage: worker.set_step(stage, pct)),
+            lambda worker: fn(lambda pct, stage: say(pct, stage, worker)),
             subject=subject,
         )
         if job is None:                    # 刚好有人抢先提交了同一个 subject
@@ -238,6 +246,7 @@ def stream_work(
                 "stage": snap["step"],
                 "job_id": snap["id"],
                 "elapsed": snap["elapsed"],
+                "state": state,
             }, ensure_ascii=False) + "\n"
             time.sleep(_TICK)
 

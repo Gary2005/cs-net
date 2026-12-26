@@ -29,6 +29,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -169,6 +170,11 @@ def _reporter(job: jobs.Job):
     """
 
     def say(frac: float, msg: str) -> None:
+        # Every inference step reports progress through this callback, so it is
+        # also where a paused/cancelled AI job notices its control flags.  Do
+        # this before set_step: a pause must not overwrite the saved step text
+        # with the next stage before the worker catches the exception.
+        job.checkpoint()
         job.set_step(msg, frac)
 
     return say
@@ -189,7 +195,10 @@ def _demo_subject(csz_path: str | Path, stride: int) -> tuple:
 def analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
                 index: int = 0, total: int = 1, prefix: str = "AI 分析",
                 progress_at: float = 0.0) -> str:
-    """把**一场** Demo 交给 AI 队列并等它跑完。返回 ``"ok"`` / ``"skipped"``。
+    """把**一场** Demo 交给 AI 队列并等它跑完。
+
+    返回 ``"ok"`` / ``"skipped"`` / ``"cancelled"``；后者表示内层 AI 任务
+    被单独取消了（外层批量控制器不算失败，可以继续下一场）。
 
     这是「一键分析」（:mod:`app.analysis`）用的入口：两个按钮点同一场不会算
     两遍（AI 队列按 `_demo_subject` 去重）。
@@ -215,6 +224,12 @@ def analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
     handoff = _Handoff()
 
     def run(worker: jobs.Job):
+        # The same closure runs again after the inner job is paused and resumed.
+        # Start each attempt with a clean handoff so a stale error/done flag
+        # from the previous attempt cannot end the wait early.
+        handoff.error = None
+        handoff.result = None
+        handoff.done.clear()
         try:
             handoff.result = _predict_demo(demo_id, csz, stride, _reporter(worker))
             return handoff.result
@@ -229,12 +244,23 @@ def analyze_one(demo_id: int, *, stride: int, job: Optional[jobs.Job] = None,
         # 这一场已经在算了（比如刚入库时自动排的那次）：等它也一样，别排第二份。
         return "skipped"
 
-    _wait(inner, handoff, job, index=index, total=total, name=name, prefix=prefix,
-          progress_at=progress_at)
+    final = _wait(inner, handoff, job, index=index, total=total, name=name,
+                  prefix=prefix, progress_at=progress_at)
+    if final == "cancelled":
+        # The inner AI job was cancelled on its own (not via the outer batch).
+        # Do not turn that into "this demo failed"; the controller can continue
+        # with the next demo.
+        return "cancelled"
+    if final == "gone":
+        raise RuntimeError("AI 任务不存在")
+    if final == "error":
+        if handoff.error is not None:
+            raise handoff.error
+        raise RuntimeError("AI 任务失败")
     if handoff.error is not None:
         raise handoff.error
     if handoff.result is None:
-        raise RuntimeError("AI 任务被取消")
+        raise RuntimeError("AI 任务没有返回结果")
     return "ok"
 
 
@@ -251,24 +277,65 @@ class _Handoff:
 
 def _wait(inner: jobs.Job, handoff: _Handoff, job: Optional[jobs.Job], *,
           index: int, total: int, name: str, prefix: str = "AI 分析",
-          progress_at: float = 0.0) -> None:
-    """一边等一边把内层任务的进度映到批量任务上（``progress_at`` 见 `analyze_one`）。"""
+          progress_at: float = 0.0) -> str:
+    """一边等一边把内层任务的进度映到批量任务上（``progress_at`` 见 `analyze_one`）。
+
+    Returns the inner job's terminal state (``done`` / ``error`` / ``cancelled``
+    / ``gone``).  A directly-paused inner job is waited through: when it resumes
+    the same ``run`` closure clears its handoff and continues.
+    """
     from . import queue as ai_queue
 
     base = min(max(float(progress_at), 0.0), 0.95)
-    while not handoff.done.wait(_WAIT):
+    while True:
+        if job is not None:
+            try:
+                job.checkpoint()
+            except jobs.JobControl:
+                # The batch controller is being paused/cancelled while waiting
+                # for its inner AI job.  Stop that job too: otherwise the
+                # paused controller would leave a model-running worker behind.
+                snap0 = ai_queue.manager.get(inner.id)
+                if snap0 is not None and jobs.is_active_state(snap0.state):
+                    try:
+                        ai_queue.manager.cancel(inner.id)
+                    except jobs.JobStateError:
+                        pass  # it finished between the check and the cancel
+                # Wait until the inner job is really terminal before letting
+                # the outer one reach "paused".  On resume the controller
+                # re-submits this demo's AI job and must not be refused as a
+                # duplicate of the still-cancelling old one.
+                while True:
+                    snap = ai_queue.manager.get(inner.id)
+                    if snap is None or not jobs.is_active_state(snap.state):
+                        break
+                    time.sleep(0.05)
+                raise
         snap = ai_queue.manager.get(inner.id)
         state = snap.state if snap is not None else "gone"
         if state in ("error", "cancelled", "gone"):
-            return
+            handoff.done.wait(1.0)
+            return state
         if state == "done":
             # 状态已经翻成 done，`finally` 里那一下 set 就在后面几微秒内。
             handoff.done.wait(1.0)
-            return
+            return "done"
+        if state == "paused":
+            # Paused on its own (from the drawer).  Wait for resume or cancel;
+            # do not mistake the previous attempt's handoff for a result.
+            time.sleep(_WAIT)
+            continue
+        # queued / running / cancelling
         if job is not None:
             frac = (index + base + (1.0 - base) * float(snap.progress or 0.0)
                     ) / max(1, total)
             job.set_step(f"{prefix} {index + 1}/{total} · {name} · {snap.step}", frac)
+        # `done` may still be set from the attempt that paused the job until the
+        # resumed closure clears it, so waiting on it blindly would busy-loop.
+        if handoff.done.is_set():
+            time.sleep(_WAIT)
+        else:
+            handoff.done.wait(_WAIT)
 
 
 def _predict_demo(demo_id: int, csz: Path, stride: int, progress=None) -> dict[str, Any]:

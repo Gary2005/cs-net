@@ -484,6 +484,72 @@ def test_auto_ai_hook() -> None:
             prewarm.queue_demo = saved
 
 
+def test_ai_job_pause_and_cancel() -> None:
+    """批量外的单场 AI 任务也能被队列暂停/取消。
+
+    进度回调走 ``_reporter``，它先 ``job.checkpoint()`` 再转发——
+    这是把控制信号真正送进推理循环的地方。被暂停的 AI 任务释放 worker，
+    恢复后重新跑函数并复用已落盘的回合缓存；取消不是失败，也不写汇总缓存。
+    """
+    from app.ai import prewarm
+    from app.ai import queue as ai_queue
+
+    with scratch_env() as tmp, fake_models(), fake_analysis():
+        fast = prewarm._predict_demo
+        attempts = [0]
+
+        def slow(demo_id, csz, stride, progress=None):
+            attempts[0] += 1
+            for i in range(100):
+                if progress:
+                    progress(i / 100, f"slow {i}")
+                time.sleep(0.005)
+            return fast(demo_id, csz, stride, progress)
+
+        prewarm._predict_demo = slow
+
+        def wait_state(job, states, timeout=8.0):
+            deadline = time.time() + timeout
+            while job.state not in states and time.time() < deadline:
+                time.sleep(0.01)
+            return job.state
+
+        try:
+            demo_id, _csz = make_demo(tmp, "slow.dem", rounds=1)
+            jid = prewarm.queue_demo(demo_id)
+            check("AI job queued", bool(jid), str(jid))
+            job = ai_queue.manager.get(jid)
+            eq("AI job is running", wait_state(job, ("running",)), "running")
+            check("progress reached the reporter",
+                  wait_state(job, ("running",)) == "running")
+
+            ai_queue.manager.pause(job.id)
+            eq("AI job paused at a checkpoint", wait_state(job, ("paused",)), "paused")
+            eq("pause stopped the first attempt", attempts[0], 1)
+            time.sleep(0.05)
+            eq("a paused job does not advance", attempts[0], 1)
+
+            ai_queue.manager.resume(job.id)
+            eq("resumed AI job completes", wait_state(job, ("done",)), "done")
+            eq("resume reran the function", attempts[0], 2)
+            check("the finished job wrote its cache",
+                  prewarm.demo_cached(db.get_demo(demo_id), MODEL, stride=16))
+
+            demo2, _csz2 = make_demo(tmp, "cancel.dem", rounds=1)
+            jid2 = prewarm.queue_demo(demo2)
+            job2 = ai_queue.manager.get(jid2)
+            eq("second AI job is running", wait_state(job2, ("running",)), "running")
+            ai_queue.manager.cancel(job2.id)
+            check("running cancel is in flight",
+                  job2.state in ("cancelling", "cancelled"), job2.state)
+            eq("cancel reaches cancelled", wait_state(job2, ("cancelled",)), "cancelled")
+            eq("cancel is not error", job2.error, None)
+            check("cancelled AI job wrote no match cache",
+                  not prewarm.demo_cached(db.get_demo(demo2), MODEL, stride=16))
+        finally:
+            prewarm._predict_demo = fast
+
+
 def main() -> int:
     print("AI 预分析（单场缓存判定 / 交给 AI 队列 / 入库后自动排队）单元测试")
     for name, fn in [
@@ -494,6 +560,7 @@ def main() -> int:
         ("queue demo", test_queue_demo),
         ("analyze_one skips a running demo", test_analyze_one_skips_a_running_demo),
         ("auto_ai hook", test_auto_ai_hook),
+        ("ai job pause/cancel", test_ai_job_pause_and_cancel),
     ]:
         print(f"\n[{name}]")
         try:

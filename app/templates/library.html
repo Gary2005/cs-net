@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.library">cs-net — Demo 库</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/lib-static/css/library.css?v=20261220b">
-<link rel="stylesheet" href="/lib-static/css/tokens.css?v=20261220b">
+<link rel="stylesheet" href="/lib-static/css/library.css?v=20261226a">
+<link rel="stylesheet" href="/lib-static/css/tokens.css?v=20261226a">
 </head>
 <body>
 
@@ -332,19 +332,27 @@
 </div>
 
 <!-- ══ 任务抽屉 ══════════════════════════════════════════════════════ -->
-<div id="activity-drawer" class="drawer hidden">
+<div id="activity-drawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="job-drawer-title">
   <div class="drawer-head">
-    <h2 data-i18n="lib.job.title">后台任务</h2>
+    <div class="drawer-title">
+      <span class="drawer-kicker" data-i18n="lib.job.eyebrow">任务中心</span>
+      <div class="drawer-title-row">
+        <h2 id="job-drawer-title" data-i18n="lib.job.title">后台任务</h2>
+        <span id="job-live" class="job-live"><span data-i18n="lib.job.live">实时</span></span>
+      </div>
+      <p id="job-summary" class="drawer-summary"></p>
+    </div>
     <button class="modal-close" data-close="activity-drawer">✕</button>
   </div>
   <div id="job-list" class="job-list"></div>
   <div class="drawer-foot">
+    <span class="drawer-foot-note" data-i18n="lib.job.footHint">优先级只在同一队列内生效</span>
     <button id="btn-clear-jobs" class="btn-ghost" data-i18n="lib.job.clearDone">清除已完成</button>
   </div>
 </div>
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/library.js?v=20261220b"></script>
+<script type="module" src="/lib-static/js/library.js?v=20261226a"></script>
 </body>
 </html>

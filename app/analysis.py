@@ -221,6 +221,7 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
     errors: list[str] = []
 
     for i, demo_id in enumerate(ids):
+        job.checkpoint()
         row = db.get_demo(demo_id)
         name = " ".join(
             str((row or {}).get("display_name") or (row or {}).get("filename")
@@ -239,10 +240,13 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
             if trad_cached(csz):
                 cached_trad += 1
             else:
+                job.checkpoint()
                 job.set_step(f"分析 {i + 1}/{total} · {name} · 传统统计…",
                              (i + 0.1) / max(1, total))
                 demo_trad_stats(csz, demo_id=demo_id)
                 built_trad += 1
+        except jobs.JobControl:
+            raise
         except _FATAL:
             raise
         except BaseException as exc:  # noqa: BLE001 - 传统失败不该拖住 AI 那一半
@@ -261,15 +265,21 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
             if map_control.demo_cached(csz, rounds, map_name):
                 cached_control += 1
             else:
+                job.checkpoint()
                 job.set_step(f"分析 {i + 1}/{total} · {name} · 图权…",
                              (i + 0.2) / max(1, total))
                 codec, _ = _demo_extract()
                 data = codec.load(csz)
+
+                def _control_progress(frac, msg, _i=i, _total=total, _job=job):
+                    _job.checkpoint()
+                    _job.set_step(
+                        msg, (_i + 0.2 + 0.05 * float(frac)) / max(1, _total)
+                    )
+
                 info = map_control.build_demo(
                     csz, data,
-                    progress=lambda frac, msg, _i=i, _total=total: job.set_step(
-                        msg, (_i + 0.2 + 0.05 * float(frac)) / max(1, _total)
-                    ),
+                    progress=_control_progress,
                 )
                 if info.get("failed"):
                     detail = info["failed"][0].get("error", "")
@@ -280,6 +290,9 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
                 if not map_control.demo_cached(csz, rounds, map_name):
                     raise RuntimeError("图权缓存没有写全")
                 built_control += 1
+                job.checkpoint()
+        except jobs.JobControl:
+            raise
         except _FATAL:
             raise
         except BaseException as exc:  # noqa: BLE001 - 一场失败不该停掉整批
@@ -308,6 +321,9 @@ def _run_batch(job: jobs.Job, ids: list[int], stride: int, *,
                     skipped_ai += 1
             else:
                 cached_ai += 1
+            job.checkpoint()
+        except jobs.JobControl:
+            raise
         except _FATAL:
             raise
         except ModelUnavailable:

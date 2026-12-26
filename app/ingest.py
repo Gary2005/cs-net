@@ -439,6 +439,7 @@ def scan_roots(
     roots: Optional[list[dict]] = None,
     *,
     progress: Optional[Callable[[str, Optional[float]], None]] = None,
+    checkpoint: Optional[Callable[[], None]] = None,
     db_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Walk every enabled watch root and register what is found.
@@ -454,12 +455,17 @@ def scan_roots(
         if progress:
             progress(msg, pct)
 
+    def guard() -> None:
+        if checkpoint is not None:
+            checkpoint()
+
     summary: dict[str, Any] = {
         "scanned": 0, "registered": 0, "skipped": 0,
         "zips": 0, "errors": [], "new_ids": [], "recovered": 0,
     }
 
     for i, root in enumerate(roots):
+        guard()
         raw = root.get("path")
         if not raw:
             continue
@@ -476,6 +482,7 @@ def scan_roots(
             continue
 
         for cand in candidates:
+            guard()
             if cand.suffix.lower() == ".zip":
                 summary["zips"] += 1
                 extracted, err = extract_zip_demos(cand, db_path=db_path)
@@ -486,6 +493,7 @@ def scan_roots(
                 candidates_extra = [cand]
 
             for dem in candidates_extra:
+                guard()
                 summary["scanned"] += 1
                 try:
                     demo_id, is_new = register_demo(
@@ -503,12 +511,14 @@ def scan_roots(
     # Pick up work orphaned by a restart: a demo that was discovered (or was
     # mid-extraction) when the process died has no .csz and would otherwise sit
     # at "待入库" forever, because nothing re-queues an existing row.
+    guard()
     orphans = [i for i in db.unfinished_ids(db_path) if i not in set(summary["new_ids"])]
     if orphans:
         summary["recovered"] = len(orphans)
         summary["new_ids"].extend(orphans)
 
     report("扫描完成", 1.0)
+    guard()
     return summary
 
 
@@ -587,6 +597,7 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
     if row is None:
         raise ValueError(f"demo {demo_id} 不在库里")
 
+    job.checkpoint()
     src = Path(row["path"])
     if not src.is_file():
         db.update_demo(demo_id, status=db.STATUS_ERROR, error_msg="源文件不存在")
@@ -601,6 +612,7 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
     job.set_step("读取 demo 头与队伍名…", 0.05)
     info = probe.probe_demo(src)
 
+    job.checkpoint()
     job.set_step(f"解析 demo（{cfg.sampling_label()}）…", 0.1)
     t0 = time.time()
     # side-channel 的 blob 不再经过文件（走辅助程序的 stdout），这里只剩它的
@@ -629,6 +641,7 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
             error_msg=probe._describe(exc, "解析失败"),
         )
         raise
+    job.checkpoint()
     parse_s = time.time() - t0
 
     job.set_step(f"解析完成（{parse_s:.0f}s），写出 .csz…", 0.7)
@@ -650,10 +663,14 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
     try:
         from . import obstruction as _obstruction
 
+        def _obstruction_progress(frac, msg, _job=job):
+            _job.checkpoint()
+            _job.set_step(msg, 0.72 + 0.11 * float(frac))
+
         cache_info = _obstruction.build_demo(
             csz,
             data,
-            progress=lambda frac, msg: job.set_step(msg, 0.72 + 0.11 * float(frac)),
+            progress=_obstruction_progress,
         )
         if cache_info.get("failed"):
             # 单个回合失败不算提取失败：那一回合下次用到时会重算。
@@ -671,10 +688,14 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
         try:
             from . import map_control as _map_control
 
+            def _map_control_progress(frac, msg, _job=job):
+                _job.checkpoint()
+                _job.set_step(msg, 0.83 + 0.04 * float(frac))
+
             control_info = _map_control.build_demo(
                 csz,
                 data,
-                progress=lambda frac, msg: job.set_step(msg, 0.83 + 0.04 * float(frac)),
+                progress=_map_control_progress,
             )
             if control_info.get("failed"):
                 print(
@@ -684,6 +705,7 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
         except Exception as exc:  # noqa: BLE001 - 图权是可视化派生数据，不能挡住导入
             print(f"[map-control] demo {demo_id} 图权缓存失败：{type(exc).__name__}: {exc}")
 
+    job.checkpoint()
     job.set_step("统计比分与选手数据…", 0.88)
     md = metadata.build_metadata(
         data,
@@ -693,6 +715,7 @@ def run_extraction_here(demo_id: int, job: jobs.Job, *,
     )
     if info.get("server_name"):
         md["server_name"] = info["server_name"]
+    job.checkpoint()
 
     thumb = None
     if cfg.get("make_thumbnails", True):
@@ -799,6 +822,60 @@ IN_PROCESS_ENV = "CSNET_EXTRACT_IN_PROCESS"
 _ACTIVE_CHILDREN: set[subprocess.Popen] = set()
 
 
+def _terminate_child_process(proc: subprocess.Popen) -> None:
+    """Stop an extraction child **and the helper process it spawned**.
+
+    ``proc.terminate()`` only reaches the Python interpreter; demo_extract may
+    be waiting on a demoinfocs side-channel Go process.  On POSIX the child is
+    started in its own session so ``killpg`` reaches the whole tree.  Windows
+    has no process-group kill in the stdlib, so ``taskkill /T /F`` is the
+    supported hammer; the fallback is the plain ``kill()`` when it is absent.
+    """
+    try:
+        if proc.poll() is not None:
+            return
+    except OSError:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        import signal
+
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "nt":
+                proc.kill()
+            else:
+                import signal
+
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def _terminate_children() -> None:
     """Do not leave an extracting child behind when the server exits."""
     for proc in list(_ACTIVE_CHILDREN):
@@ -824,7 +901,15 @@ def run_extraction(demo_id: int, job: jobs.Job) -> dict[str, Any]:
     """
     if _isolation_enabled():
         return _run_extraction_in_child(demo_id, job)
-    return run_extraction_here(demo_id, job)
+    # The escape hatch runs the parse on this worker thread; it can only see a
+    # cancel/pause at the phase boundaries.  Keep the library row recoverable
+    # there too -- the child path has its own restore in _run_extraction_in_child.
+    before = db.get_demo(demo_id) or {}
+    try:
+        return run_extraction_here(demo_id, job)
+    except jobs.JobControl:
+        _restore_extraction_status(demo_id, before)
+        raise
 
 
 def _child_argv(demo_id: int) -> list[str]:
@@ -861,24 +946,33 @@ def _run_extraction_in_child(demo_id: int, job: jobs.Job) -> dict[str, Any]:
     """Run :func:`run_extraction_here` in a child process and mirror progress."""
     from .extract_child import REPORT_PREFIX
 
+    # Snapshot *before* the child starts.  A cancel/pause must put the library
+    # row back exactly as it was instead of leaving it "提取中" forever, or
+    # turning a perfectly usable .csz into an error just because this run was
+    # stopped.
+    before = db.get_demo(demo_id) or {}
     argv = _child_argv(demo_id)
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     tail: list[str] = []
+    popen_kwargs: dict[str, Any] = dict(
+        cwd=str(config.ROOT),
+        env=_child_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        # killpg in _terminate_child_process needs a process group of our own.
+        popen_kwargs["start_new_session"] = True
     try:
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(config.ROOT),
-            env=_child_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        proc = subprocess.Popen(argv, **popen_kwargs)
     except OSError as exc:
         # The interpreter/exe itself could not be started.  The row must not be
         # left reading 提取中 until the next restart.
@@ -886,10 +980,15 @@ def _run_extraction_in_child(demo_id: int, job: jobs.Job) -> dict[str, Any]:
         _mark_extraction_failed(demo_id, message)
         raise RuntimeError(message) from exc
     _ACTIVE_CHILDREN.add(proc)
+    job.attach_cancel_hook(lambda _job: _terminate_child_process(proc))
     try:
         assert proc.stdout is not None
         for raw in proc.stdout:
             line = raw.rstrip("\r\n")
+            # A running child emits a progress line at least once a second (the
+            # ticker in run_extraction_here), so this is also the point where a
+            # pause/cancel request gets noticed even during the long Rust parse.
+            job.checkpoint()
             if line.startswith(REPORT_PREFIX):
                 try:
                     msg = json.loads(line[len(REPORT_PREFIX):])
@@ -911,11 +1010,29 @@ def _run_extraction_in_child(demo_id: int, job: jobs.Job) -> dict[str, Any]:
             tail.append(line)
             if len(tail) > 40:
                 del tail[0]
+    except jobs.JobPaused:
+        # Pausing a child-process job means stopping the child: the parser has
+        # no mid-call checkpoint.  resume re-runs the extraction from scratch.
+        _terminate_child_process(proc)
+        _restore_extraction_status(demo_id, before)
+        raise
+    except jobs.JobCancelled:
+        _terminate_child_process(proc)
+        _restore_extraction_status(demo_id, before)
+        raise
     finally:
         _ACTIVE_CHILDREN.discard(proc)
+        job.clear_cancel_hook()
         if proc.stdout is not None:
             proc.stdout.close()
         code = proc.wait()
+
+    if job.is_cancel_requested():
+        _restore_extraction_status(demo_id, before)
+        raise jobs.JobCancelled()
+    if job.is_pause_requested():
+        _restore_extraction_status(demo_id, before)
+        raise jobs.JobPaused()
 
     if code != 0 or result is None:
         message = error or (tail[-1] if tail else f"提取进程退出（code {code}）")
@@ -924,6 +1041,25 @@ def _run_extraction_in_child(demo_id: int, job: jobs.Job) -> dict[str, Any]:
 
     _after_extraction(demo_id, job)
     return result
+
+
+def _restore_extraction_status(demo_id: int, before: dict[str, Any]) -> None:
+    """Undo the "提取中" marker after a cancelled/paused child.
+
+    Only the row the run itself changed is touched.  If the child finished
+    before the stop request was noticed it has already written ``ready``; we
+    must not turn that back into ``discovered``.
+    """
+    try:
+        row = db.get_demo(demo_id)
+        if row is None or row.get("status") != db.STATUS_EXTRACTING:
+            return
+        status = before.get("status") or db.STATUS_DISCOVERED
+        if status not in (db.STATUS_DISCOVERED, db.STATUS_READY, db.STATUS_ERROR):
+            status = db.STATUS_DISCOVERED
+        db.update_demo(demo_id, status=status, error_msg=before.get("error_msg"))
+    except Exception as exc:  # noqa: BLE001 - the job is already stopping
+        print(f"[extract] 恢复取消任务的状态出错：{type(exc).__name__}: {exc}")
 
 
 def _mark_extraction_failed(demo_id: int, message: str) -> None:
@@ -1001,14 +1137,18 @@ def refresh_metadata(demo_id: int, job: Optional[jobs.Job] = None) -> dict[str, 
         raise FileNotFoundError("这个 Demo 还没有 .csz，请先提取")
 
     if job:
+        job.checkpoint()
         job.set_step("读取 .csz…", 0.2)
     codec, _ = _demo_extract()
     data = codec.load(csz)
+    if job:
+        job.checkpoint()
 
     cfg = config.Config()
     info = probe.probe_demo(row["path"]) if Path(row["path"]).is_file() else {}
 
     if job:
+        job.checkpoint()
         job.set_step("重算比分与选手数据…", 0.6)
     md = metadata.build_metadata(
         data,
@@ -1026,6 +1166,7 @@ def refresh_metadata(demo_id: int, job: Optional[jobs.Job] = None) -> dict[str, 
 
     if cfg.get("make_thumbnails", True):
         if job:
+            job.checkpoint()
             job.set_step("重建缩略图…", 0.85)
         try:
             out = thumb_path_for(demo_id)
@@ -1042,6 +1183,8 @@ def refresh_metadata(demo_id: int, job: Optional[jobs.Job] = None) -> dict[str, 
         except Exception as exc:  # noqa: BLE001
             print(f"[thumb] demo {demo_id} 重建失败：{type(exc).__name__}: {exc}")
 
+    if job:
+        job.checkpoint()
     db.update_demo(demo_id, **updates)
     if job:
         job.set_step("完成", 1.0)

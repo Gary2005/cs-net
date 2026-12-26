@@ -65,6 +65,10 @@ class _ChildJob:
             self.progress = float(progress)
         _emit("progress", step=self.step, progress=self.progress)
 
+    def checkpoint(self) -> None:
+        """The child has no queue controls; the parent stops it by killing it."""
+        return None
+
 
 def worker(demo_id: int) -> int:
     """Run one extraction and report it.  Returns a process exit code."""

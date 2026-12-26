@@ -548,6 +548,79 @@ def test_routes() -> None:
               client.get(f"/api/library/jobs/{job.id}").status_code == 200)
 
 
+def test_cancel_batch_cascades_to_ai() -> None:
+    """取消「一键分析」要停掉它正在等的内层 AI 任务，并标为 cancelled 而不是 error。"""
+    from app import analysis
+    from app.ai import prewarm
+    from app.ai import queue as ai_queue
+
+    with scratch_env() as tmp, fake_models(), fake_ai(), fake_trad():
+        fast = prewarm._predict_demo
+        attempts = [0]
+
+        def slow(demo_id, csz, stride, progress=None):
+            attempts[0] += 1
+            for i in range(300):
+                if progress:
+                    progress(i / 300, f"slow {i}")
+                time.sleep(0.002)
+            return fast(demo_id, csz, stride, progress)
+
+        prewarm._predict_demo = slow
+        try:
+            demo_id, csz = make_demo(tmp, "a.dem", rounds=2)
+            write_trad_cache(csz)
+            write_map_control_cache(csz, 2)
+            r = analysis.queue_batch()
+            check("batch queued", bool(r.get("job_id")), str(r))
+            outer = analysis.manager.get(r["job_id"])
+
+            inner = None
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                active = ai_queue.manager.list(active_only=True)
+                if active:
+                    inner = ai_queue.manager.get(active[0]["id"])
+                    if inner is not None and inner.state == "running":
+                        break
+                time.sleep(0.01)
+            check("inner AI job is running", inner is not None and inner.state == "running",
+                  str(inner.state if inner else None))
+            eq("the first AI attempt started", attempts[0], 1)
+
+            analysis.manager.cancel(outer.id)
+            check("outer cancel is accepted",
+                  outer.state in ("cancelling", "cancelled"), outer.state)
+            deadline = time.time() + 8.0
+            while outer.state in ("queued", "running", "cancelling", "paused") \
+                    and time.time() < deadline:
+                time.sleep(0.02)
+            eq("outer batch cancelled", outer.state, "cancelled")
+            eq("cancel is not an error", outer.error, None)
+
+            deadline = time.time() + 8.0
+            while inner.state in ("queued", "running", "cancelling", "paused") \
+                    and time.time() < deadline:
+                time.sleep(0.02)
+            eq("the inner AI job was cancelled too", inner.state, "cancelled")
+            check("the cancellation stopped the inference",
+                  attempts[0] == 1, str(attempts))
+            check("cancelled batch wrote no AI cache",
+                  not prewarm.demo_cached(db.get_demo(demo_id), MODEL, stride=16))
+        finally:
+            prewarm._predict_demo = fast
+            for mgr in (analysis.manager, ai_queue.manager):
+                for row in mgr.list(active_only=True):
+                    try:
+                        mgr.cancel(row["id"])
+                    except Exception:
+                        pass
+            deadline = time.time() + 3.0
+            while (analysis.manager.has_active() or ai_queue.manager.has_active()) \
+                    and time.time() < deadline:
+                time.sleep(0.02)
+
+
 def main() -> int:
     print("玩家页一键分析（传统 + AI 缓存补齐）单元测试")
     for name, fn in [
@@ -559,6 +632,7 @@ def main() -> int:
         ("queue batch dedupes", test_queue_batch_dedupes),
         ("no models -> trad only", test_no_models_trad_only),
         ("routes", test_routes),
+        ("cancel batch cascades to ai", test_cancel_batch_cascades_to_ai),
     ]:
         print(f"\n[{name}]")
         try:

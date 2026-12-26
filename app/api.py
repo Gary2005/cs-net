@@ -781,14 +781,19 @@ def api_watch_scan():
     extract = bool(extract)
 
     def run(job: jobs.Job):
+        def progress(msg: str, pct: Optional[float] = None) -> None:
+            job.checkpoint()
+            job.set_step(msg, pct)
+
         if force:
             # Register straight from a directory walk rather than through
             # poll(), so newly-dropped files are picked up on the first click.
             summary = ingest.scan_roots(
-                progress=lambda msg, pct=None: job.set_step(msg, pct)
+                progress=progress, checkpoint=job.checkpoint,
             )
         else:
             summary = watcher.watcher.poll(force=False)
+        job.checkpoint()
         summary["extracted"] = extract
         new_ids = summary.get("new_ids") or []
         if new_ids and extract:
@@ -802,6 +807,7 @@ def api_watch_scan():
             summary["job_ids"] = job_ids
             summary["already_queued"] = len(already)
             if job_ids:
+                job.checkpoint()
                 job.set_step(f"排队提取 {len(job_ids)} 个 demo…", 0.95)
             else:
                 job.set_step("这些 Demo 已经在队列里了", 1.0)
@@ -946,28 +952,120 @@ def _job_queues():
     )
 
 
-@bp.get("/api/library/jobs")
-def api_jobs():
-    active_only = request.args.get("active") == "1"
+#: 抽屉里三个队列的固定展示顺序。优先级只在同一条队列内有意义：它们各有
+#: 自己的 worker，会并行跑，把 AI 调到提取前面并不会让它更早开始。
+_JOB_QUEUE_ORDER = {"extract": 0, "ai": 1, "analysis": 2}
+
+
+def _job_sort_key(job: dict[str, Any]) -> tuple:
+    """运行中置顶；然后暂停、排队（同队列按优先级＋提交顺序）、已结束。"""
+    state = job.get("state")
+    queue_order = _JOB_QUEUE_ORDER.get(job.get("queue"), 99)
+    if state in ("running", "cancelling"):
+        return (0, queue_order, -(job.get("started_at") or 0.0),
+                -(job.get("created_at") or 0.0))
+    if state == "paused":
+        return (1, queue_order, -int(job.get("priority") or 0),
+                int(job.get("seq") or 0))
+    if state == "queued":
+        return (2, queue_order, -int(job.get("priority") or 0),
+                int(job.get("seq") or 0))
+    return (3, -(job.get("finished_at") or 0.0), queue_order,
+            int(job.get("seq") or 0))
+
+
+def _job_rows(active_only: bool = False) -> tuple[list[dict[str, Any]], int]:
     rows: list[dict[str, Any]] = []
     pending = 0
     for name, manager in _job_queues():
         pending += manager.pending_count()
         for job in manager.list(active_only=active_only):
             rows.append({**job, "queue": name})
-    # 两个队列各自有序，合并后按"谁先提交"排：抽屉是从上往下读的，混着两个
-    # 队列时按创建时间才解释得通（AI 任务常常是刚刚点出来的那一个）。
-    rows.sort(key=lambda j: j.get("created_at") or 0.0, reverse=True)
+    rows.sort(key=_job_sort_key)
+    return rows, pending
+
+
+def _find_job(job_id: str):
+    """``(queue_name, manager, job)`` for an id across all three queues."""
+    for name, manager in _job_queues():
+        job = manager.get(job_id)
+        if job is not None:
+            return name, manager, job
+    return None
+
+
+@bp.get("/api/library/jobs")
+def api_jobs():
+    active_only = request.args.get("active") == "1"
+    rows, pending = _job_rows(active_only=active_only)
     return jsonify({"jobs": rows, "pending": pending})
 
 
 @bp.get("/api/library/jobs/<job_id>")
 def api_job(job_id: str):
-    for _, manager in _job_queues():
-        job = manager.get(job_id)
-        if job is not None:
-            return jsonify(job.to_dict())
-    return _bad("任务不存在", 404)
+    found = _find_job(job_id)
+    if found is None:
+        return _bad("任务不存在", 404)
+    name, _manager, job = found
+    return jsonify({**job.to_dict(), "queue": name})
+
+
+@bp.post("/api/library/jobs/<job_id>/cancel")
+def api_job_cancel(job_id: str):
+    found = _find_job(job_id)
+    if found is None:
+        return _bad("任务不存在", 404)
+    name, manager, _job = found
+    try:
+        job = manager.cancel(job_id)
+    except jobs.JobStateError as exc:
+        return _bad(str(exc), 409)
+    return jsonify({**job.to_dict(), "queue": name})
+
+
+@bp.post("/api/library/jobs/<job_id>/pause")
+def api_job_pause(job_id: str):
+    found = _find_job(job_id)
+    if found is None:
+        return _bad("任务不存在", 404)
+    name, manager, _job = found
+    try:
+        job = manager.pause(job_id)
+    except jobs.JobStateError as exc:
+        return _bad(str(exc), 409)
+    return jsonify({**job.to_dict(), "queue": name})
+
+
+@bp.post("/api/library/jobs/<job_id>/resume")
+def api_job_resume(job_id: str):
+    found = _find_job(job_id)
+    if found is None:
+        return _bad("任务不存在", 404)
+    name, manager, _job = found
+    try:
+        job = manager.resume(job_id)
+    except jobs.JobStateError as exc:
+        return _bad(str(exc), 409)
+    return jsonify({**job.to_dict(), "queue": name})
+
+
+@bp.post("/api/library/jobs/reorder")
+def api_jobs_reorder():
+    """手动改一条队列的待运行顺序；`ids` 必须包含这条队列的全部排队任务。"""
+    body = _body()
+    queue_name = body.get("queue")
+    ids = body.get("ids")
+    managers = dict(_job_queues())
+    if queue_name not in managers:
+        return _bad("queue 只能是 extract / ai / analysis")
+    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+        return _bad("ids 必须是任务 id 字符串数组")
+    try:
+        managers[queue_name].reorder(ids)
+    except jobs.JobStateError as exc:
+        return jsonify({"error": str(exc), "jobs": _job_rows()[0]}), 409
+    return jsonify({"ok": True, "queue": queue_name,
+                    "jobs": _job_rows()[0]})
 
 
 @bp.post("/api/library/jobs/clear")
@@ -1038,10 +1136,14 @@ def api_maps_extract():
     def run(job):
         # `job.set_step(一句话, 0..1)` 是 jobs 队列的进度 API；解压脚本通过
         # `progress` 回调把真实字节进度报上来。
+        def progress(frac, msg):
+            job.checkpoint()
+            job.set_step(msg, frac)
+
         return extract(
             root=root,
             force=force,
-            progress=lambda frac, msg: job.set_step(msg, frac),
+            progress=progress,
         )
 
     job = jobs.manager.submit(MAPS_JOB_KIND, "解压地图几何", run)
