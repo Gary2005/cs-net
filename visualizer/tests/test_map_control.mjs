@@ -165,6 +165,16 @@ check('回放页已起来', ready);
 if (!ready) { chrome.kill(); process.exit(1); }
 const xrayBefore = await evaluate(`document.getElementById('toggle-xray').checked`);
 await sleep(3000);   // 让 OBJ / 地图 BVH 有空加载，截图才有地图背景
+let mapReady = false;
+for (let i = 0; i < 120 && !mapReady; i++) {
+  mapReady = await evaluate(`(() => {
+    const root=window.__v5.scene.getObjectByName('map-root'); let meshes=0;
+    root?.traverse(o=>{if(o.isMesh) meshes++;});
+    return meshes>0;
+  })()`).catch(() => false);
+  if (!mapReady) await sleep(500);
+}
+check('地图 OBJ 已加载（下面才能核对图权下的建筑可见度）', mapReady);
 
 // 真正点开开关（走 change 事件）
 await evaluate(`(() => { const el=document.getElementById('toggle-map-control'); el.checked=true; el.dispatchEvent(new Event('change')); })()`);
@@ -180,6 +190,20 @@ check('三类计数和原始 sv 逐体素重算一致',
   JSON.stringify(mc?.counts) === JSON.stringify(expected(round0, 0)),
   `${JSON.stringify(mc?.counts)} vs ${JSON.stringify(expected(round0, 0))}`);
 check('自动开启了半透明地图透视', (await evaluate(`document.getElementById('toggle-xray').checked`)) === true);
+const mapXray = await evaluate(`(() => {
+  const root=window.__v5.scene.getObjectByName('map-root');
+  const meshes=[]; root.traverse(o=>{if(o.isMesh) meshes.push(o);});
+  const mats=new Set(meshes.map(m=>m.material));
+  const mat=mats.values().next().value;
+  return { meshes:meshes.length, withVertexColors:meshes.filter(m=>m.geometry.getAttribute('color')).length,
+    materials:mats.size, type:mat?.type, opacity:mat?.opacity, transparent:mat?.transparent,
+    vertexColors:mat?.vertexColors, color:mat?.color?.getHexString() };
+})()`);
+check('图权模式下建筑仍看得出形状：保留顶点色明暗、透明度从 15% 提到 30%',
+  mapXray.meshes > 0 && mapXray.withVertexColors === mapXray.meshes && mapXray.materials === 1
+  && mapXray.type === 'MeshBasicMaterial' && mapXray.transparent === true
+  && mapXray.vertexColors === true && mapXray.color === 'ffffff'
+  && mapXray.opacity >= 0.28 && mapXray.opacity <= 0.4, JSON.stringify(mapXray));
 const layer = await evaluate(`(() => {
   const g=window.__v5.scene.getObjectByName('map-control-layer');
   const meshes=g.children.filter(c=>c.isMesh);

@@ -1017,8 +1017,8 @@ export function tracerDebugStats() {
 //
 // 这里有两个长得很像、但管的东西完全不同的开关：
 //
-//   `透视地图`（`setXRayMode`）        把**地图**换成 15% 不透明的灰色基本材质，
-//                                      所有小人一起变成"不测深度 + 自发光"
+//   `透视地图`（`setXRayMode`）        把**地图**换成 30% 不透明、保留顶点色明暗
+//                                      的基本材质，所有小人一起变成"不测深度 + 自发光"
 //   `选手 X 光`（`setPlayerXRayMode`） 地图一动不动，只让**被挡住的那几个选手**
 //                                      用半透明幽灵材质画出来；直接看得见的照旧
 //                                      是不透明的正常外观
@@ -1032,7 +1032,10 @@ export function tracerDebugStats() {
 // 地图之后还原回来的还是幽灵。
 
 const xrayMapMaterial = new THREE.MeshBasicMaterial({
-  color: 0x5a6a7a, transparent: true, opacity: 0.15, depthWrite: true,
+  // 以前是纯灰 0x5a6a7a、15% 不透明。图权层叠在上面时，墙面和平台几乎只剩
+  // 一层薄雾，分不出建筑形状。保留地图的顶点色（地面 / 墙面 / 高度的明暗差
+  // 都在里面），把不透明度提到 30%：既仍能透出后面的图权体素，也能读清布局。
+  color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.30, depthWrite: true,
 });
 
 /** 幽灵（只能透视看到）的不透明度 / 自发光强度 / 绘制顺序。 */
