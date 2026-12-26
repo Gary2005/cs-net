@@ -52,6 +52,7 @@ PLAYERS_CSS = APP / "static" / "css" / "players.css"
 REPLAY_HTML = _ROOT / "visualizer" / "templates" / "index.html"
 REPLAY_JS = _ROOT / "visualizer" / "static" / "js" / "main.js"
 REPLAY_CSS = _ROOT / "visualizer" / "static" / "css" / "style.css"
+REPLAY_SERVER = _ROOT / "visualizer" / "server.py"
 TOPBAR_CSS = _ROOT / "visualizer" / "static" / "css" / "topbar.css"
 VIS_STATIC = _ROOT / "visualizer" / "static"
 I18N_DIR = VIS_STATIC / "js" / "i18n"
@@ -1205,6 +1206,94 @@ def test_ai_prewarm_wiring() -> None:
     check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
 
 
+def test_map_control_wiring() -> None:
+    """设置项 + 回放页图权 UI 的静态接线（运行效果见 test_map_control.mjs）。"""
+    print("\nmap-control wiring")
+    lib_html = LIB_HTML.read_text(encoding="utf-8")
+    lib_js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    html = REPLAY_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(REPLAY_JS.read_text(encoding="utf-8"))
+    check("默认打开 auto_map_control", config.DEFAULTS.get("auto_map_control") is True)
+    check("设置里有导入时预处理图权的复选框", 'id="auto-map-control"' in lib_html)
+    check("library.js 读默认开的值", "CFG.auto_map_control !== false" in lib_js)
+    check("library.js 把选择存回去", "auto_map_control: $('auto-map-control').checked" in lib_js)
+    check("回放页有图权开关", 'id="toggle-map-control"' in html)
+    check("回放页有右栏图权面板", 'id="map-control-panel"' in html)
+    check("回放页有选手筛选区", 'id="mc-players"' in html)
+    check("回放页有两种图权显示方式",
+          'id="mc-modes"' in html and 'data-mc-mode="shell"' in html
+          and 'data-mc-mode="vertex"' in html)
+    check("main.js 引入 3D 图权层", "from './map-control.js'" in js)
+    check("main.js 引入顶点染色层", "from './map-control-vertex.js'" in js)
+    check("main.js 按回合拉图权缓存", "/api/map-control/round/${idx}" in js)
+    check("main.js 按地图拉 vertex-tile 缓存",
+          "/api/map/${encodeURIComponent(name)}/vertex-tile" in js)
+    check("地图服务提供 vertex-tile 路由",
+          '/api/map/<name>/vertex-tile' in REPLAY_SERVER.read_text(encoding="utf-8"))
+    check("main.js 把图权接进每帧更新", "updateMapControlFrame();" in js)
+
+    from flask import Flask
+    from app.map_control_api import bp as map_control_bp
+
+    app = Flask(__name__)
+    app.register_blueprint(map_control_bp)
+    served = {str(r) for r in app.url_map.iter_rules()}
+    check("图权 blueprint 提供按回合读取接口",
+          "/api/map-control/round/<int:idx>" in served)
+
+
+def test_display_layers_wiring() -> None:
+    """底部显示项的收口：图层面板留 20 项，图权 / 两个 AI 开关搬到右栏。"""
+    print("\ndisplay layers wiring")
+    html = REPLAY_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(REPLAY_JS.read_text(encoding="utf-8"))
+    theme_css = (_ROOT / "visualizer" / "static" / "css" / "theme.css").read_text(
+        encoding="utf-8")
+
+    check("底部有「图层」入口和弹层",
+          'id="btn-display-layers"' in html and 'id="display-layers-panel"' in html)
+    check("旧的两行勾选栏已移除",
+          'class="tl-toggles"' not in html and 'class="toggle"' not in html)
+
+    aside_start = html.index('<aside id="right-panel"')
+    aside = html[aside_start:html.index("</aside>", aside_start)]
+    check("右栏有「分析显示」开关组",
+          'id="analysis-switches"' in aside
+          and 'class="analysis-options"' in aside)
+    for toggle_id in ("toggle-map-control", "toggle-ai-spatial", "toggle-ai-duel"):
+        check(f"右栏分析显示里有 #{toggle_id} 开关", f'id="{toggle_id}"' in aside)
+    check("图权开关在它自己的右栏结果上方",
+          aside.index('id="analysis-switches"') < aside.index('id="map-control-panel"'))
+
+    panel_start = html.index('id="display-layers-panel"')
+    panel = html[panel_start:html.index("</footer>", panel_start)]
+    layer_ids = re.findall(r'id="(toggle-[a-z0-9-]+)"', panel)
+    check("图层面板里有 20 个显示开关", len(layer_ids) == 20)
+    check("图层面板不含图权 / AI（已在右栏）",
+          not ({"toggle-map-control", "toggle-ai-spatial", "toggle-ai-duel"}
+               & set(layer_ids)))
+    check("20 个图层开关默认开 15 个",
+          len(re.findall(r'<input[^>]*id="toggle-[^"]+"[^>]*checked', panel)) == 15)
+    check("回放页一共有原来的 23 个开关",
+          len(set(re.findall(r'id="(toggle-[a-z0-9-]+)"', html))) == 23)
+    for group in ("players", "scene", "vision"):
+        check(f"图层按任务分组：{group}",
+              f'data-layer-group="{group}"' in panel)
+
+    check("main.js 绑定图层入口",
+          "const dlTrigger = $('btn-display-layers')" in js
+          and "dlTrigger.addEventListener('click'" in js)
+    check("main.js 更新图层计数并支持恢复默认",
+          "function paintDisplayLayerCounts()" in js
+          and "$('btn-display-layers-reset').addEventListener('click'" in js)
+    check("main.js 有 Esc / 点外关闭",
+          "document.addEventListener('keydown'" in js
+          and "dlPanel.contains(e.target) || dlTrigger.contains(e.target)" in js
+          and "$('display-layers-close').addEventListener('click'" in js)
+    for sel in (".dl-panel", ".dl-item", ".dl-eye", ".analysis-switches", ".analysis-option"):
+        check(f"theme.css styles {sel}", sel in theme_css)
+
+
 def test_one_click_analysis_wiring() -> None:
     """库页面和玩家索引页顶栏的「一键分析」：同一个按钮、同一批接口。
 
@@ -1251,7 +1340,7 @@ def test_one_click_analysis_wiring() -> None:
           re.search(r"async function analyzeAll\(\)[\s\S]{0,900}?openDrawer\(\);",
                     lib_js) is not None)
     check("the library list refreshes when the batch finishes",
-          re.search(r"job\.state === 'done'[\s\S]{0,700}?load\(\{ keepSelection: true \}\)",
+          re.search(r"job\.state === 'done'[\s\S]{0,900}?load\(\{ keepSelection: true \}\)",
                     lib_js) is not None)
 
     for key in ("common.analyze", "common.analyze.title", "common.analyze.running",
@@ -1406,6 +1495,8 @@ def main() -> int:
     test_replay_stats_panel()
     test_replay_ai_overlay()
     test_ai_prewarm_wiring()
+    test_map_control_wiring()
+    test_display_layers_wiring()
     test_one_click_analysis_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")

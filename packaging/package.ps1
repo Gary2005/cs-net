@@ -1,4 +1,4 @@
-﻿# 把 `dist/cs-net` 打成发行包。
+# 把 `dist/cs-net` 打成发行包。
 #
 #   pwsh -File packaging/package.ps1 -Flavor both
 #   pwsh -File packaging/package.ps1 -Flavor lite -Version 5.0.0
@@ -49,6 +49,16 @@ if ($objs.Count -eq 0) { throw "$mapsSrc 里没有 .obj —— 先跑 python scr
 New-Item -ItemType Directory -Force $mapsDst | Out-Null
 foreach ($f in $objs) { Copy-Item $f.FullName (Join-Path $mapsDst $f.Name) -Force }
 Write-Host ("maps  : {0} 个 .obj，{1:N0} MB" -f $objs.Count, (($objs | Measure-Object Length -Sum).Sum / 1MB))
+
+# 顶点染色的顶点→体素归属（`scripts/build_vertex_tile.py` 预处理）。它是地图的
+# 静态缓存，跟 OBJ 一起进包；浏览器打开地图直接读，不需要首次再解析 136 MB。
+$vertexCaches = @(Get-ChildItem $mapsSrc -Filter '*.vertex_tile.npz' -ErrorAction SilentlyContinue)
+foreach ($f in $vertexCaches) { Copy-Item $f.FullName (Join-Path $mapsDst $f.Name) -Force }
+if ($vertexCaches.Count -lt $objs.Count) {
+    Write-Host ("maps  : 警告 — 只有 {0}/{1} 个 .vertex_tile.npz；先跑 python scripts/build_vertex_tile.py" -f $vertexCaches.Count, $objs.Count) -ForegroundColor Yellow
+} else {
+    Write-Host ("maps  : {0} 个 .vertex_tile.npz" -f $vertexCaches.Count)
+}
 
 # ── 7z / tar：优先 7z（3 万个小文件快好几倍），没有就退回系统自带 tar ────────
 $sevenZip = @(

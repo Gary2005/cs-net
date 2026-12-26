@@ -238,9 +238,11 @@
         <div class="row-inline">
           <label class="chk"><input type="checkbox" id="auto-extract"> <span data-i18n="lib.settings.autoExtract">发现新 demo 后自动提取</span></label>
           <label class="chk"><input type="checkbox" id="auto-ai"> <span data-i18n="lib.settings.autoAi">入库后自动运行 AI 分析</span></label>
+          <label class="chk"><input type="checkbox" id="auto-map-control"> <span data-i18n="lib.settings.autoMapControl">导入时预处理图权 s(v)</span></label>
           <label class="chk"><input type="checkbox" id="make-thumbnails"> <span data-i18n="lib.settings.thumbnails">生成雷达缩略图</span></label>
         </div>
         <p class="sect-note" data-i18n="lib.settings.autoAiNote">AI 分析排队进行，一场比赛要几分钟。算完打开回放和统计页就不用再等。</p>
+        <p class="sect-note" data-i18n="lib.settings.autoMapControlNote">按 4 Hz 预处理每个可行走体素的控制状态。导入时会多花一点时间，回放页的图权图层会直接读缓存；缺的部分也可以用「一键分析」补齐。</p>
         <label class="chk" style="margin-top:8px"><input type="checkbox" id="copy-demo"> <span data-i18n="lib.settings.copyDemo">入库时把 .dem 复制到库文件夹</span></label>
         <p class="sect-note" data-i18n="lib.settings.copyDemoNote">默认只存 .csz 这些派生物，你的 demo 留在原处。勾选后库文件夹自带一份 demo，整个文件夹拷走就能用；原文件不会被改动。</p>
       </section>

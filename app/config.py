@@ -330,6 +330,9 @@ DEFAULTS: dict[str, Any] = {
     # on disk (see app/ai/prewarm.py).  On by default: the point of the cache is
     # that opening a replay or the stats page is instant.
     "auto_ai": True,
+    #: 导入 / 提取完 .csz 后同步算 4Hz 图权 s(v) 缓存（纯可视化派生数据）。
+    #: 关掉只影响导入；库页面的「一键分析」仍然会把缺失的补上。
+    "auto_map_control": True,
     # Copy the .dem into the library when a demo is ingested (upload or scan).
     # Off by default: the library only keeps what it derives (.csz, thumbnail,
     # stats, AI cache), and the user's own demos stay where they are.  On makes

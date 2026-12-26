@@ -1709,6 +1709,7 @@ function pollAnalysis(jobId) {
         + t('common.analyze.parts', {
           trad: Number(r.trad_built || 0) + Number(r.trad_cached || 0),
           ai: Number(r.ai_built || 0) + Number(r.ai_cached || 0),
+          ctrl: Number(r.map_control_built || 0) + Number(r.map_control_cached || 0),
         })
         + (failed ? t('common.analyze.failed', { n: failed }) : '')
         + (skipped ? t('common.analyze.skipped', { n: skipped }) : '');
@@ -1780,6 +1781,7 @@ async function fillSettings() {
     $('sampling-stride').value = s.stride ?? 8;
     $('auto-extract').checked = CFG.auto_extract !== false;
     $('auto-ai').checked = CFG.auto_ai !== false;
+    $('auto-map-control').checked = CFG.auto_map_control !== false;
     $('copy-demo').checked = CFG.copy_demo === true;
     $('make-thumbnails').checked = CFG.make_thumbnails !== false;
     $('fetch-avatars').checked = CFG.fetch_avatars !== false;
@@ -1891,6 +1893,7 @@ async function saveSettings() {
       },
       auto_extract: $('auto-extract').checked,
       auto_ai: $('auto-ai').checked,
+      auto_map_control: $('auto-map-control').checked,
       copy_demo: $('copy-demo').checked,
       make_thumbnails: $('make-thumbnails').checked,
       fetch_avatars: $('fetch-avatars').checked,

@@ -652,6 +652,33 @@ def create_app(maps_dir: Optional[Path] = None, *, default_page: str = "replay")
             return jsonify({"error": f"no baked colours for {safe}"}), 404
         return send_file(path, mimetype="application/octet-stream")
 
+    # 顶点染色图权的前置缓存：每个 OBJ 顶点属于哪个可行走体素。
+    # 数据是 Uint16 小端、长度 = OBJ 经 OBJLoader 展开后的 position.count，
+    # 65535 = 不在任何可行走体素内。NPZ 由 `scripts/build_vertex_tile.py`
+    # 预生成；没有时这里补一次并写盘。之后每次地图打开都只读 NPZ。
+    @app.route("/api/map/<name>/vertex-tile")
+    def api_map_vertex_tile(name: str):
+        from app import map_vertex_cache
+
+        found = _maps_now()
+        if found is None:
+            return jsonify({"ok": False, "error": "地图目录未配置（--maps-dir）"}), 404
+        safe = Path(name).name
+        path = found / f"{safe}.obj"
+        if not path.is_file():
+            return jsonify({"ok": False, "error": f"no map {safe}"}), 404
+        try:
+            payload, meta = map_vertex_cache.vertex_tile_bytes(path)
+        except map_vertex_cache.VertexTileCacheError as exc:
+            return jsonify({"ok": False, "code": "map_vertex_missing", "error": str(exc)}), 404
+        resp = app.response_class(payload, mimetype="application/octet-stream")
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Vertex-Count"] = str(meta["n_vertices"])
+        resp.headers["X-Vertex-Tile-Count"] = str(meta["n_tiles"])
+        resp.headers["X-Vertex-Hit-Count"] = str(meta["n_hits"])
+        resp.headers["X-Vertex-Cache"] = str(meta["source"])
+        return resp
+
     # ── 加载（后台任务）─────────────────────────────────────────────────
     @app.route("/api/load", methods=["POST"])
     def api_load():

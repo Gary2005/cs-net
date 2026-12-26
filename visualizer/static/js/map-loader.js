@@ -291,6 +291,10 @@ function setupMapMaterials(group) {
     roughness: 0.92,
     metalness: 0.0,
     flatShading: false,
+    // OBJ 是从碰撞/世界几何减面来的三角面汤，很多墙只有朝向正常视角的一面。
+    // 默认 FrontSide 会把背面直接剔除：镜头绕到 Inferno T 出生点围墙外侧时，
+    // 墙会整片消失，只剩「单面透明」。地图本来就要从任意机位看，双面照常渲染。
+    side: THREE.DoubleSide,
   });
 
   function hash3(x, y, z) {
