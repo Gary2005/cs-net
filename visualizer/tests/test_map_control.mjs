@@ -176,6 +176,66 @@ for (let i = 0; i < 120 && !mapReady; i++) {
 }
 check('地图 OBJ 已加载（下面才能核对图权下的建筑可见度）', mapReady);
 
+// ── 显示选项收口：底部一个「图层」入口，图权 / AI 三个开关在右栏 ──────────
+const layers0 = await evaluate(`(() => {
+  const p=document.getElementById('display-layers-panel');
+  const inputs=[...p.querySelectorAll('input[type="checkbox"]')];
+  return {
+    hidden:p.classList.contains('hidden'),
+    n:inputs.length, on:inputs.filter(i=>i.checked).length,
+    count:document.getElementById('display-layers-count').textContent,
+    total:document.getElementById('display-layers-total').textContent,
+    inRight:['toggle-map-control','toggle-ai-spatial','toggle-ai-duel'].every(id=>document.getElementById(id).closest('#right-panel')),
+    notInPanel:['toggle-map-control','toggle-ai-spatial','toggle-ai-duel'].every(id=>!p.contains(document.getElementById(id))),
+    groups:[...p.querySelectorAll('[data-layer-group-count]')].map(x=>x.textContent),
+  };
+})()`);
+check('底部 23 个开关收口成 20 个图层 + 右栏 3 个分析开关',
+  layers0.hidden && layers0.n === 20 && layers0.on === 15 && layers0.count === '15'
+    && layers0.total === '15 / 20 已显示' && layers0.inRight && layers0.notInPanel,
+  JSON.stringify(layers0));
+check('三组的开启数一开始是 7/7、7/8、1/5', JSON.stringify(layers0.groups) === JSON.stringify(['7 / 7','7 / 8','1 / 5']), JSON.stringify(layers0.groups));
+
+await evaluate(`document.getElementById('btn-display-layers').click()`);
+await sleep(120);
+const layersOpen = await evaluate(`(() => {
+  const p=document.getElementById('display-layers-panel');
+  return { hidden:p.classList.contains('hidden'), expanded:document.getElementById('btn-display-layers').getAttribute('aria-expanded'), focus:document.activeElement?.id };
+})()`);
+check('点「图层」打开面板，并让焦点进到第一个开关',
+  !layersOpen.hidden && layersOpen.expanded === 'true' && layersOpen.focus === 'toggle-trails', JSON.stringify(layersOpen));
+
+await evaluate(`document.getElementById('toggle-trails').closest('label').click()`);
+await sleep(120);
+const trailsOff = await evaluate(`(() => ({
+  checked:document.getElementById('toggle-trails').checked,
+  count:document.getElementById('display-layers-count').textContent,
+  total:document.getElementById('display-layers-total').textContent,
+  group:document.querySelector('[data-layer-group="players"] [data-layer-group-count]').textContent,
+  on:getComputedStyle(document.querySelector('#toggle-trails ~ .dl-eye .dl-eye-on')).display,
+  off:getComputedStyle(document.querySelector('#toggle-trails ~ .dl-eye .dl-eye-off')).display,
+}))()`);
+check('点整行可关掉轨迹：计数、组头、眼睛图标跟着变',
+  !trailsOff.checked && trailsOff.count === '14' && trailsOff.total === '14 / 20 已显示'
+    && trailsOff.group === '6 / 7' && trailsOff.on === 'none' && trailsOff.off === 'block',
+  JSON.stringify(trailsOff));
+await evaluate(`document.getElementById('btn-display-layers-reset').click()`);
+await sleep(120);
+const layersReset = await evaluate(`({checked:document.getElementById('toggle-trails').checked,count:document.getElementById('display-layers-count').textContent})`);
+check('「恢复默认」把图层状态和计数一起还原', layersReset.checked && layersReset.count === '15', JSON.stringify(layersReset));
+
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}))`);
+await sleep(120);
+const layersEsc = await evaluate(`({hidden:document.getElementById('display-layers-panel').classList.contains('hidden'),expanded:document.getElementById('btn-display-layers').getAttribute('aria-expanded'),focus:document.activeElement?.id})`);
+check('Esc 收起面板并把焦点还给「图层」键',
+  layersEsc.hidden && layersEsc.expanded === 'false' && layersEsc.focus === 'btn-display-layers', JSON.stringify(layersEsc));
+await evaluate(`document.getElementById('btn-display-layers').click()`);
+await sleep(100);
+await evaluate(`document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`);
+await sleep(100);
+check('点面板外面也收起',
+  await evaluate(`document.getElementById('display-layers-panel').classList.contains('hidden')`));
+
 // 真正点开开关（走 change 事件）
 await evaluate(`(() => { const el=document.getElementById('toggle-map-control'); el.checked=true; el.dispatchEvent(new Event('change')); })()`);
 let mc = null;
@@ -190,6 +250,9 @@ check('三类计数和原始 sv 逐体素重算一致',
   JSON.stringify(mc?.counts) === JSON.stringify(expected(round0, 0)),
   `${JSON.stringify(mc?.counts)} vs ${JSON.stringify(expected(round0, 0))}`);
 check('自动开启了半透明地图透视', (await evaluate(`document.getElementById('toggle-xray').checked`)) === true);
+check('图权自动开透视地图后，「图层」计数同步变为 16（不是停在旧值 15）',
+  (await evaluate(`document.getElementById('display-layers-count').textContent`)) === '16'
+  && (await evaluate(`document.getElementById('display-layers-total').textContent`)) === '16 / 20 已显示');
 const mapXray = await evaluate(`(() => {
   const root=window.__v5.scene.getObjectByName('map-root');
   const meshes=[]; root.traverse(o=>{if(o.isMesh) meshes.push(o);});
@@ -459,6 +522,8 @@ await sleep(150);
 const off = await evaluate(`({ panelHidden:document.getElementById('map-control-panel').classList.contains('hidden'), visible:window.__v5.scene.getObjectByName('map-control-layer').visible, xray:document.getElementById('toggle-xray').checked, enabled:window.__v5.mapControl.enabled, vertexEnabled:window.__v5.mapControl.vertex.enabled })`);
 check('关掉图权：图层和面板都隐藏', off.panelHidden && !off.visible && !off.enabled && !off.vertexEnabled, JSON.stringify(off));
 check('关掉图权：自动开的透视地图也还原', off.xray === xrayBefore, `${off.xray} vs ${xrayBefore}`);
+check('关掉图权后「图层」计数也跟着回到 15',
+  (await evaluate(`document.getElementById('display-layers-count').textContent`)) === layers0.count);
 check('全程无 JS 异常', jsErrors.length === 0, JSON.stringify(jsErrors).slice(0, 500));
 
 console.log(`\n${passed} passed, ${failed} failed`);

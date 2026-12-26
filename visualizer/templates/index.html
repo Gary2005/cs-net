@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.replay">cs-net — 可视化回放</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/static/css/style.css?v=20261224a">
-<link rel="stylesheet" href="/static/css/theme.css?v=20261224a">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226a">
+<link rel="stylesheet" href="/static/css/theme.css?v=20261226a">
 <link rel="stylesheet" href="/static/css/stats.css?v=20261222a">
 
 <script type="importmap">
@@ -229,9 +229,34 @@
         <span data-i18n="replay.stats.open">详细统计</span>
       </button>
 
-      <!-- 图权 s(v)：4Hz 的逐体素控制状态。默认不显示，打开底部「图权」开关后
-           才拉当前回合的缓存并长出来。绿=两队都在 s(v) 中，蓝=仅 CT，黄=仅 T，
-           空集合不画任何体素。 -->
+      <!-- 分析显示：图权和两个 AI 开关都留在它们的结果旁边，不再放底部。
+           复选框 id 与原来一致，main.js 的事件、请求与 3D 渲染逻辑不用动。 -->
+      <section id="analysis-switches" class="analysis-switches" aria-labelledby="analysis-switches-title">
+        <div class="analysis-switches-head">
+          <span id="analysis-switches-title" class="analysis-switches-title" data-i18n="replay.analysis.title">分析显示</span>
+        </div>
+        <div class="analysis-options" role="group" aria-label="分析显示" data-i18n-aria-label="replay.analysis.groupAria">
+          <label class="analysis-option" title="显示 4 Hz 的图权 s(v) 体素层：绿=双方共有 · 蓝=仅 CT · 黄=仅 T · 空集不显示。" data-i18n-title="replay.mapControl.toggle.title">
+            <input type="checkbox" id="toggle-map-control" role="switch">
+            <span class="analysis-option-box" aria-hidden="true"><svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 6.2 2.4 2.4L10 3.4"/></svg></span>
+            <span class="analysis-option-label" data-i18n="replay.analysis.mapControl">图权</span>
+          </label>
+          <label class="analysis-option" title="显示回合胜率曲线和每位选手的五项概率。" data-i18n-title="replay.toggle.aiSpatial.title">
+            <input type="checkbox" id="toggle-ai-spatial" role="switch">
+            <span class="analysis-option-box" aria-hidden="true"><svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 6.2 2.4 2.4L10 3.4"/></svg></span>
+            <span class="analysis-option-label" data-i18n="replay.analysis.aiSpatial">AI 预测</span>
+          </label>
+          <label class="analysis-option" title="在死前 3 秒画出对枪弧线，颜色表示胜率。" data-i18n-title="replay.toggle.aiDuel.title">
+            <input type="checkbox" id="toggle-ai-duel" role="switch">
+            <span class="analysis-option-box" aria-hidden="true"><svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 6.2 2.4 2.4L10 3.4"/></svg></span>
+            <span class="analysis-option-label" data-i18n="replay.analysis.aiDuel">AI 对枪</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- 图权 s(v)：4Hz 的逐体素控制状态。默认不显示，打开右栏「分析显示」里的
+           图权开关后才拉当前回合的缓存并长出来。绿=两队都在 s(v) 中，蓝=仅 CT，
+           黄=仅 T，空集合不画任何体素。 -->
       <div id="map-control-panel" class="mc-panel hidden">
         <div class="mc-head">
           <span class="mc-mark" aria-hidden="true">S(v)</span>
@@ -282,7 +307,7 @@
         </div>
       </div>
 
-      <!-- AI 回合胜率（底部的「AI 预测面板」「AI 对枪」开关打开后出现）。
+      <!-- AI 回合胜率（右栏「分析显示」里的 AI 开关打开后出现）。
            数据来自 /api/ai/round/<idx>；放赢面 + 进度条。选手级五项指标紧跟在
            下面的 #ai-table 里。百分比本身能点，打开整回合胜率曲线。 -->
       <div id="ai-panel" class="ai-panel hidden">
@@ -416,36 +441,198 @@
         <option value="4">4×</option>
       </select>
       <span id="time-display" class="time-display">00:00 / 00:00</span>
+      <div class="tl-actions">
+        <button id="btn-display-layers" class="tl-layer-trigger" type="button"
+                aria-controls="display-layers-panel" aria-expanded="false"
+                title="显示图层" data-i18n-title="replay.layers.triggerTitle">
+          <svg class="tl-layer-icon" viewBox="0 0 20 20" width="15" height="15" fill="none"
+               stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="m10 3.2 7 3.8-7 3.8-7-3.8 7-3.8Z"/>
+            <path d="m3 10 7 3.8 7-3.8"/>
+          </svg>
+          <span data-i18n="replay.layers.button">图层</span>
+          <span id="display-layers-count" class="tl-layer-count">15</span>
+        </button>
+        <button id="btn-reset-cam" class="btn-mini" type="button">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="1.3" stroke-linecap="round" aria-hidden="true" focusable="false">
+            <path d="M4 7V4h3M16 7V4h-3M4 13v3h3M16 13v3h-3"/>
+            <circle cx="10" cy="10" r="2.3"/>
+          </svg>
+          <span data-i18n="replay.timeline.reset">重置视角</span>
+        </button>
+      </div>
     </div>
     <div class="tl-track-wrap">
       <canvas id="timeline-canvas" height="40"></canvas>
       <div id="timeline-progress" class="tl-progress"></div>
     </div>
-    <div class="tl-toggles">
-      <label class="toggle"><input type="checkbox" id="toggle-trails" checked><span data-i18n="replay.toggle.trails">轨迹</span></label>
-      <label class="toggle"><input type="checkbox" id="toggle-names" checked><span data-i18n="replay.toggle.names">名称</span></label>
-      <label class="toggle" title="在玩家头顶显示选手 ID。" data-i18n-title="replay.toggle.playerIds.title"><input type="checkbox" id="toggle-player-ids" checked><span data-i18n="replay.toggle.playerIds">选手 ID</span></label>
-      <label class="toggle"><input type="checkbox" id="toggle-smokes" checked><span data-i18n="replay.toggle.smokes">烟雾</span></label>
-      <label class="toggle"><input type="checkbox" id="toggle-fire" checked><span data-i18n="replay.toggle.fire">火焰</span></label>
-      <label class="toggle" title="把表面点云的凸包填满；取消只画表面壳。" data-i18n-title="replay.toggle.solid.title"><input type="checkbox" id="toggle-solid" checked><span data-i18n="replay.toggle.solid">实心体素（重建）</span></label>
-      <label class="toggle" title="用游戏贴图渲染烟雾外观。" data-i18n-title="replay.toggle.smokeSprites.title"><input type="checkbox" id="toggle-smoke-sprites" checked><span data-i18n="replay.toggle.smokeSprites">烟雾贴图</span></label>
-      <label class="toggle" title="用三层贴图渲染火焰。" data-i18n-title="replay.toggle.fireSprites.title"><input type="checkbox" id="toggle-fire-sprites" checked><span data-i18n="replay.toggle.fireSprites">火焰三层贴图</span></label>
-      <label class="toggle" title="玩家手上显示武器模型。" data-i18n-title="replay.toggle.weaponModels.title"><input type="checkbox" id="toggle-weapon-models" checked><span data-i18n="replay.toggle.weaponModels">武器模型</span></label>
-      <label class="toggle" title="飞行中的投掷物显示模型。" data-i18n-title="replay.toggle.nadeModels.title"><input type="checkbox" id="toggle-nade-models" checked><span data-i18n="replay.toggle.nadeModels">投掷物模型</span></label>
-      <label class="toggle" title="玩家头顶用 CS2 武器图标代替文字。" data-i18n-title="replay.toggle.weaponIcons.title"><input type="checkbox" id="toggle-weapon-icons" checked><span data-i18n="replay.toggle.weaponIcons">武器图标</span></label>
-      <label class="toggle" title="画碰撞盒、眼睛位置和脚到眼的标尺。" data-i18n-title="replay.toggle.crouch.title"><input type="checkbox" id="toggle-crouch"><span data-i18n="replay.toggle.crouch">碰撞盒 / 眼睛</span></label>
-      <label class="toggle" title="从眼睛沿瞄准方向画射线，在最近的遮挡处截断。" data-i18n-title="replay.toggle.aim.title"><input type="checkbox" id="toggle-aim"><span data-i18n="replay.toggle.aim">瞄准射线</span></label>
-      <label class="toggle" title="每次开火画一段曳光，打到人或墙就停。" data-i18n-title="replay.toggle.tracers.title"><input type="checkbox" id="toggle-tracers" checked><span data-i18n="replay.toggle.tracers">子弹曳光</span></label>
-      <label class="toggle toggle-map-control" title="显示 4 Hz 的图权 s(v) 体素层：绿=双方共有 · 蓝=仅 CT · 黄=仅 T · 空集不显示。" data-i18n-title="replay.mapControl.toggle.title"><input type="checkbox" id="toggle-map-control"><span data-i18n="replay.mapControl.toggle">图权</span></label>
-      <label class="toggle"><input type="checkbox" id="toggle-xray"><span data-i18n="replay.toggle.xray">透视地图</span></label>
-      <label class="toggle" title="被墙挡住的选手显示为半透明。" data-i18n-title="replay.toggle.playerXray.title"><input type="checkbox" id="toggle-player-xray" checked><span data-i18n="replay.toggle.playerXray">选手 X 光</span></label>
-      <label class="toggle" title="标出选中选手当前能看见的人。" data-i18n-title="replay.toggle.spotted.title"><input type="checkbox" id="toggle-spotted" checked><span data-i18n="replay.toggle.spotted">可见性（眼睛，实时几何）</span></label>
-      <label class="toggle" title="画出选中选手的视锥。" data-i18n-title="replay.toggle.frustum.title"><input type="checkbox" id="toggle-frustum"><span data-i18n="replay.toggle.frustum">视锥</span></label>
-      <label class="toggle" title="画到每个目标碰撞盒角落的射线，颜色表示判定结果。" data-i18n-title="replay.toggle.visCorners.title"><input type="checkbox" id="toggle-vis-corners"><span data-i18n="replay.toggle.visCorners">可见性角落射线</span></label>
-      <label class="toggle" title="选中选手后镜头跟着他走，仍可自由旋转缩放。" data-i18n-title="replay.toggle.camFollow.title"><input type="checkbox" id="toggle-cam-follow" checked><span data-i18n="replay.toggle.camFollow">跟随选中玩家</span></label>
-      <label class="toggle toggle-ai" title="显示回合胜率曲线和每位选手的五项概率。" data-i18n-title="replay.toggle.aiSpatial.title"><input type="checkbox" id="toggle-ai-spatial"><span data-i18n="replay.toggle.aiSpatial">AI 预测面板</span></label>
-      <label class="toggle toggle-ai" title="在死前 3 秒画出对枪弧线，颜色表示胜率。" data-i18n-title="replay.toggle.aiDuel.title"><input type="checkbox" id="toggle-ai-duel"><span data-i18n="replay.toggle.aiDuel">AI 对枪</span></label>
-      <button id="btn-reset-cam" class="btn-mini">📷 <span data-i18n="replay.timeline.reset">重置视角</span></button>
+    <!-- 原来平铺成两行的开关，现在都收进这个「图层」弹层。图权与两个 AI
+         开关在右栏「分析显示」里；每项的 checkbox id 不变。 -->
+    <div id="display-layers-panel" class="dl-panel hidden" role="dialog" aria-modal="false" aria-labelledby="dl-title">
+      <svg class="dl-symbols" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs>
+          <symbol id="dl-sym-eye-on" viewBox="0 0 20 20">
+            <path d="M2.5 10s2.7-4.6 7.5-4.6 7.5 4.6 7.5 4.6-2.7 4.6-7.5 4.6S2.5 10 2.5 10Z" fill="none" stroke="currentColor" stroke-width="1.35"/>
+            <circle cx="10" cy="10" r="2.1" fill="currentColor"/>
+          </symbol>
+          <symbol id="dl-sym-eye-off" viewBox="0 0 20 20">
+            <path d="M2.5 10s2.7-4.6 7.5-4.6 7.5 4.6 7.5 4.6-2.7 4.6-7.5 4.6S2.5 10 2.5 10Z" fill="none" stroke="currentColor" stroke-width="1.35"/>
+            <path d="m3.2 3.2 13.6 13.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+          </symbol>
+        </defs>
+      </svg>
+      <div class="dl-head">
+        <span class="dl-head-icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor"
+               stroke-width="1.35" stroke-linejoin="round" focusable="false">
+            <path d="m10 3.2 7 3.8-7 3.8-7-3.8 7-3.8Z"/>
+            <path d="m3 10 7 3.8 7-3.8"/>
+          </svg>
+        </span>
+        <h2 id="dl-title" class="dl-head-title" data-i18n="replay.layers.title">显示图层</h2>
+        <span id="display-layers-total" class="dl-total" aria-live="polite">15 / 20</span>
+        <button id="display-layers-close" class="dl-close" type="button"
+                title="收起（Esc）" data-i18n-title="replay.layers.closeTitle"
+                aria-label="收起显示图层面板" data-i18n-aria-label="replay.layers.closeAria">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="1.35" stroke-linecap="round" aria-hidden="true" focusable="false">
+            <path d="m5 5 10 10M15 5 5 15"/>
+          </svg>
+        </button>
+      </div>
+
+      <section class="dl-group" data-layer-group="players" aria-labelledby="dl-group-players">
+        <div class="dl-group-head">
+          <h3 class="dl-group-title" id="dl-group-players" data-i18n="replay.layers.groupPlayers">选手</h3>
+          <span class="dl-group-count" data-layer-group-count>7 / 7</span>
+        </div>
+        <div class="dl-grid">
+          <label class="dl-item">
+            <input type="checkbox" id="toggle-trails" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.trails">轨迹</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item">
+            <input type="checkbox" id="toggle-names" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.names">名称</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="在玩家头顶显示选手 ID。" data-i18n-title="replay.toggle.playerIds.title">
+            <input type="checkbox" id="toggle-player-ids" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.playerIds">选手 ID</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="被墙挡住的选手显示为半透明。" data-i18n-title="replay.toggle.playerXray.title">
+            <input type="checkbox" id="toggle-player-xray" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.playerXray">选手 X 光</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="玩家手上显示武器模型。" data-i18n-title="replay.toggle.weaponModels.title">
+            <input type="checkbox" id="toggle-weapon-models" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.weaponModels">武器模型</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="玩家头顶用 CS2 武器图标代替文字。" data-i18n-title="replay.toggle.weaponIcons.title">
+            <input type="checkbox" id="toggle-weapon-icons" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.weaponIcons">武器图标</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="选中选手后镜头跟着他走，仍可自由旋转缩放。" data-i18n-title="replay.toggle.camFollow.title">
+            <input type="checkbox" id="toggle-cam-follow" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.camFollow">跟随选中玩家</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="dl-group" data-layer-group="scene" aria-labelledby="dl-group-scene">
+        <div class="dl-group-head">
+          <h3 class="dl-group-title" id="dl-group-scene" data-i18n="replay.layers.groupScene">场景</h3>
+          <span class="dl-group-count" data-layer-group-count>7 / 8</span>
+        </div>
+        <div class="dl-grid">
+          <label class="dl-item">
+            <input type="checkbox" id="toggle-smokes" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.smokes">烟雾</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="用游戏贴图渲染烟雾外观。" data-i18n-title="replay.toggle.smokeSprites.title">
+            <input type="checkbox" id="toggle-smoke-sprites" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.smokeSprites">烟雾贴图</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item">
+            <input type="checkbox" id="toggle-fire" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.fire">火焰</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="用三层贴图渲染火焰。" data-i18n-title="replay.toggle.fireSprites.title">
+            <input type="checkbox" id="toggle-fire-sprites" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.fireSprites">火焰三层贴图</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="把表面点云的凸包填满；取消只画表面壳。" data-i18n-title="replay.toggle.solid.title">
+            <input type="checkbox" id="toggle-solid" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.solid">实心体素（重建）</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="飞行中的投掷物显示模型。" data-i18n-title="replay.toggle.nadeModels.title">
+            <input type="checkbox" id="toggle-nade-models" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.nadeModels">投掷物模型</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="每次开火画一段曳光，打到人或墙就停。" data-i18n-title="replay.toggle.tracers.title">
+            <input type="checkbox" id="toggle-tracers" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.tracers">子弹曳光</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item">
+            <input type="checkbox" id="toggle-xray" role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.xray">透视地图</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="dl-group" data-layer-group="vision" aria-labelledby="dl-group-vision">
+        <div class="dl-group-head">
+          <h3 class="dl-group-title" id="dl-group-vision" data-i18n="replay.layers.groupVision">视线与判定</h3>
+          <span class="dl-group-count" data-layer-group-count>1 / 5</span>
+        </div>
+        <div class="dl-grid">
+          <label class="dl-item" title="画碰撞盒、眼睛位置和脚到眼的标尺。" data-i18n-title="replay.toggle.crouch.title">
+            <input type="checkbox" id="toggle-crouch" role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.crouch">碰撞盒 / 眼睛</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="从眼睛沿瞄准方向画射线，在最近的遮挡处截断。" data-i18n-title="replay.toggle.aim.title">
+            <input type="checkbox" id="toggle-aim" role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.aim">瞄准射线</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="标出选中选手当前能看见的人。" data-i18n-title="replay.toggle.spotted.title">
+            <input type="checkbox" id="toggle-spotted" checked role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.spotted">可见性（眼睛，实时几何）</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="画出选中选手的视锥。" data-i18n-title="replay.toggle.frustum.title">
+            <input type="checkbox" id="toggle-frustum" role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.frustum">视锥</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+          <label class="dl-item" title="画到每个目标碰撞盒角落的射线，颜色表示判定结果。" data-i18n-title="replay.toggle.visCorners.title">
+            <input type="checkbox" id="toggle-vis-corners" role="switch">
+            <span class="dl-label" data-i18n="replay.toggle.visCorners">可见性角落射线</span>
+            <span class="dl-eye" aria-hidden="true"><svg class="dl-eye-on"><use href="#dl-sym-eye-on"/></svg><svg class="dl-eye-off"><use href="#dl-sym-eye-off"/></svg></span>
+          </label>
+        </div>
+      </section>
+
+      <div class="dl-foot">
+        <button id="btn-display-layers-reset" class="dl-reset" type="button" data-i18n="replay.layers.reset">恢复默认</button>
+        <span class="dl-esc"><kbd>Esc</kbd> <span data-i18n="replay.layers.esc">收起</span></span>
+      </div>
     </div>
   </footer>
 </div>
@@ -536,6 +723,6 @@
   <div id="loading-overlay-text" data-i18n="common.action.loading">加载中…</div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261224a"></script>
+<script type="module" src="/static/js/main.js?v=20261226a"></script>
 </body>
 </html>

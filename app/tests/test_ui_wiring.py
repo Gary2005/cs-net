@@ -1242,6 +1242,58 @@ def test_map_control_wiring() -> None:
           "/api/map-control/round/<int:idx>" in served)
 
 
+def test_display_layers_wiring() -> None:
+    """底部显示项的收口：图层面板留 20 项，图权 / 两个 AI 开关搬到右栏。"""
+    print("\ndisplay layers wiring")
+    html = REPLAY_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(REPLAY_JS.read_text(encoding="utf-8"))
+    theme_css = (_ROOT / "visualizer" / "static" / "css" / "theme.css").read_text(
+        encoding="utf-8")
+
+    check("底部有「图层」入口和弹层",
+          'id="btn-display-layers"' in html and 'id="display-layers-panel"' in html)
+    check("旧的两行勾选栏已移除",
+          'class="tl-toggles"' not in html and 'class="toggle"' not in html)
+
+    aside_start = html.index('<aside id="right-panel"')
+    aside = html[aside_start:html.index("</aside>", aside_start)]
+    check("右栏有「分析显示」开关组",
+          'id="analysis-switches"' in aside
+          and 'class="analysis-options"' in aside)
+    for toggle_id in ("toggle-map-control", "toggle-ai-spatial", "toggle-ai-duel"):
+        check(f"右栏分析显示里有 #{toggle_id} 开关", f'id="{toggle_id}"' in aside)
+    check("图权开关在它自己的右栏结果上方",
+          aside.index('id="analysis-switches"') < aside.index('id="map-control-panel"'))
+
+    panel_start = html.index('id="display-layers-panel"')
+    panel = html[panel_start:html.index("</footer>", panel_start)]
+    layer_ids = re.findall(r'id="(toggle-[a-z0-9-]+)"', panel)
+    check("图层面板里有 20 个显示开关", len(layer_ids) == 20)
+    check("图层面板不含图权 / AI（已在右栏）",
+          not ({"toggle-map-control", "toggle-ai-spatial", "toggle-ai-duel"}
+               & set(layer_ids)))
+    check("20 个图层开关默认开 15 个",
+          len(re.findall(r'<input[^>]*id="toggle-[^"]+"[^>]*checked', panel)) == 15)
+    check("回放页一共有原来的 23 个开关",
+          len(set(re.findall(r'id="(toggle-[a-z0-9-]+)"', html))) == 23)
+    for group in ("players", "scene", "vision"):
+        check(f"图层按任务分组：{group}",
+              f'data-layer-group="{group}"' in panel)
+
+    check("main.js 绑定图层入口",
+          "const dlTrigger = $('btn-display-layers')" in js
+          and "dlTrigger.addEventListener('click'" in js)
+    check("main.js 更新图层计数并支持恢复默认",
+          "function paintDisplayLayerCounts()" in js
+          and "$('btn-display-layers-reset').addEventListener('click'" in js)
+    check("main.js 有 Esc / 点外关闭",
+          "document.addEventListener('keydown'" in js
+          and "dlPanel.contains(e.target) || dlTrigger.contains(e.target)" in js
+          and "$('display-layers-close').addEventListener('click'" in js)
+    for sel in (".dl-panel", ".dl-item", ".dl-eye", ".analysis-switches", ".analysis-option"):
+        check(f"theme.css styles {sel}", sel in theme_css)
+
+
 def test_one_click_analysis_wiring() -> None:
     """库页面和玩家索引页顶栏的「一键分析」：同一个按钮、同一批接口。
 
@@ -1444,6 +1496,7 @@ def main() -> int:
     test_replay_ai_overlay()
     test_ai_prewarm_wiring()
     test_map_control_wiring()
+    test_display_layers_wiring()
     test_one_click_analysis_wiring()
     test_i18n_wiring()
     print(f"\n{_passed} passed, {len(_failed)} failed")

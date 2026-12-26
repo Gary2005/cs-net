@@ -2158,7 +2158,7 @@ function currentTick() {
 let expandedPlayerIdx = -1;
 
 /**
- * 「跟随选中玩家」开关（底部 `toggle-cam-follow`，默认开）。
+ * 「跟随选中玩家」开关（「图层」菜单里的 `toggle-cam-follow`，默认开）。
  * 关掉 = 立刻停掉当前跟随，并且之后选中玩家只飞过去、不跟。
  */
 let followEnabled = true;
@@ -4402,6 +4402,27 @@ function revealMapControlPanel() {
   host.scrollTop = Math.max(0, host.scrollTop + delta);
 }
 
+/**
+ * 图层面板用到的三处计数：触发键上的总数、逐组开启数、面板抬头。
+ * 图权会自动开关「透视地图」（不派发 change，见 syncMapControlXrayForMode），
+ * 那几个动作也要调用这里，否则面板上的数会和可见状态差一项。
+ */
+function paintDisplayLayerCounts() {
+  const panel = $('display-layers-panel');
+  if (!panel) return;
+  const all = [...panel.querySelectorAll('input[type="checkbox"]')];
+  let onAll = 0;
+  for (const group of panel.querySelectorAll('[data-layer-group]')) {
+    const inputs = [...group.querySelectorAll('input[type="checkbox"]')];
+    const on = inputs.reduce((n, input) => n + (input.checked ? 1 : 0), 0);
+    onAll += on;
+    group.querySelector('[data-layer-group-count]').textContent = `${on} / ${inputs.length}`;
+  }
+  $('display-layers-count').textContent = String(onAll);
+  $('display-layers-total').textContent = t('replay.layers.total', { on: onAll, total: all.length });
+  $('btn-display-layers').setAttribute('aria-label', t('replay.layers.triggerAria', { on: onAll, total: all.length }));
+}
+
 function restoreMapControlXray() {
   if (!mapControlXrayOwned) return;
   mapControlXrayOwned = false;
@@ -4409,6 +4430,7 @@ function restoreMapControlXray() {
   if (xbox && xbox.checked) {
     xbox.checked = false;
     setXRayMode(false);
+    paintDisplayLayerCounts();
   }
 }
 
@@ -4425,9 +4447,11 @@ function syncMapControlXrayForMode() {
   if (mapControlMode === 'vertex' && xbox.checked) {
     xbox.checked = false;
     setXRayMode(false);
+    paintDisplayLayerCounts();
   } else if (mapControlMode === 'shell' && !xbox.checked) {
     xbox.checked = true;
     setXRayMode(true);
+    paintDisplayLayerCounts();
   }
 }
 
@@ -4528,6 +4552,52 @@ function bindEvents() {
     if (isFirstPerson()) exitFirstPerson({ restore: false, toast: false, refresh: false });
     resetCamera('free');
   });
+
+  // ── 显示图层弹层 ───────────────────────────────────────────────────────
+  // 底部原来平铺的 23 个开关现在只剩一个入口；图权与两个 AI 开关在右栏
+  // 「分析显示」里。这里只负责弹层的开合、组内开启数和恢复默认——
+  // 各复选框原来的 change 监听、3D 渲染和请求逻辑都还在原处，没搬家。
+  const dlPanel = $('display-layers-panel');
+  const dlTrigger = $('btn-display-layers');
+  const dlInputs = [...dlPanel.querySelectorAll('input[type="checkbox"]')];
+
+  function setDisplayLayersOpen(open, restoreFocus = false) {
+    dlPanel.classList.toggle('hidden', !open);
+    dlTrigger.setAttribute('aria-expanded', String(open));
+    if (open) {
+      dlPanel.scrollTop = 0;
+      paintDisplayLayerCounts();
+      dlInputs[0]?.focus();
+    } else if (restoreFocus) {
+      dlTrigger.focus();
+    }
+  }
+
+  dlTrigger.addEventListener('click', () => {
+    setDisplayLayersOpen(dlPanel.classList.contains('hidden'));
+  });
+  $('display-layers-close').addEventListener('click', () => setDisplayLayersOpen(false, true));
+  dlPanel.addEventListener('change', (e) => {
+    if (e.target.matches('input[type="checkbox"]')) paintDisplayLayerCounts();
+  });
+  $('btn-display-layers-reset').addEventListener('click', () => {
+    for (const input of dlInputs) {
+      if (input.checked === input.defaultChecked) continue;
+      input.checked = input.defaultChecked;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (dlPanel.classList.contains('hidden')) return;
+    if (dlPanel.contains(e.target) || dlTrigger.contains(e.target)) return;
+    setDisplayLayersOpen(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || dlPanel.classList.contains('hidden')) return;
+    setDisplayLayersOpen(false, true);
+  });
+  paintDisplayLayerCounts();
+
   // HUD 上的退出按钮
   $('fp-exit').addEventListener('click', () => exitFirstPerson({ toast: true }));
 

@@ -228,6 +228,7 @@ body { background: var(--ink-0); }
 /* ── 时间轴 ────────────────────────────────────────────────────────────── */
 
 .timeline {
+  position: relative;  /* 图层面板的绝对定位基准 */
   background: var(--ink-0);
   border-top: 1px solid var(--rule);
   backdrop-filter: none;
@@ -281,30 +282,127 @@ body { background: var(--ink-0); }
 }
 #timeline-canvas { border-radius: 2px; }
 
-/* 开关：从两行大号勾选框收成一排 chip。id 与顺序都不动（main.js 按 id 绑）。 */
-.tl-toggles { gap: 4px; margin-top: 6px; }
-.toggle {
+/* 底部只看播放：所有显示开关收进右下角「图层」弹层。
+   原 checkbox id / change 事件都不动，main.js 照旧按 id 绑定。 */
+.tl-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.tl-layer-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-chip);
+  background: var(--ink-1);
+  color: var(--t1);
+  font-size: var(--fs-1);
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.tl-layer-trigger:hover { background: var(--ink-2); border-color: var(--t2); }
+.tl-layer-trigger[aria-expanded="true"] { background: var(--ink-2); border-color: var(--t2); }
+.tl-layer-icon { flex: none; color: var(--t2); }
+.tl-layer-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--ink-2);
+  color: var(--t2);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-panel {
+  position: absolute;
+  right: 16px;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  width: 440px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 14px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--ink-1);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.35);
+  color: var(--t2);
+  font-size: var(--fs-1);
+}
+.dl-symbols { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+.dl-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 42px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--ink-1);
+}
+.dl-head-icon { display: inline-grid; place-items: center; color: var(--t2); }
+.dl-head-title { margin: 0; color: var(--t1); font-size: var(--fs-2); font-weight: 600; line-height: 1.2; letter-spacing: 0.01em; }
+.dl-total { margin-left: auto; color: var(--t2); font-family: var(--mono); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dl-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: -4px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--t2);
+  cursor: pointer;
+}
+.dl-close:hover { background: var(--ink-2); color: var(--t1); }
+.dl-group { padding-top: 10px; }
+.dl-group + .dl-group { margin-top: 1px; border-top: 1px solid var(--rule); }
+.dl-group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 6px; }
+.dl-group-title { margin: 0; color: var(--t2); font-size: 10px; font-weight: 600; letter-spacing: 0.05em; }
+.dl-group-count { color: var(--t2); opacity: 0.8; font-family: var(--mono); font-size: 9.5px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.dl-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 4px; }
+.dl-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 27px;
+  padding: 0 4px 0 3px;
+  border-radius: var(--r-chip);
+  color: var(--t2);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.dl-item:hover { background: var(--ink-2); color: var(--t1); }
+.dl-item:has(input:focus-visible) { outline: 2px solid var(--t1); outline-offset: -2px; }
+.dl-item input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.dl-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-1); line-height: 1.2; }
+.dl-eye { flex: none; display: grid; place-items: center; width: 19px; height: 19px; color: var(--t2); opacity: 0.65; }
+.dl-eye svg { display: none; width: 15px; height: 15px; }
+.dl-eye .dl-eye-off { display: block; }
+.dl-item input:checked ~ .dl-label { color: var(--t1); }
+.dl-item input:checked ~ .dl-eye { color: var(--t1); opacity: 1; }
+.dl-item input:checked ~ .dl-eye .dl-eye-on { display: block; }
+.dl-item input:checked ~ .dl-eye .dl-eye-off { display: none; }
+.dl-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--rule); color: var(--t3); font-size: 10px; }
+.dl-reset { border: 0; padding: 0; background: none; color: var(--t2); font: inherit; font-size: 10.5px; cursor: pointer; }
+.dl-reset:hover { color: var(--t1); text-decoration: underline; text-underline-offset: 3px; }
+.dl-esc { display: inline-flex; align-items: center; gap: 5px; }
+.dl-esc kbd { padding: 1px 4px; border: 1px solid var(--rule-strong); border-radius: 2px; background: var(--ink-2); color: var(--t2); font-family: var(--mono); font-size: 9px; }
+
+#btn-reset-cam {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: var(--fs-1);
-  color: var(--t3);
-  padding: 2px 7px 2px 4px;
-  border: 1px solid transparent;
-  border-radius: var(--r-chip);
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-.toggle:hover { background: var(--ink-2); color: var(--t2); }
-.toggle:has(input:checked) { color: var(--t1); border-color: var(--rule); }
-/* `:has()` 是主判据，但老一点的 WebView 上它整条规则会被丢掉；这条相邻兄弟
-   选择器不需要 :has，至少保证"勾上的开关是亮的"。 */
-.toggle input:checked + span { color: var(--t1); }
-.toggle input[type="checkbox"] { accent-color: var(--t1); width: 12px; height: 12px; }
-.toggle-ai:has(input:checked) { color: var(--tt); border-color: rgba(232, 145, 60, 0.4); }
-
-#btn-reset-cam {
-  margin-left: auto;
+  height: 28px;
   border: 1px solid var(--rule);
   border-radius: var(--r-chip);
   background: none;
@@ -313,6 +411,7 @@ body { background: var(--ink-0); }
   padding: 2px 8px;
 }
 #btn-reset-cam:hover { background: var(--ink-2); color: var(--t1); border-color: var(--rule-strong); }
+#btn-reset-cam svg { flex: none; color: var(--t2); }
 
 /* ── 顶栏里的比赛信息 ──────────────────────────────────────────────────── */
 
@@ -970,6 +1069,55 @@ body { background: var(--ink-0); }
   margin: 0 0 12px; min-height: 32px; padding: 6px 12px;
   font-size: var(--fs-2);
 }
+
+/* ── 右栏分析显示：图权 / AI 的开关和结果待在一起 ─────────────────────── */
+.analysis-switches {
+  margin: 0 0 12px;
+  padding: 9px 10px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  background: var(--ink-0);
+}
+.analysis-switches-head { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+.analysis-switches-title { color: var(--t2); font-size: 10px; font-weight: 600; letter-spacing: 0.05em; }
+.analysis-options { display: flex; flex-wrap: wrap; gap: 5px; }
+.analysis-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--t2);
+  font-size: var(--fs-1);
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.analysis-option:hover { background: var(--ink-2); border-color: var(--rule-strong); color: var(--t1); }
+.analysis-option:has(input:checked) { background: var(--ink-2); border-color: var(--rule-strong); color: var(--t1); }
+.analysis-option:has(input:focus-visible) { outline: 2px solid var(--t1); outline-offset: 1px; }
+.analysis-option input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.analysis-option-box {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 2px;
+  color: var(--ink-0);
+}
+.analysis-option-box svg { display: block; opacity: 0; }
+.analysis-option input:checked ~ .analysis-option-box { background: var(--t1); border-color: var(--t1); }
+.analysis-option input:checked ~ .analysis-option-box svg { opacity: 1; }
+.analysis-option input:checked ~ .analysis-option-label { color: var(--t1); }
+.analysis-option-label { color: var(--t2); white-space: nowrap; }
+.analysis-option:has(input:disabled) { opacity: 0.42; cursor: not-allowed; }
+.analysis-option:has(input:disabled):hover { background: none; border-color: var(--rule); color: var(--t2); }
 
 .inspector-details { border-top: 1px solid var(--rule); }
 .inspector-toggle {

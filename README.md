@@ -152,8 +152,9 @@ visualizer predictor both go through the single
    has the same button, backed by the same endpoint.
    **加入关注 / Watch** follows the **Steam account**, not the name, so the same
    person stays highlighted whichever platform (or in-game name) they play under.
-5. **Turn on AI** — bottom of the replay page: **AI 预测面板** (round win chance,
-   per-player five heads) and **AI 对枪** (who wins the next duel, as an arc).
+5. **Turn on AI** — in the right sidebar's **Analysis** switches on the replay page:
+   **AI 预测面板** (round win chance, per-player five heads) and **AI 对枪**
+   (who wins the next duel, as an arc).
    The library page's top bar has the same **一键分析 / Analyze all** button as
    the players page: one click fills the traditional and AI caches for every
    demo in the library (the badge counts what is still missing).
