@@ -28,6 +28,10 @@ Layout
     container = b"CSZ5" | u8 version | u32 raw_len | zstd_frame
     raw_len lets `load` tell a truncated/corrupt file from a valid one.
 
+    version 3 is what :func:`dumps` writes; :func:`loads` still reads version 2.
+    v3 only adds tags (packed int arrays and dictionary-coded list-of-int-list
+    columns); it does not change the meaning of any v2 tag.
+
     generic value tags:
         00 None          01 False        02 True        03 int
         04 float64       05 str          06 bytes       07 list (generic)
@@ -37,11 +41,14 @@ Layout
         0C bool[]        10 empty list   0F bytes[]
         0E str[] (with a dictionary when it pays off)
         0D table: list[dict] with an identical key set, stored column-major
+        15..18 packed int8/16/32/64[] (direct little-endian, no varint)
+        19 list[list[int]]: id table + one id per row
 """
 
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import math
 import os
@@ -58,7 +65,12 @@ except ImportError:  # pragma: no cover
     zstd = None
 
 MAGIC = b"CSZ5"
-VERSION = 2  # 2: 2nd-order delta fixed (v1 had a wrong initial condition)
+#: 2: 2nd-order delta fixed (v1 had a wrong initial condition)
+#: 3: packed int columns + dictionary-coded list[list[int]] (see T_LIL below)
+VERSION = 3
+#: dumps() always writes VERSION, but files written before the v3 tags existed
+#: (version 2) are still readable.  Never drop a version without a migration.
+SUPPORTED_VERSIONS = (2, VERSION)
 
 # ── tags ─────────────────────────────────────────────────────────────────────
 
@@ -83,6 +95,11 @@ T_F32D = 0x11  # float32, 1st-order uint32 delta + byte-plane
 T_F64D = 0x12  # float64, 1st-order uint64 delta + byte-plane
 T_F32D2 = 0x13 # float32, 2nd-order delta (better for positions)
 T_F64D2 = 0x14 # float64, 2nd-order delta
+T_I8 = 0x15   # signed int8[] little-endian (one byte per value, no varint)
+T_I16 = 0x16  # signed int16[]
+T_I32 = 0x17  # signed int32[]
+T_I64 = 0x18  # signed int64[]
+T_LIL = 0x19  # list[list[int]]: unique rows in a table + one id per row
 
 #: zstd 压缩级别。**19 是 zstd 的最慢档**，而 .csz 是"写一次、读很多次"的产物：
 #: 实测同一份 20 回合的 demo（解压后 72 MB），19 档压 6.2 s 得 9.49 MB，这里用
@@ -168,7 +185,10 @@ def _f32_exact_bits(vals: list[float]) -> bool:
     a = np.asarray(vals, dtype=np.float64)
     with np.errstate(over="ignore", invalid="ignore"):
         b = a.astype(np.float32).astype(np.float64)
-    return bool(np.array_equal(a.view(np.uint64), b.view(np.uint64)))
+    # Byte comparison is a C memcmp of the exact bit patterns.  np.array_equal
+    # called np.asarray several times per tiny column and dominated this check
+    # (123k float columns per 20-round match).
+    return a.view(np.uint64).tobytes() == b.view(np.uint64).tobytes()
 
 
 def _plane_f32(arr: np.ndarray) -> bytes:
@@ -235,6 +255,9 @@ def _unplane(buf: bytes, n: int, width: int, dtype) -> np.ndarray:
 def _iarr_bytes(v: list) -> bytes:
     """`T_IARR` 的载荷：逐元素 zigzag + delta 的 varint 串。
 
+    现在这只用于 v2 旧文件和超出 int64 的大整数；v3 的普通整数列走
+    T_I8..T_I64，由 numpy 成批写出。
+
     ⚠ 以前这里逐元素调用 `_uvarint(_zigzag(x - prev))`（两次 Python 函数调用 +
     一次 bytearray 拼接 / 一个整数）。这类数组的**条数**很吓人：一个 20 回合的
     .csz 有 ~89 万条 int 列表（平均十几项，全是小整数），写完整个文件光这一段
@@ -266,6 +289,75 @@ def _iarr_bytes_py(v: list) -> bytes:
         out += _uvarint(_zigzag(x - prev))
         prev = x
     return bytes(out)
+
+
+#: v3 packed-integer arrays.  These cover the everyday int columns (hp / weapon
+#: / inventory ids / ...): numpy unpacks the bytes and `.tolist()` makes the
+#: Python ints in C, without a per-value Python loop.  T_IARR remains for
+#: arbitrary-precision ints and for reading version 2 files.
+_INT_WIDTHS = (
+    (T_I8, np.dtype("<i1"), -128, 127),
+    (T_I16, np.dtype("<i2"), -32768, 32767),
+    (T_I32, np.dtype("<i4"), -(1 << 31), (1 << 31) - 1),
+    (T_I64, np.dtype("<i8"), -(1 << 63), (1 << 63) - 1),
+)
+_INT_DTYPES = {tag: dt for tag, dt, _, _ in _INT_WIDTHS}
+
+
+def _enc_packed_ints(out: bytearray, v: list, n: int) -> bool:
+    """Try the v3 fixed-width int-column tags.  False -> use T_IARR."""
+    lo = min(v)
+    hi = max(v)
+    for tag, dt, lower, upper in _INT_WIDTHS:
+        if lower <= lo and hi <= upper:
+            out.append(tag)
+            out += _uvarint(n)
+            out += np.asarray(v, dtype=dt).tobytes()
+            return True
+    return False
+
+
+def _enc_lil(out: bytearray, v: list) -> bool:
+    """Try to encode a list[list[int]] column via its unique rows.
+
+    `inventory` / `spotted` are list-of-int-list columns with ~2.3M rows but
+    only ~400 distinct rows for a whole match.  Materialising one Python list
+    per row was the largest single cost in `load` (T_EMPTY + T_IARR + T_LIST).
+    Store the unique rows once and one small integer id per row instead.
+
+    Returns False without touching *out* when this is not a list-of-int-lists
+    or when almost every row is different (the normal T_LIST path is better
+    then).  Ids are handed to `_enc_list`, so they use the packed-int tags too.
+    """
+    n = len(v)
+    # Keep the dictionary only when it actually collapses rows.  In particular
+    # the columns of a 10-player T_TABLE are often a list of 10 *different*
+    # lists; wrapping those in a template table would add work, not remove it.
+    limit = max(4, n // 2)
+    uniq: dict[tuple[int, ...], int] = {}
+    ids: list[int] = []
+    for row in v:
+        for x in row:
+            if type(x) is not int:
+                return False
+        key = tuple(row)
+        i = uniq.get(key)
+        if i is None:
+            i = len(uniq)
+            if i >= limit:
+                return False
+            uniq[key] = i
+        ids.append(i)
+    if len(uniq) >= n:
+        return False
+
+    out.append(T_LIL)
+    out += _uvarint(n)
+    out += _uvarint(len(uniq))
+    for key in uniq:
+        _enc_list(out, list(key))
+    _enc_list(out, ids)
+    return True
 
 
 def _enc(out: bytearray, v: Any) -> None:
@@ -339,6 +431,9 @@ def _enc_list(out: bytearray, v: list) -> None:
                 _enc_list(out, [d[k] for d in v])
             return
 
+    if types == {list} and _enc_lil(out, v):
+        return
+
     if types == {bool}:
         out.append(T_BITS)
         out += _uvarint(n)
@@ -346,6 +441,8 @@ def _enc_list(out: bytearray, v: list) -> None:
         return
 
     if types == {int}:
+        if _enc_packed_ints(out, v, n):
+            return
         out.append(T_IARR)
         out += _uvarint(n)
         out += _iarr_bytes(v)
@@ -435,9 +532,29 @@ def _dec(r: _Reader) -> Any:
         return [_dec(r) for _ in range(r.uvarint())]
     if tag == T_EMPTY:
         return []
+    if tag in _INT_DTYPES:
+        n = r.uvarint()
+        dt = _INT_DTYPES[tag]
+        return np.frombuffer(r.take(n * dt.itemsize), dtype=dt).tolist()
+    if tag == T_LIL:
+        n = r.uvarint()
+        nt = r.uvarint()
+        templates = [_dec(r) for _ in range(nt)]
+        if any(type(t) is not list for t in templates):
+            raise ValueError("T_LIL template is not a list")
+        ids = _dec(r)
+        if type(ids) is not list or len(ids) != n:
+            raise ValueError("T_LIL row ids have the wrong count")
+        if ids and (min(ids) < 0 or max(ids) >= nt):
+            raise ValueError("T_LIL row id out of range")
+        get = templates.__getitem__
+        # One fresh list per row (callers own their data; rows must not alias
+        # each other).  map() keeps the Python loop out of this function; a
+        # plain list comprehension here was ~4x slower on a real match.
+        return list(map(list, map(get, ids)))
     if tag == T_IARR:
         n = r.uvarint()
-        # ⚠ 这是整个解码里最烫的一段：一个 20 回合的 .csz 有 **1300 万个** zigzag
+        # ⚠ v2 文件仍走这里，也是它加载时最烫的一段：20 回合有 **1300 万个** zigzag
         # varint（逐 tick 的 int 列，比如 `spotted` / `weapon`），之前是
         # `acc += _unzigzag(r.uvarint())` —— 每个整数两次 Python 函数调用，
         # 实测 8 s 上下。这里把 varint 和 zigzag 都摊平成局部变量的循环：
@@ -506,7 +623,11 @@ def _dec(r: _Reader) -> Any:
         keys = [r.take(_uvarint_from(r)).decode("utf-8") for _ in range(nk)]
         cols = [_dec(r) for _ in range(nk)]
         n = len(cols[0]) if cols else 0
-        return [dict(zip(keys, (cols[j][i] for j in range(nk)))) for i in range(n)]
+        if any(len(c) != n for c in cols[1:]):
+            raise ValueError("T_TABLE columns have different lengths")
+        # zip(*cols) builds the row tuples in C and avoids one generator /
+        # indexing operation per (row, column) pair.
+        return [dict(zip(keys, row)) for row in zip(*cols)]
     raise ValueError(f"unknown tag 0x{tag:02x} at {r.pos - 1}")
 
 
@@ -518,7 +639,7 @@ def _uvarint_from(r: _Reader) -> int:
 
 
 def dumps(data: Any, level: int = DEFAULT_LEVEL) -> bytes:
-    """Serialise to a compressed, self-describing container."""
+    """Serialise to the current (version 3) compressed, self-describing container."""
     raw = bytearray()
     _enc(raw, data)
     body = bytes(raw)
@@ -530,11 +651,11 @@ def dumps(data: Any, level: int = DEFAULT_LEVEL) -> bytes:
 
 
 def loads(blob: bytes, verify: bool = True) -> Any:
-    """Inverse of :func:`dumps`."""
+    """Inverse of :func:`dumps`; reads both version 3 and legacy version 2."""
     if not blob.startswith(MAGIC):
         raise ValueError("not a CSZ5 container")
     ver = blob[4]
-    if ver != VERSION:
+    if ver not in SUPPORTED_VERSIONS:
         raise ValueError(f"unsupported container version {ver}")
     (raw_len,) = struct.unpack("<I", blob[5:9])
     body = blob[9:]
@@ -545,10 +666,23 @@ def loads(blob: bytes, verify: bool = True) -> Any:
             body = body  # stored uncompressed
     if verify and len(body) != raw_len:
         raise ValueError(f"payload length {len(body)} != declared {raw_len}")
-    r = _Reader(body)
-    val = _dec(r)
-    if verify and r.pos != len(body):
-        raise ValueError(f"{len(body) - r.pos} trailing bytes")
+    # Rebuilding the object graph allocates millions of containers, none of
+    # which point back at each other (no reference cycles).  CPython's cyclic
+    # GC nevertheless rescans those young survivors over and over during
+    # decode: on a 20-round match that was ~0.8 s of the ~2 s decode.  Decode
+    # with automatic collection suspended (a caller that already disabled GC
+    # stays disabled), and restore the caller's setting afterwards.
+    gc_was_enabled = gc.isenabled()
+    if gc_was_enabled:
+        gc.disable()
+    try:
+        r = _Reader(body)
+        val = _dec(r)
+        if verify and r.pos != len(body):
+            raise ValueError(f"{len(body) - r.pos} trailing bytes")
+    finally:
+        if gc_was_enabled:
+            gc.enable()
     return val
 
 

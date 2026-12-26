@@ -12,6 +12,7 @@ what you put in", so most of what follows is attacks on that claim.
 
 from __future__ import annotations
 
+import base64
 import importlib
 import math
 import os
@@ -151,11 +152,15 @@ def test_codec_tags_are_reversible() -> None:
         codec.T_NONE: None, codec.T_FALSE: False, codec.T_TRUE: True,
         codec.T_INT: 7, codec.T_FLOAT: 1.25, codec.T_STR: "s",
         codec.T_BYTES: b"s", codec.T_LIST: [None, "x"],
-        codec.T_DICT: {"k": 1}, codec.T_IARR: [1, 2, 3],
+        codec.T_DICT: {"k": 1}, codec.T_IARR: [2**70, 2**70 + 1],
         codec.T_F32: [float(np.float32(i)) for i in range(40)],
         codec.T_F64: [0.1] * 40, codec.T_BITS: [True, False] * 40,
         codec.T_TABLE: [{"a": 1}, {"a": 2}], codec.T_STRDICT: ["a", "b"] * 20,
         codec.T_BLOBS: [b"x", b"y"], codec.T_EMPTY: [],
+        codec.T_I8: [1, 2, 3], codec.T_I16: [30000, -30000],
+        codec.T_I32: [2_000_000_000, -2_000_000_000],
+        codec.T_I64: [10**18, -10**18],
+        codec.T_LIL: [[1, 2], [1, 2], [3, 4], [3, 4]],
     }
     for tag, val in probes.items():
         ours = codec.raw_blob(val)[0]
@@ -172,8 +177,69 @@ def test_codec_tags_are_reversible() -> None:
              codec.T_STR, codec.T_BYTES, codec.T_LIST, codec.T_DICT, codec.T_IARR,
              codec.T_F32, codec.T_F64, codec.T_BITS, codec.T_TABLE, codec.T_STRDICT,
              codec.T_BLOBS, codec.T_EMPTY, codec.T_F32D, codec.T_F64D,
-             codec.T_F32D2, codec.T_F64D2}
+             codec.T_F32D2, codec.T_F64D2, codec.T_I8, codec.T_I16,
+             codec.T_I32, codec.T_I64, codec.T_LIL}
     check("no unknown tag emitted", emitted <= known, str(sorted(hex(t) for t in emitted - known)))
+
+
+def test_codec_v3_columns() -> None:
+    print("codec / v3 typed columns")
+    widths = [
+        (codec.T_I8, [-128, 127, 0, -1, 1] * 20),
+        (codec.T_I16, [-32768, 32767, 0, -1, 1] * 20),
+        (codec.T_I32, [-(1 << 31), (1 << 31) - 1, 0] * 20),
+        (codec.T_I64, [-(1 << 63), (1 << 63) - 1, 0] * 20),
+    ]
+    for tag, vals in widths:
+        raw = codec.raw_blob(vals)
+        check(f"int width {tag:#x} picked at its bounds", raw[0] == tag, f"got {raw[0]:#x}")
+        back = roundtrip(vals, f"packed int {tag:#x}")
+        check(f"packed int {tag:#x} still plain Python ints",
+              all(type(x) is int for x in back))
+
+    for vals in ([1 << 63], [-(1 << 63) - 1], [2**70, 2**70]):
+        check("out-of-int64 values stay on T_IARR",
+              codec.raw_blob(vals)[0] == codec.T_IARR)
+    roundtrip([1 << 63, -(1 << 63) - 1, 2**70], "arbitrary-size int list")
+
+    rows = [[1, 2], [], [1, 2], [3], [1, 2], [], [3]]
+    raw = codec.raw_blob(rows)
+    check("repeated list-of-int-list rows use T_LIL", raw[0] == codec.T_LIL,
+          f"got {raw[0]:#x}")
+    back = roundtrip(rows, "list-of-int-list dictionary")
+    back[0].append(99)
+    check("T_LIL rows are fresh lists (no template aliasing)", back[1] == [],
+          str(back[1]))
+
+    unique = [[i] for i in range(30)]
+    check("all-different rows do not use the dictionary",
+          codec.raw_blob(unique)[0] == codec.T_LIST)
+    mixed = [[1, 2], [True, 2], [1, 2]]
+    check("bool rows are not misclassified as int rows",
+          codec.raw_blob(mixed)[0] == codec.T_LIST)
+    roundtrip(mixed, "list-of-list with bool stays exact")
+
+
+def test_codec_legacy_v2() -> None:
+    print("codec / legacy v2")
+    # Produced by the v2 encoder before the packed-int/T_LIL tags existed.
+    blob = base64.b64decode(
+        "Q1NaNQLXAAAAKLUv/STXvQUA0sonKqAnbf+PYi/+XhzVuf9HakS27a/+nSRJqcyyQmDFLuDXDiGENIns7p1SCsqrq88m1vjBo+lqZBWWU8PMKXH2LTMNOe+XA1scmtNZBA8MRoFCqISKUIaGZcEgQJni/ybkYM0mCgVr3vEj2Q2AYeaVRB7xlUsNI+SdLckRnvgN2FAknzPv/Y2GbUVPpuTet1QDCYspGy4E/FHWPwmZDuZcCQgQSB9BKZIwABgo4ACWosChd3Nm1obIEg=="
+    )
+    check("fixture is a v2 CSZ5 file", blob[4] == 2 and blob[:4] == b"CSZ5")
+    obj = {
+        "format": "cs2.demo.v7",
+        "meta": {"map": "de_test", "sampled_ticks": 6, "stride": 4},
+        "tiny": [1, 2, 3, -4, 5],
+        "empties": [[], [], [7], [], [7], []],
+        "floats": [0.0, 1.0, 2.5, 3.25, -2.5, 1e-20],
+        "bools": [True, False, True, True, False, False],
+        "table": [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}, {"a": 3, "b": "x"}],
+        "strings": ["a", "b", "a", "b", "c", "a"],
+    }
+    back = codec.loads(blob)
+    ok, where = codec.equal(obj, back)
+    check("legacy v2 blob still loads exactly", ok, where)
 
 
 def test_codec_corruption_detection() -> None:
@@ -189,6 +255,13 @@ def test_codec_corruption_detection() -> None:
         check("bad magic rejected", False, "no error raised")
     except Exception:
         check("bad magic rejected", True)
+    bad_version = bytearray(blob)
+    bad_version[4] = 99
+    try:
+        codec.loads(bytes(bad_version))
+        check("unknown version rejected", False, "no error raised")
+    except ValueError:
+        check("unknown version rejected", True)
 
 
 def test_codec_file_roundtrip() -> None:

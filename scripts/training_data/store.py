@@ -201,7 +201,8 @@ def peek_meta(path: str | Path, *, max_read: int = PEEK_BYTES) -> dict | None:
     except OSError:
         return None
 
-    if len(head) < 9 or not head.startswith(codec.MAGIC) or head[4] != codec.VERSION:
+    if (len(head) < 9 or not head.startswith(codec.MAGIC)
+            or head[4] not in codec.SUPPORTED_VERSIONS):
         return None
     (raw_len,) = struct.unpack("<I", head[5:9])
     body = head[9:]
