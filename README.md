@@ -11,6 +11,8 @@
 <p align="center">
   <a href="README_CN.md">中文</a>
   ·
+  <a href="https://gary2005.github.io/cs-net/?lang=en">Website</a>
+  ·
   <a href="#quick-start">Quick start</a>
   ·
   <a href="#download-the-ai-models">Download models</a>
@@ -170,6 +172,7 @@ visualizer predictor both go through the single
 ```
 app/                              The web app: demo library, player pages, AI panels (Flask + SQLite)
 visualizer/                       3D replay studio (Flask + Three.js) — also the site logo
+site/                             Static GitHub Pages showcase (no build step)
 tools/demo_extract/               .dem -> .csz extractor: per-tick, zstd, smoke/fire decoders
 training/                         PyTorch models and trainers (what the AI panels load)
 scripts/training_data/            .csz -> task datasets for training

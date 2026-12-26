@@ -27,4 +27,4 @@ Module map::
 from .config import Config
 
 __all__ = ["Config"]
-__version__ = "5.2.6"
+__version__ = "5.3.1"

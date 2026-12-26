@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CS-NET — 把一场 CS2，拆到每一帧</title>
+  <meta name="description" content="CS-NET 是一款本地运行的 CS2 回放与分析工具：3D 回放、几何可见性、图权、经过校准的 AI 概率，以及玩家档案和比赛统计。">
+  <meta name="theme-color" content="#f2eee4">
+  <link rel="canonical" href="https://gary2005.github.io/cs-net/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://gary2005.github.io/cs-net/">
+  <meta property="og:title" content="CS-NET — 把一场 CS2，拆到每一帧">
+  <meta property="og:description" content="3D 回放、几何可见性、图权与校准后的 AI 概率。把 demo 的每个瞬间，放回它发生的位置。">
+  <meta property="og:image" content="https://gary2005.github.io/cs-net/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="CS-NET — 把一场 CS2，拆到每一帧">
+  <meta name="twitter:description" content="3D 回放、几何可见性、图权与校准后的 AI 概率。">
+  <meta name="twitter:image" content="https://gary2005.github.io/cs-net/og.png">
+  <link rel="icon" href="assets/img/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/img/hero-ai.webp" as="image" type="image/webp">
+  <link rel="preload" href="assets/fonts/noto-serif-sc-900.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/noto-sans-sc-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+  <script>
+    (function () {
+      try {
+        var fromUrl = new URLSearchParams(location.search).get("lang");
+        var stored = localStorage.getItem("csnet-landing-lang");
+        var lang = fromUrl || stored;
+        if (lang === "en") document.documentElement.lang = "en";
+        else if (lang === "zh") document.documentElement.lang = "zh-CN";
+      } catch (err) {}
+    })();
+  </script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">
+    <span class="t-zh" lang="zh-CN">跳到主要内容</span><span class="t-en" lang="en">Skip to content</span>
+  </a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="CS-NET">
+        <img class="brand-logo" src="assets/img/logo.svg" width="42" height="32" alt="">
+        <span class="brand-word">CS-NET</span>
+        <span class="brand-version">v5.3.1</span>
+      </a>
+
+      <nav class="site-nav" aria-label="主导航 / Main navigation">
+        <a href="#reader"><span class="t-zh" lang="zh-CN">四种视角</span><span class="t-en" lang="en">Four views</span></a>
+        <a href="#space"><span class="t-zh" lang="zh-CN">空间</span><span class="t-en" lang="en">3D space</span></a>
+        <a href="#data"><span class="t-zh" lang="zh-CN">数据</span><span class="t-en" lang="en">Stats</span></a>
+        <a href="#local"><span class="t-zh" lang="zh-CN">本地</span><span class="t-en" lang="en">Local</span></a>
+        <a href="#start"><span class="t-zh" lang="zh-CN">开始</span><span class="t-en" lang="en">Start</span></a>
+      </nav>
+
+      <div class="header-tools">
+        <button class="lang-toggle" type="button" aria-label="切换到英文 / Switch to English">
+          <span class="t-zh" lang="zh-CN">EN</span><span class="t-en" lang="en">中文</span>
+        </button>
+        <a class="header-github" href="https://github.com/Gary2005/cs-net" target="_blank" rel="noopener noreferrer">
+          GitHub <span class="ext" aria-hidden="true">↗</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <img class="hero-radar" src="assets/img/radar-inferno.webp" alt="" aria-hidden="true" width="1024" height="1024">
+
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="hero-eyebrow">
+            <span class="signal-dot" aria-hidden="true"></span>
+            <span class="t-zh" lang="zh-CN">本地运行的 CS2 回放与分析工具</span>
+            <span class="t-en" lang="en">Local CS2 analysis &amp; replay</span>
+          </p>
+
+          <h1 class="hero-title" id="hero-title">
+            <span class="t-zh" lang="zh-CN">把一场 CS2，<br>拆到每一帧。</span>
+            <span class="t-en" lang="en">A CS2 match,<br>frame by frame.</span>
+          </h1>
+
+          <p class="hero-lede">
+            <span class="t-zh" lang="zh-CN">3D 回放、几何可见性、图权，以及校准后的 AI 概率。<span class="nowrap">CS-NET</span> 会把 demo 里的每个瞬间，重新放回它当时所在的位置。</span>
+            <span class="t-en" lang="en">3D replay, geometric visibility, map control and calibrated AI probabilities. <span class="nowrap">CS-NET</span> puts what happened in a demo back into the space where it happened.</span>
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#reader">
+              <span class="t-zh" lang="zh-CN">看看它能做什么</span><span class="t-en" lang="en">See what it does</span>
+              <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9M4 8.5 8 12.5l4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="btn btn-quiet" href="https://github.com/Gary2005/cs-net" target="_blank" rel="noopener noreferrer">
+              <span class="t-zh" lang="zh-CN">去 GitHub 看看</span><span class="t-en" lang="en">View on GitHub</span>
+              <span class="ext" aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <ul class="hero-proof">
+            <li><span class="t-zh" lang="zh-CN">本地运行</span><span class="t-en" lang="en">Runs locally</span></li>
+            <li><span class="t-zh" lang="zh-CN">Windows x64 安装包</span><span class="t-en" lang="en">Windows x64 builds</span></li>
+            <li><span class="t-zh" lang="zh-CN">MIT 开源代码</span><span class="t-en" lang="en">MIT-licensed code</span></li>
+          </ul>
+        </div>
+
+        <figure class="hero-figure">
+          <img class="hero-map-logo" src="assets/img/de_inferno.webp" alt="" aria-hidden="true" width="80" height="80">
+          <div class="hero-shot-frame">
+            <img class="hero-shot" src="assets/img/hero-ai.webp" width="1374" height="744" fetchpriority="high"
+                 alt="CS-NET 3D 回放页：de_inferno 地图、AI 回合胜率与十名选手五项指标"
+                 data-alt-zh="CS-NET 3D 回放页：de_inferno 地图、AI 回合胜率与十名选手五项指标"
+                 data-alt-en="CS-NET 3D replay page on de_inferno with AI round win probability and five player heads">
+          </div>
+          <figcaption class="shot-caption">
+            <span class="shot-caption-index">FIG. 01</span>
+            <span class="t-zh" lang="zh-CN">实际界面 · de_inferno 3D 回放，开启 AI 预测</span>
+            <span class="t-en" lang="en">Actual UI · de_inferno replay with AI forecasts on</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <nav class="jump-rail" aria-label="功能索引 / Feature index">
+      <div class="wrap jump-inner">
+        <span class="jump-label"><span class="t-zh" lang="zh-CN">一份 demo 里</span><span class="t-en" lang="en">Inside one demo</span></span>
+        <a href="#reader" data-open-tab="replay"><span class="t-zh" lang="zh-CN">3D 回放</span><span class="t-en" lang="en">3D replay</span></a>
+        <a href="#reader" data-open-tab="map"><span class="t-zh" lang="zh-CN">图权</span><span class="t-en" lang="en">Map control</span></a>
+        <a href="#space"><span class="t-zh" lang="zh-CN">几何可见性</span><span class="t-en" lang="en">Visibility</span></a>
+        <a href="#reader" data-open-tab="ai"><span class="t-zh" lang="zh-CN">AI 预测</span><span class="t-en" lang="en">AI forecast</span></a>
+        <a href="#reader" data-open-tab="player"><span class="t-zh" lang="zh-CN">玩家档案</span><span class="t-en" lang="en">Player dossier</span></a>
+        <a href="#data"><span class="t-zh" lang="zh-CN">比赛统计</span><span class="t-en" lang="en">Match stats</span></a>
+      </div>
+    </nav>
+
+    <section class="reader" id="reader" aria-labelledby="reader-title">
+      <div class="wrap">
+        <header class="reader-head">
+          <div>
+            <p class="reader-kicker">
+              <span class="t-zh" lang="zh-CN">同一份 demo · 四种看法</span>
+              <span class="t-en" lang="en">One demo · four views</span>
+            </p>
+            <h2 class="reader-title display" id="reader-title">
+              <span class="t-zh" lang="zh-CN">同一个回合，<br>读四遍。</span>
+              <span class="t-en" lang="en">One round.<br>Four readings.</span>
+            </h2>
+          </div>
+          <p class="reader-lede">
+            <span class="t-zh" lang="zh-CN">不用在几个工具之间来回切换。回放、图权、预测和选手数据，全部来自同一份 demo。</span>
+            <span class="t-en" lang="en">No more jumping between tools. Replay, map control, forecasts and stats all come from the same demo.</span>
+          </p>
+        </header>
+
+        <div class="reader-layout">
+          <div class="reader-tabs" role="tablist" aria-label="回合的四种看法 / Four ways to read a round">
+            <button class="reader-tab" type="button" role="tab" id="tab-replay" aria-controls="panel-replay" aria-selected="true">
+              <span class="reader-index" aria-hidden="true">01</span>
+              <span class="reader-tab-text">
+                <span class="reader-tab-title"><span class="t-zh" lang="zh-CN">3D 回放</span><span class="t-en" lang="en">3D replay</span></span>
+                <span class="reader-tab-note"><span class="t-zh" lang="zh-CN">随时回到任意一秒</span><span class="t-en" lang="en">Rewind to any second</span></span>
+              </span>
+            </button>
+            <button class="reader-tab" type="button" role="tab" id="tab-map" aria-controls="panel-map" aria-selected="false" tabindex="-1">
+              <span class="reader-index" aria-hidden="true">02</span>
+              <span class="reader-tab-text">
+                <span class="reader-tab-title"><span class="t-zh" lang="zh-CN">图权</span><span class="t-en" lang="en">Map control</span></span>
+                <span class="reader-tab-note"><span class="t-zh" lang="zh-CN">谁控制着哪片区域</span><span class="t-en" lang="en">Who owns the space</span></span>
+              </span>
+            </button>
+            <button class="reader-tab" type="button" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="false" tabindex="-1">
+              <span class="reader-index" aria-hidden="true">03</span>
+              <span class="reader-tab-text">
+                <span class="reader-tab-title"><span class="t-zh" lang="zh-CN">AI 预测</span><span class="t-en" lang="en">AI forecast</span></span>
+                <span class="reader-tab-note"><span class="t-zh" lang="zh-CN">下一枪之前，先看概率</span><span class="t-en" lang="en">Probability before the shot</span></span>
+              </span>
+            </button>
+            <button class="reader-tab" type="button" role="tab" id="tab-player" aria-controls="panel-player" aria-selected="false" tabindex="-1">
+              <span class="reader-index" aria-hidden="true">04</span>
+              <span class="reader-tab-text">
+                <span class="reader-tab-title"><span class="t-zh" lang="zh-CN">选手档案</span><span class="t-en" lang="en">Player dossier</span></span>
+                <span class="reader-tab-note"><span class="t-zh" lang="zh-CN">把一场场比赛，读成一份档案</span><span class="t-en" lang="en">A match becomes a pattern</span></span>
+              </span>
+            </button>
+          </div>
+
+          <div class="reader-panels">
+            <article class="reader-panel" id="panel-replay" role="tabpanel" aria-labelledby="tab-replay" tabindex="0">
+              <div class="reader-gallery" data-gallery role="region" aria-roledescription="carousel" aria-label="3D 回放画面，共 5 张 / 3D replay images, 5 images" tabindex="0">
+                <div class="gallery-viewport">
+                  <div class="gallery-track">
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 1 张，共 5 张 / Image 1 of 5">
+                      <div class="screen-frame">
+                        <img src="assets/img/replay-wide.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET de_inferno 3D 回放全景：完整地图、十名选手状态和整场速览" data-alt-zh="CS-NET de_inferno 3D 回放全景：完整地图、十名选手状态和整场速览" data-alt-en="CS-NET de_inferno 3D replay at full-map scale, with all ten players and the match overview">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">01 — <span class="t-zh" lang="zh-CN">全场</span><span class="t-en" lang="en">Full map</span></span>
+                        <span class="t-zh" lang="zh-CN">整张 de_inferno 地图、十名选手和回合时间轴，都在同一屏里。</span>
+                        <span class="t-en" lang="en">The full de_inferno layout, ten players and round timeline, all in one frame.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 2 张，共 5 张 / Image 2 of 5" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/replay-third.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 第三人称近景回放：镜头跟随 adeX，前后有围栏和数名选手" data-alt-zh="CS-NET 第三人称近景回放：镜头跟随 adeX，前后有围栏和数名选手" data-alt-en="CS-NET third-person close-up with the camera following adeX beside a fence and several players">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">02 — <span class="t-zh" lang="zh-CN">第三人称近景</span><span class="t-en" lang="en">Third-person close-up</span></span>
+                        <span class="t-zh" lang="zh-CN">镜头跟住 adeX，围栏、掩体和远处的对手都还在原位。</span>
+                        <span class="t-en" lang="en">The camera follows adeX; the fence, cover and distant opponents stay in their real positions.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 3 张，共 5 张 / Image 3 of 5" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/replay-firing.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 第三人称回放中的真实曳光：白色弹道穿过通道，附近有多名选手" data-alt-zh="CS-NET 第三人称回放中的真实曳光：白色弹道穿过通道，附近有多名选手" data-alt-en="A real tracer in CS-NET third-person replay, crossing a stone lane beside several players">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">03 — <span class="t-zh" lang="zh-CN">开火 · 曳光</span><span class="t-en" lang="en">Shot · tracer</span></span>
+                        <span class="t-zh" lang="zh-CN">画面里的曳光来自一次真实开火：从枪口出发，到最近的遮挡处停止。</span>
+                        <span class="t-en" lang="en">A shot. This tracer comes from a real fire event: it leaves the muzzle and stops at the nearest blocker.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 4 张，共 5 张 / Image 4 of 5" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/replay-first.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 第一人称视角：adeX 的准星、生命 100、护甲 0 和 USP-S 状态栏" data-alt-zh="CS-NET 第一人称视角：adeX 的准星、生命 100、护甲 0 和 USP-S 状态栏" data-alt-en="CS-NET first-person view with adeX’s crosshair, health 100, armor 0 and USP-S HUD">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">04 — <span class="t-zh" lang="zh-CN">第一人称</span><span class="t-en" lang="en">First person</span></span>
+                        <span class="t-zh" lang="zh-CN">切进 adeX 的视角，准星、生命值、护甲和装备都跟着他的状态更新。</span>
+                        <span class="t-en" lang="en">Step into adeX’s view; the crosshair, health, armor and loadout all follow his state.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 5 张，共 5 张 / Image 5 of 5" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/replay-utility.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 回放中的烟幕：灰白烟体挡住通道，地图上保留投掷物轨迹和闪光状态" data-alt-zh="CS-NET 回放中的烟幕：灰白烟体挡住通道，地图上保留投掷物轨迹和闪光状态" data-alt-en="A smoke volume in CS-NET replay blocking a lane, with grenade paths and flash status still shown">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">05 — <span class="t-zh" lang="zh-CN">烟幕与道具</span><span class="t-en" lang="en">Smoke &amp; utility</span></span>
+                        <span class="t-zh" lang="zh-CN">烟雾是有体积的，地图上还看得到投掷物轨迹和闪光状态。</span>
+                        <span class="t-en" lang="en">A smoke volume sits on the map, with grenade paths and flash status still visible.</span>
+                      </figcaption>
+                    </figure>
+                  </div>
+                </div>
+                <div class="gallery-rail">
+                  <div class="gallery-dots" role="group" aria-label="选择图片 / Choose image">
+                    <button class="gallery-dot" type="button" data-gallery-to="0" aria-label="第 1 张：全场 / Image 1: full map" aria-current="true"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="1" aria-label="第 2 张：第三人称近景 / Image 2: third-person close-up"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="2" aria-label="第 3 张：开火与曳光 / Image 3: shot and tracer"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="3" aria-label="第 4 张：第一人称 / Image 4: first person"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="4" aria-label="第 5 张：烟幕与道具 / Image 5: smoke and utility"><span></span></button>
+                  </div>
+                  <div class="gallery-nav">
+                    <span class="gallery-count" aria-live="polite"><b data-gallery-current>01</b><span aria-hidden="true"> / </span><span data-gallery-total>05</span></span>
+                    <button class="gallery-arrow" type="button" data-gallery-prev aria-label="上一张 / Previous image" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m9.75 3.5-4.5 4.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                    <button class="gallery-arrow" type="button" data-gallery-next aria-label="下一张 / Next image"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.25 3.5 4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  </div>
+                </div>
+                <p class="gallery-hint"><span class="t-zh" lang="zh-CN">左右滑动图片，或按 ← → 切换</span><span class="t-en" lang="en">Swipe left or right, or use ← → to change image</span></p>
+              </div>
+              <p class="reader-desc">
+                <span class="t-zh" lang="zh-CN">地图沿用游戏里的真实几何，投掷物有轨迹，烟雾和火焰按对局数据重建，还能直接切到第一人称。拖动时间轴，就能回到任意一秒；也可以让镜头跟着某位选手。</span>
+                <span class="t-en" lang="en">Real map geometry, grenade paths, smoke voxels, fire cells and a first-person camera. Drag the timeline to reopen any second — or let the camera follow a player.</span>
+              </p>
+              <ul class="tagrow" aria-label="回放能力 / Replay features">
+                <li class="tag"><span class="t-zh" lang="zh-CN">地图几何</span><span class="t-en" lang="en">Map geometry</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">烟雾体素</span><span class="t-en" lang="en">Smoke voxels</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">火焰格子</span><span class="t-en" lang="en">Fire cells</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">第一人称</span><span class="t-en" lang="en">First person</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">相机跟随</span><span class="t-en" lang="en">Follow camera</span></li>
+              </ul>
+            </article>
+
+            <article class="reader-panel" id="panel-map" role="tabpanel" aria-labelledby="tab-map" tabindex="0" hidden>
+              <div class="reader-gallery" data-gallery role="region" aria-roledescription="carousel" aria-label="图权画面，共 4 张 / Map control images, 4 images" tabindex="0">
+                <div class="gallery-viewport">
+                  <div class="gallery-track">
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 1 张，共 4 张 / Image 1 of 4">
+                      <div class="screen-frame">
+                        <img src="assets/img/map-shell-all.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 图权体素外壳（全部选手）：de_inferno 地图上出现蓝、黄、绿三色半透明区域" data-alt-zh="CS-NET 图权体素外壳（全部选手）：de_inferno 地图上出现蓝、黄、绿三色半透明区域" data-alt-en="CS-NET map control voxel shell for all players: blue, yellow and green translucent areas on de_inferno">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">01 — <span class="t-zh" lang="zh-CN">体素外壳 · 全部选手</span><span class="t-en" lang="en">Voxel shell · all players</span></span>
+                        <span class="t-zh" lang="zh-CN">每隔 0.25 秒取一个图权检查点，画成一格格半透明外壳：蓝仅 CT，黄仅 T，绿为双方共有。</span>
+                        <span class="t-en" lang="en">Every 0.25-second map-control checkpoint becomes a translucent voxel shell: blue is CT-only, yellow is T-only, green is shared.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 2 张，共 4 张 / Image 2 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/map-shell-player.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 图权体素外壳（仅 EmiliaQAQ）：同一张 de_inferno 地图上只留下她的控制范围" data-alt-zh="CS-NET 图权体素外壳（仅 EmiliaQAQ）：同一张 de_inferno 地图上只留下她的控制范围" data-alt-en="CS-NET map control voxel shell filtered to EmiliaQAQ, showing only her share of the same de_inferno map">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">02 — <span class="t-zh" lang="zh-CN">体素外壳 · 只看 EmiliaQAQ</span><span class="t-en" lang="en">Voxel shell · EmiliaQAQ only</span></span>
+                        <span class="t-zh" lang="zh-CN">筛选之后，只留下包含她的体素。</span>
+                        <span class="t-en" lang="en">The filter leaves just the voxels whose control set includes her.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 3 张，共 4 张 / Image 3 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/map-vertex-all.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 图权顶点染色（全部选手）：地图建筑表面被染成蓝、黄、绿三色控制区" data-alt-zh="CS-NET 图权顶点染色（全部选手）：地图建筑表面被染成蓝、黄、绿三色控制区" data-alt-en="CS-NET vertex-tint map control for all players, with map surfaces coloured blue, yellow and green">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">03 — <span class="t-zh" lang="zh-CN">顶点染色 · 全部选手</span><span class="t-en" lang="en">Vertex tint · all players</span></span>
+                        <span class="t-zh" lang="zh-CN">同一份图权数据直接染到地图顶点上：建筑保持不透明，颜色随表面铺开。</span>
+                        <span class="t-en" lang="en">The same map-control data dyes the map vertices directly: buildings stay opaque and colour follows the surfaces.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 4 张，共 4 张 / Image 4 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/map-vertex-player.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 图权顶点染色（仅 EmiliaQAQ）：地图上只剩 EmiliaQAQ 的控制区" data-alt-zh="CS-NET 图权顶点染色（仅 EmiliaQAQ）：地图上只剩 EmiliaQAQ 的控制区" data-alt-en="CS-NET vertex-tint map control filtered to EmiliaQAQ, leaving only her control area on the map">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">04 — <span class="t-zh" lang="zh-CN">顶点染色 · 只看 EmiliaQAQ</span><span class="t-en" lang="en">Vertex tint · EmiliaQAQ only</span></span>
+                        <span class="t-zh" lang="zh-CN">和上一张是同一时刻、同一份数据，只是换成按选手筛选。</span>
+                        <span class="t-en" lang="en">Same moment, same data as the previous image, filtered to one player.</span>
+                      </figcaption>
+                    </figure>
+                  </div>
+                </div>
+                <div class="gallery-rail">
+                  <div class="gallery-dots" role="group" aria-label="选择图片 / Choose image">
+                    <button class="gallery-dot" type="button" data-gallery-to="0" aria-label="第 1 张：体素外壳，全部选手 / Image 1: voxel shell, all players" aria-current="true"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="1" aria-label="第 2 张：体素外壳，只看 EmiliaQAQ / Image 2: voxel shell, EmiliaQAQ only"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="2" aria-label="第 3 张：顶点染色，全部选手 / Image 3: vertex tint, all players"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="3" aria-label="第 4 张：顶点染色，只看 EmiliaQAQ / Image 4: vertex tint, EmiliaQAQ only"><span></span></button>
+                  </div>
+                  <div class="gallery-nav">
+                    <span class="gallery-count" aria-live="polite"><b data-gallery-current>01</b><span aria-hidden="true"> / </span><span data-gallery-total>04</span></span>
+                    <button class="gallery-arrow" type="button" data-gallery-prev aria-label="上一张 / Previous image" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m9.75 3.5-4.5 4.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                    <button class="gallery-arrow" type="button" data-gallery-next aria-label="下一张 / Next image"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.25 3.5 4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  </div>
+                </div>
+                <p class="gallery-hint"><span class="t-zh" lang="zh-CN">左右滑动图片，或按 ← → 切换</span><span class="t-en" lang="en">Swipe left or right, or use ← → to change image</span></p>
+              </div>
+              <p class="reader-desc">
+                <span class="t-zh" lang="zh-CN">每隔 0.25 秒取一个检查点，把可行走区域标成仅 CT、仅 T 或双方共有，再叠到 3D 地图上。显示方式有两种：体素外壳和顶点染色；也可以只看某位选手控制的范围。</span>
+                <span class="t-en" lang="en">At 0.25-second checkpoints, walkable space is split into CT-only, T-only and shared, then drawn on the 3D map. Switch between voxel shell and vertex tint, or filter to one player.</span>
+              </p>
+              <ul class="tagrow" aria-label="图权图例 / Map control legend">
+                <li class="tag tag--ct"><span class="t-zh" lang="zh-CN">仅 CT</span><span class="t-en" lang="en">CT only</span></li>
+                <li class="tag tag--t"><span class="t-zh" lang="zh-CN">仅 T</span><span class="t-en" lang="en">T only</span></li>
+                <li class="tag tag--both"><span class="t-zh" lang="zh-CN">双方共有</span><span class="t-en" lang="en">Shared</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">按选手筛选</span><span class="t-en" lang="en">Filter by player</span></li>
+              </ul>
+            </article>
+
+            <article class="reader-panel" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" tabindex="0" hidden>
+              <div class="reader-gallery" data-gallery role="region" aria-roledescription="carousel" aria-label="AI 预测画面，共 4 张 / AI forecast images, 4 images" tabindex="0">
+                <div class="gallery-viewport">
+                  <div class="gallery-track">
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 1 张，共 4 张 / Image 1 of 4">
+                      <div class="screen-frame">
+                        <img src="assets/img/ai-overview.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET AI 预测总览：de_inferno 地图、CT 57% 对 T 43% 的回合胜率和选手五项概率表" data-alt-zh="CS-NET AI 预测总览：de_inferno 地图、CT 57% 对 T 43% 的回合胜率和选手五项概率表" data-alt-en="CS-NET AI forecast overview: de_inferno map with CT 57% to T 43% round win chance and a five-column player probability table">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">01 — <span class="t-zh" lang="zh-CN">预测总览</span><span class="t-en" lang="en">Forecast overview</span></span>
+                        <span class="t-zh" lang="zh-CN">回合胜率、每名选手的五项概率和 3D 场景都在同一屏；这一刻 CT 57%，T 43%。</span>
+                        <span class="t-en" lang="en">Round win chance, five probabilities per player and the 3D scene share one screen. At this second: CT 57%, T 43%.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 2 张，共 4 张 / Image 2 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/ai-duel.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET AI 对枪弧线：adeX 与 EmiliaQAQ 之间的红绿虚线，右侧表格显示对枪胜率 14% 和 86%" data-alt-zh="CS-NET AI 对枪弧线：adeX 与 EmiliaQAQ 之间的红绿虚线，右侧表格显示对枪胜率 14% 和 86%" data-alt-en="CS-NET AI duel arc: a red-and-green dashed arc between adeX and EmiliaQAQ, with a 14% versus 86% duel chance shown in the right-hand table">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">02 — <span class="t-zh" lang="zh-CN">AI 对枪</span><span class="t-en" lang="en">AI duel</span></span>
+                        <span class="t-zh" lang="zh-CN">死前 2 秒，一条弧线把 adeX 和 EmiliaQAQ 连起来；两边各按自己的胜率上色，这里是 14% 对 86%。</span>
+                        <span class="t-en" lang="en">Two seconds before the kill, an arced line joins adeX and EmiliaQAQ. Each side is coloured by its win chance — 14% against 86% here.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 3 张，共 4 张 / Image 3 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/ai-win-curve.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 的 AI 回合胜率曲线：CT 胜率随回合时间波动，当前 25.2 秒为 58%" data-alt-zh="CS-NET 的 AI 回合胜率曲线：CT 胜率随回合时间波动，当前 25.2 秒为 58%" data-alt-en="CS-NET AI round win-chance curve showing CT win chance over time, currently 58% at 25.2 seconds">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">03 — <span class="t-zh" lang="zh-CN">回合胜率曲线</span><span class="t-en" lang="en">Round win chance</span></span>
+                        <span class="t-zh" lang="zh-CN">点开右栏的百分比，就能看到整回合的 CT 胜率如何变化；曲线上的每一点也能跳回当时。</span>
+                        <span class="t-en" lang="en">Click the percentage in the sidebar to see CT’s win chance over the full round; every point on the curve can jump you back to that moment.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 4 张，共 4 张 / Image 4 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/ai-player-curve.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 的选手概率曲线：EmiliaQAQ 的「下次击杀」概率随回合时间变化，图中标出了 55.8 秒的阵亡点" data-alt-zh="CS-NET 的选手概率曲线：EmiliaQAQ 的「下次击杀」概率随回合时间变化，图中标出了 55.8 秒的阵亡点" data-alt-en="CS-NET player probability curve for EmiliaQAQ’s next-kill chance over the round, with her 55.8 s death marker on the chart">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">04 — <span class="t-zh" lang="zh-CN">选手概率曲线</span><span class="t-en" lang="en">Player probability</span></span>
+                        <span class="t-zh" lang="zh-CN">点开 EmiliaQAQ 的「下次击杀」，整回合的预测曲线和 55.8 秒的阵亡点都在图上。</span>
+                        <span class="t-en" lang="en">Open EmiliaQAQ’s next-kill forecast: the full-round curve and her 55.8 s death marker are both on the chart.</span>
+                      </figcaption>
+                    </figure>
+                  </div>
+                </div>
+                <div class="gallery-rail">
+                  <div class="gallery-dots" role="group" aria-label="选择图片 / Choose image">
+                    <button class="gallery-dot" type="button" data-gallery-to="0" aria-label="第 1 张：预测总览 / Image 1: forecast overview" aria-current="true"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="1" aria-label="第 2 张：AI 对枪 / Image 2: AI duel"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="2" aria-label="第 3 张：回合胜率曲线 / Image 3: round win chance curve"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="3" aria-label="第 4 张：选手概率曲线 / Image 4: player probability curve"><span></span></button>
+                  </div>
+                  <div class="gallery-nav">
+                    <span class="gallery-count" aria-live="polite"><b data-gallery-current>01</b><span aria-hidden="true"> / </span><span data-gallery-total>04</span></span>
+                    <button class="gallery-arrow" type="button" data-gallery-prev aria-label="上一张 / Previous image" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m9.75 3.5-4.5 4.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                    <button class="gallery-arrow" type="button" data-gallery-next aria-label="下一张 / Next image"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.25 3.5 4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  </div>
+                </div>
+                <p class="gallery-hint"><span class="t-zh" lang="zh-CN">左右滑动图片，或按 ← → 切换</span><span class="t-en" lang="en">Swipe left or right, or use ← → to change image</span></p>
+              </div>
+              <p class="reader-desc">
+                <span class="t-zh" lang="zh-CN">回合胜率随着时间轴实时更新；每名选手有存活、可击杀、下次击杀、下次被击杀、对枪五项概率。这些数字经过校准，只说明概率，不替比赛下定论。</span>
+                <span class="t-en" lang="en">Round win chance moves along the timeline. Every player has five probabilities: alive, can kill, next kill, next death and duel. They are calibrated probabilities, not a claim of certainty.</span>
+              </p>
+              <ul class="tagrow" aria-label="AI 预测能力 / AI forecast features">
+                <li class="tag"><span class="t-zh" lang="zh-CN">回合胜率</span><span class="t-en" lang="en">Round win chance</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">五项指标</span><span class="t-en" lang="en">Five player heads</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">AI 对枪</span><span class="t-en" lang="en">AI duels</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">校准后的概率</span><span class="t-en" lang="en">Calibrated</span></li>
+              </ul>
+            </article>
+
+            <article class="reader-panel" id="panel-player" role="tabpanel" aria-labelledby="tab-player" tabindex="0" hidden>
+              <div class="reader-gallery" data-gallery role="region" aria-roledescription="carousel" aria-label="玩家档案画面，共 4 张 / Player profile images, 4 images" tabindex="0">
+                <div class="gallery-viewport">
+                  <div class="gallery-track">
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 1 张，共 4 张 / Image 1 of 4">
+                      <div class="screen-frame">
+                        <img src="assets/img/player-trad.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 玩家档案 shadiy 的传统数据：评分 1.78、KAST 83.3%、ADR 124.7、K/D 1.83" data-alt-zh="CS-NET 玩家档案 shadiy 的传统数据：评分 1.78、KAST 83.3%、ADR 124.7、K/D 1.83" data-alt-en="CS-NET player profile for shadiy, traditional stats: rating 1.78, KAST 83.3%, ADR 124.7 and K/D 1.83">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">01 — <span class="t-zh" lang="zh-CN">传统数据</span><span class="t-en" lang="en">Traditional stats</span></span>
+                        <span class="t-zh" lang="zh-CN">评分、KAST、ADR、K/D 和影响力并排；往下是首杀、残局和 CT / T 分边表现。</span>
+                        <span class="t-en" lang="en">Rating, KAST, ADR, K/D and Impact sit together; openers, clutches and CT / T splits follow below.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 2 张，共 4 张 / Image 2 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/player-ai.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 玩家档案 shadiy 的 AI 数据：击杀影响力 +9.4%、回合影响力 +3.7%、对枪评分 +14.9%" data-alt-zh="CS-NET 玩家档案 shadiy 的 AI 数据：击杀影响力 +9.4%、回合影响力 +3.7%、对枪评分 +14.9%" data-alt-en="CS-NET player profile for shadiy, AI stats: +9.4% kill impact, +3.7% round impact and +14.9% duel score">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">02 — <span class="t-zh" lang="zh-CN">AI 数据</span><span class="t-en" lang="en">AI stats</span></span>
+                        <span class="t-zh" lang="zh-CN">同一个档案切到 AI 页签，击杀影响力、回合影响力、死亡风险、击杀率和对枪评分一屏看完。</span>
+                        <span class="t-en" lang="en">The same profile’s AI tab shows kill impact, round impact, death risk, kill rate and duel score at a glance.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 3 张，共 4 张 / Image 3 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/player-history.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 玩家档案的每场明细：单场统计、用过的名字、地图分布和比赛记录" data-alt-zh="CS-NET 玩家档案的每场明细：单场统计、用过的名字、地图分布和比赛记录" data-alt-en="CS-NET player profile detail: per-match stats, used names, map breakdown and match records">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">03 — <span class="t-zh" lang="zh-CN">每场明细</span><span class="t-en" lang="en">Per-match detail</span></span>
+                        <span class="t-zh" lang="zh-CN">单场统计、用过的名字、地图分布和比赛记录，都收在同一份档案里。</span>
+                        <span class="t-en" lang="en">Per-match stats, used names, map breakdown and match records all sit in the same profile.</span>
+                      </figcaption>
+                    </figure>
+                    <figure class="gallery-slide" role="group" aria-roledescription="slide" aria-label="第 4 张，共 4 张 / Image 4 of 4" aria-hidden="true" inert>
+                      <div class="screen-frame">
+                        <img src="assets/img/player-index.webp" width="1414" height="844" loading="lazy" decoding="async" alt="CS-NET 的玩家索引：十名选手的卡片，包含 shadiy、Bloody、westmelon 等及各自的 K/D、ADR 和胜率" data-alt-zh="CS-NET 的玩家索引：十名选手的卡片，包含 shadiy、Bloody、westmelon 等及各自的 K/D、ADR 和胜率" data-alt-en="CS-NET player index: ten player cards including shadiy, Bloody and westmelon with K/D, ADR and win rate">
+                      </div>
+                      <figcaption class="screen-caption">
+                        <span class="gallery-caption-tag">04 — <span class="t-zh" lang="zh-CN">玩家索引</span><span class="t-en" lang="en">Player index</span></span>
+                        <span class="t-zh" lang="zh-CN">库里的十名选手按 SteamID 归档，各自汇总场次、K/D、ADR 和胜率。</span>
+                        <span class="t-en" lang="en">Ten players in the library, grouped by SteamID, each with matches, K/D, ADR and win rate.</span>
+                      </figcaption>
+                    </figure>
+                  </div>
+                </div>
+                <div class="gallery-rail">
+                  <div class="gallery-dots" role="group" aria-label="选择图片 / Choose image">
+                    <button class="gallery-dot" type="button" data-gallery-to="0" aria-label="第 1 张：传统数据 / Image 1: traditional stats" aria-current="true"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="1" aria-label="第 2 张：AI 数据 / Image 2: AI stats"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="2" aria-label="第 3 张：每场明细 / Image 3: per-match detail"><span></span></button>
+                    <button class="gallery-dot" type="button" data-gallery-to="3" aria-label="第 4 张：玩家索引 / Image 4: player index"><span></span></button>
+                  </div>
+                  <div class="gallery-nav">
+                    <span class="gallery-count" aria-live="polite"><b data-gallery-current>01</b><span aria-hidden="true"> / </span><span data-gallery-total>04</span></span>
+                    <button class="gallery-arrow" type="button" data-gallery-prev aria-label="上一张 / Previous image" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m9.75 3.5-4.5 4.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                    <button class="gallery-arrow" type="button" data-gallery-next aria-label="下一张 / Next image"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.25 3.5 4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  </div>
+                </div>
+                <p class="gallery-hint"><span class="t-zh" lang="zh-CN">左右滑动图片，或按 ← → 切换</span><span class="t-en" lang="en">Swipe left or right, or use ← → to change image</span></p>
+              </div>
+              <p class="reader-desc">
+                <span class="t-zh" lang="zh-CN">从一次击杀、一场比赛的统计，再到这名选手在库里的每场 demo。传统数据和 AI 数据并排展示；关注认的是 SteamID，不是游戏内昵称，改名也认得出同一个人。</span>
+                <span class="t-en" lang="en">From one kill to full-match stats, then every demo that player appears in. Traditional and AI data sit side by side, and Watch follows the SteamID — not the in-game name.</span>
+              </p>
+              <ul class="tagrow" aria-label="玩家档案指标 / Player profile metrics">
+                <li class="tag">K/D</li>
+                <li class="tag">ADR</li>
+                <li class="tag">KAST</li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">首杀率</span><span class="t-en" lang="en">First-kill rate</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">残局胜率</span><span class="t-en" lang="en">Clutch rate</span></li>
+                <li class="tag"><span class="t-zh" lang="zh-CN">CT / T 分边</span><span class="t-en" lang="en">CT / T split</span></li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="space" id="space" aria-labelledby="space-title">
+      <div class="wrap">
+        <div class="space-intro">
+          <h2 class="space-title display" id="space-title">
+            <span class="t-zh" lang="zh-CN">墙会挡住视线。<br>烟也会。</span>
+            <span class="t-en" lang="en">Walls are walls.<br>Smoke is smoke.</span>
+          </h2>
+          <p class="space-lede">
+            <span class="t-zh" lang="zh-CN">「看不看得见」不是一个开关，而是一道几何题。<span class="nowrap">CS-NET</span> 用地图三角面、碰撞盒、眼睛位置和烟雾体素，实时计算谁能看见谁。</span>
+            <span class="t-en" lang="en">“Can I see them?” is not a switch. It is a geometry problem. From world triangles, hitboxes, eye positions and smoke voxels, <span class="nowrap">CS-NET</span> works out who can see whom in real time.</span>
+          </p>
+        </div>
+
+        <figure class="space-figure">
+          <div class="screen-frame screen-frame--light">
+            <img src="assets/img/layers.webp" width="1414" height="844" loading="lazy" decoding="async"
+                 alt="CS-NET 的显示图层面板：轨迹、烟、火、武器、X 光与可见性等 20 个开关"
+                 data-alt-zh="CS-NET 的显示图层面板：轨迹、烟、火、武器、X 光与可见性等 20 个开关"
+                 data-alt-en="CS-NET display-layers panel: 20 switches for trails, smoke, fire, weapons, X-ray and visibility">
+          </div>
+          <figcaption class="space-caption">
+            <span class="shot-caption-index">FIG. 03</span>
+            <span class="t-zh" lang="zh-CN">显示图层面板 · 20 个开关，全在同一张 3D 场景里</span>
+            <span class="t-en" lang="en">Display layers · 20 switches, one 3D scene</span>
+          </figcaption>
+        </figure>
+
+        <div class="space-points">
+          <article class="space-point">
+            <span class="point-tag"><span class="t-zh" lang="zh-CN">几何可见性</span><span class="t-en" lang="en">Visibility</span></span>
+            <h3><span class="t-zh" lang="zh-CN">能不能看见，由几何决定。</span><span class="t-en" lang="en">See the geometry, not a guess.</span></h3>
+            <p><span class="t-zh" lang="zh-CN">视线从眼睛出发，朝目标碰撞盒上的多个采样点连成射线；再结合视锥、地图三角面和烟雾体素，实时判断是否被挡住。</span><span class="t-en" lang="en">A sightline starts at the eye and samples the target’s hitbox. View frustum, world triangles and smoke voxels all take part. The answer is computed, not pre-set.</span></p>
+          </article>
+          <article class="space-point">
+            <span class="point-tag"><span class="t-zh" lang="zh-CN">选手 X 光</span><span class="t-en" lang="en">Player X-ray</span></span>
+            <h3><span class="t-zh" lang="zh-CN">隔着墙，也还看得见。</span><span class="t-en" lang="en">A player behind a wall is still on screen.</span></h3>
+            <p><span class="t-zh" lang="zh-CN">被墙挡住的选手会显示为半透明轮廓。遮挡判断从当前镜头的位置出发，而不是从被观察者的眼睛出发。</span><span class="t-en" lang="en">Blocked players are drawn as ghost silhouettes. The test starts at the current camera, not at the tested player’s eyes.</span></p>
+          </article>
+          <article class="space-point">
+            <span class="point-tag"><span class="t-zh" lang="zh-CN">烟雾与火焰</span><span class="t-en" lang="en">Smoke &amp; fire</span></span>
+            <h3><span class="t-zh" lang="zh-CN">体积，不是贴图。</span><span class="t-en" lang="en">Volumes, not sprites.</span></h3>
+            <p><span class="t-zh" lang="zh-CN">烟雾用体素重建，火焰用格子重建；它们的形状、位置和遮挡关系都来自对局数据。</span><span class="t-en" lang="en">Smoke is rebuilt as voxels, fire as cells. Their shape, position and occlusion come from the match data itself.</span></p>
+          </article>
+          <article class="space-point">
+            <span class="point-tag"><span class="t-zh" lang="zh-CN">第一人称</span><span class="t-en" lang="en">First person</span></span>
+            <h3><span class="t-zh" lang="zh-CN">把镜头交给选手。</span><span class="t-en" lang="en">Hand the camera to a player.</span></h3>
+            <p><span class="t-zh" lang="zh-CN">切到任意选手的第一人称视角，也可以让镜头跟着某位选手移动；退出后会回到原来的观察位置。</span><span class="t-en" lang="en">Step into any player’s eyes or let the camera follow them. Step out and you are back where you were.</span></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="data" id="data" aria-labelledby="data-title">
+      <div class="wrap data-grid">
+        <div class="data-copy">
+          <h2 class="data-title display" id="data-title">
+            <span class="t-zh" lang="zh-CN">从一场比赛，<br>看清一名选手。</span>
+            <span class="t-en" lang="en">A match is a story.<br>A profile is a trajectory.</span>
+          </h2>
+          <p class="data-lede">
+            <span class="t-zh" lang="zh-CN">在一场比赛里，回合、对位、经济都能逐项展开；把同一名选手在 demo 库里的比赛连起来看，又能看到他的长期表现。档案按 SteamID 汇总，改昵称也认得出同一个人。</span>
+            <span class="t-en" lang="en">Open up rounds, matchups and economy for one game, then put the same player back across every demo in your library. Profiles are grouped by SteamID, so a name change does not lose the person.</span>
+          </p>
+          <dl class="data-facts">
+            <div class="data-fact">
+              <dt><span class="t-zh" lang="zh-CN">对位</span><span class="t-en" lang="en">Matchups</span></dt>
+              <dd><span class="t-zh" lang="zh-CN">一张表看清谁对谁占优：全部击杀、首杀、AWP 击杀都能分别查看。行和列交叉的位置，就是答案。</span><span class="t-en" lang="en">One table for who beats whom: all kills, first kills, AWP kills. Rows meet columns — no guesswork.</span></dd>
+            </div>
+            <div class="data-fact">
+              <dt><span class="t-zh" lang="zh-CN">经济</span><span class="t-en" lang="en">Economy</span></dt>
+              <dd><span class="t-zh" lang="zh-CN">每个回合的装备价值都分了档，也标在时间线上。强起、Eco 和长枪局，要放回整场比赛里看。</span><span class="t-en" lang="en">Round equipment values get an economy class and a timeline. Force buys, saves and full-buys read in context.</span></dd>
+            </div>
+            <div class="data-fact">
+              <dt><span class="t-zh" lang="zh-CN">玩家档案</span><span class="t-en" lang="en">Profile</span></dt>
+              <dd><span class="t-zh" lang="zh-CN">传统数据与 AI 数据并排展示：K/D、ADR、KAST、首杀率、残局胜率，以及 CT / T 分边表现。</span><span class="t-en" lang="en">Traditional and AI tabs side by side: K/D, ADR, KAST, first-kill rate, clutch rate and CT / T splits.</span></dd>
+            </div>
+            <div class="data-fact">
+              <dt><span class="t-zh" lang="zh-CN">分享</span><span class="t-en" lang="en">Share</span></dt>
+              <dd><span class="t-zh" lang="zh-CN">比赛统计或玩家档案，一键导出带 logo 和项目地址的 PNG。</span><span class="t-en" lang="en">Export match stats or a player profile as a PNG with the logo and project link.</span></dd>
+            </div>
+          </dl>
+        </div>
+
+        <figure class="data-figure">
+          <div class="screen-frame screen-frame--light">
+            <img src="assets/img/matchups.webp" width="1440" height="1000" loading="lazy" decoding="async"
+                 alt="CS-NET 比赛统计的对位矩阵：每一格是行方与列方的击杀比"
+                 data-alt-zh="CS-NET 比赛统计的对位矩阵：每一格是行方与列方的击杀比"
+                 data-alt-en="CS-NET head-to-head kill matrix: each cell shows kills by row player versus column player">
+          </div>
+          <figcaption class="screen-caption">
+            <span class="shot-caption-index">FIG. 04</span>
+            <span class="t-zh" lang="zh-CN">实际界面 · 击杀对位（全部击杀 / 首杀 / AWP 击杀）</span>
+            <span class="t-en" lang="en">Actual UI · head-to-head kills (all / first kills / AWP)</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="local" id="local" aria-labelledby="local-title">
+      <div class="wrap">
+        <div class="local-grid">
+          <div class="local-copy">
+            <p class="local-kicker"><span class="t-zh" lang="zh-CN">本地优先</span><span class="t-en" lang="en">Local-first</span></p>
+            <h2 class="local-title display" id="local-title">
+              <span class="t-zh" lang="zh-CN">你的 demo，<br>留在你的电脑。</span>
+              <span class="t-en" lang="en">Your demo,<br>your machine.</span>
+            </h2>
+            <p class="local-lede">
+              <span class="t-zh" lang="zh-CN">整个分析流程都在本机完成。库就是一个文件夹：设置、SQLite 数据库、回放缓存和 AI 结果都在里面。想备份，整个复制走；升级程序，也不会动它。</span>
+              <span class="t-en" lang="en">The whole pipeline runs on your computer. A library is just a folder: settings, SQLite database, replay caches and AI results live inside. Copy it to back it up; replace the app without touching it.</span>
+            </p>
+            <ul class="local-points">
+              <li>
+                <h3><span class="t-zh" lang="zh-CN">没有账号，没有云端分析。</span><span class="t-en" lang="en">No account. No remote analysis.</span></h3>
+                <p><span class="t-zh" lang="zh-CN">工作台就在本机运行，demo 不需要上传到任何第三方。</span><span class="t-en" lang="en">The workspace is served on localhost; demos never leave for a third party.</span></p>
+              </li>
+              <li>
+                <h3><span class="t-zh" lang="zh-CN">库可以整个搬走。</span><span class="t-en" lang="en">A library you can move.</span></h3>
+                <p><span class="t-zh" lang="zh-CN">配置、library.db、csz、ai、stats、thumbs 都在同一个目录。</span><span class="t-en" lang="en">config, library.db, csz, ai, stats and thumbs live in one directory.</span></p>
+              </li>
+              <li>
+                <h3><span class="t-zh" lang="zh-CN">后台把杂活做完。</span><span class="t-en" lang="en">The background does the chores.</span></h3>
+                <p><span class="t-zh" lang="zh-CN">监听文件夹，或上传 .dem / 5E zip；后台会提取 .csz，并把图权、统计和 AI 结果缓存好。</span><span class="t-en" lang="en">Watch folders or upload .dem / 5E zips. The worker extracts .csz and caches map control, stats and AI analysis.</span></p>
+              </li>
+              <li>
+                <h3><span class="t-zh" lang="zh-CN">源码开放，界面中英双语。</span><span class="t-en" lang="en">Open code. Two languages.</span></h3>
+                <p><span class="t-zh" lang="zh-CN">源码采用 MIT 许可，界面支持中英文。</span><span class="t-en" lang="en">MIT-licensed source; the app speaks Chinese and English.</span></p>
+              </li>
+            </ul>
+          </div>
+
+          <div class="local-media">
+            <figure class="local-shot">
+              <div class="screen-frame screen-frame--light">
+                <div class="shot-crop">
+                  <img src="assets/img/library.webp" width="1440" height="950" loading="lazy" decoding="async"
+                       alt="CS-NET 的 Demo 库页面：上传、扫描、筛选与比赛列表"
+                       data-alt-zh="CS-NET 的 Demo 库页面：上传、扫描、筛选与比赛列表"
+                       data-alt-en="CS-NET demo library page with upload, scan, filters and the match list">
+                </div>
+              </div>
+              <figcaption class="screen-caption">
+                <span class="t-zh" lang="zh-CN">实际界面 · Demo 库</span>
+                <span class="t-en" lang="en">Actual UI · demo library</span>
+              </figcaption>
+            </figure>
+            <aside class="library-card" aria-label="库文件夹结构 / Library folder structure">
+              <div class="library-card-head">
+                <span class="library-card-label">LIBRARY</span>
+                <span class="t-zh" lang="zh-CN">库 = 一个普通文件夹</span><span class="t-en" lang="en">A library is just a folder</span>
+              </div>
+              <pre class="file-tree"><span class="tree-root">my-library/</span>
+├─ config.json
+├─ library.db
+├─ csz/
+├─ ai/
+├─ stats/
+└─ thumbs/</pre>
+            </aside>
+          </div>
+        </div>
+
+        <ol class="local-flow" aria-label="本地数据流 / Local pipeline">
+          <li><span class="flow-step">01</span><strong>.dem / 5E zip</strong><span class="t-zh" lang="zh-CN">放进库里，或上传</span><span class="t-en" lang="en">Drop in or upload</span></li>
+          <li><span class="flow-step">02</span><strong>.csz</strong><span class="t-zh" lang="zh-CN">后台无损提取</span><span class="t-en" lang="en">Lossless extraction</span></li>
+          <li><span class="flow-step">03</span><strong><span class="t-zh" lang="zh-CN">本地缓存</span><span class="t-en" lang="en">Local caches</span></strong><span class="t-zh" lang="zh-CN">图权 · 统计 · AI</span><span class="t-en" lang="en">Control · stats · AI</span></li>
+          <li><span class="flow-step">04</span><strong><span class="t-zh" lang="zh-CN">3D 回放 · 玩家页</span><span class="t-en" lang="en">3D replay · profiles</span></strong><span class="t-zh" lang="zh-CN">直接可看</span><span class="t-en" lang="en">Ready to read</span></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="start" id="start" aria-labelledby="start-title">
+      <div class="wrap start-grid">
+        <div class="start-copy">
+          <h2 class="start-title display" id="start-title">
+            <span class="t-zh" lang="zh-CN">下一回合，<br>从这一帧开始。</span>
+            <span class="t-en" lang="en">The next round<br>starts at this frame.</span>
+          </h2>
+          <p class="start-lede">
+            <span class="t-zh" lang="zh-CN">下载 Windows x64 压缩包，或者从源码运行。库和 demo 始终留在你的电脑上。</span>
+            <span class="t-en" lang="en">Download a Windows x64 bundle, or run from source. Your library and demos stay where you put them.</span>
+          </p>
+        </div>
+
+        <div class="start-actions">
+          <div class="start-buttons">
+            <a class="btn btn-ink btn-large" href="https://github.com/Gary2005/cs-net/releases/latest" target="_blank" rel="noopener noreferrer">
+              <span class="t-zh" lang="zh-CN">下载 Windows 版</span><span class="t-en" lang="en">Download for Windows</span>
+              <span class="ext" aria-hidden="true">↗</span>
+            </a>
+            <span class="t-zh" lang="zh-CN"><a class="text-link" href="https://github.com/Gary2005/cs-net/blob/main/README_CN.md" target="_blank" rel="noopener noreferrer">阅读中文 README <span aria-hidden="true">↗</span></a></span>
+            <span class="t-en" lang="en"><a class="text-link" href="https://github.com/Gary2005/cs-net/blob/main/README.md" target="_blank" rel="noopener noreferrer">Read the setup guide <span aria-hidden="true">↗</span></a></span>
+          </div>
+
+          <div class="clone-box">
+            <div class="clone-label"><span class="t-zh" lang="zh-CN">或从源码开始</span><span class="t-en" lang="en">Or run from source</span></div>
+            <div class="clone-line">
+              <code>git clone https://github.com/Gary2005/cs-net.git</code>
+              <button class="copy-btn" type="button" data-copy="git clone https://github.com/Gary2005/cs-net.git" aria-label="复制命令 / Copy command">
+                <span class="copy-default"><span class="t-zh" lang="zh-CN">复制</span><span class="t-en" lang="en">Copy</span></span>
+                <span class="copy-done"><span class="t-zh" lang="zh-CN">已复制</span><span class="t-en" lang="en">Copied</span></span>
+              </button>
+            </div>
+            <p class="clone-note"><span class="t-zh" lang="zh-CN">依赖、地图和模型权重的准备步骤，都写在 README 里。</span><span class="t-en" lang="en">Dependencies, maps and weights are covered in the README.</span></p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-top">
+      <div class="footer-brand">
+        <img src="assets/img/logo-light.svg" width="88" height="68" alt="CS-NET">
+        <p class="footer-tagline">
+          <span class="t-zh" lang="zh-CN">回合结束，复盘开始。</span>
+          <span class="t-en" lang="en">For the rounds after the round.</span>
+        </p>
+      </div>
+
+      <div class="footer-links">
+        <div class="footer-col">
+          <h2 class="footer-heading"><span class="t-zh" lang="zh-CN">项目</span><span class="t-en" lang="en">Project</span></h2>
+          <a href="https://github.com/Gary2005/cs-net" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/Gary2005/cs-net/releases" target="_blank" rel="noopener noreferrer">Releases <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/Gary2005/cs-net/blob/main/README_CN.md" target="_blank" rel="noopener noreferrer">README · 中文</a>
+          <a href="https://github.com/Gary2005/cs-net/blob/main/README.md" target="_blank" rel="noopener noreferrer">README · English</a>
+        </div>
+        <div class="footer-col">
+          <h2 class="footer-heading"><span class="t-zh" lang="zh-CN">本页导航</span><span class="t-en" lang="en">This page</span></h2>
+          <a href="#reader"><span class="t-zh" lang="zh-CN">四种视角</span><span class="t-en" lang="en">Four views</span></a>
+          <a href="#space"><span class="t-zh" lang="zh-CN">空间</span><span class="t-en" lang="en">3D space</span></a>
+          <a href="#data"><span class="t-zh" lang="zh-CN">数据</span><span class="t-en" lang="en">Stats</span></a>
+          <a href="#start"><span class="t-zh" lang="zh-CN">开始</span><span class="t-en" lang="en">Start</span></a>
+        </div>
+      </div>
+    </div>
+
+    <div class="wrap footer-bottom">
+      <p>© 2026 Gary2005 · CS-NET</p>
+      <p>
+        <span class="t-zh" lang="zh-CN">代码采用 MIT 许可。Counter-Strike 2 及相关游戏内容归 Valve Corporation 所有；本项目不是 Valve 官方产品。</span>
+        <span class="t-en" lang="en">Code under the MIT license. Counter-Strike 2 and related game content belong to Valve Corporation. This is not an official Valve product.</span>
+      </p>
+    </div>
+  </footer>
+
+  <script src="assets/js/site.js" defer></script>
+</body>
+</html>
