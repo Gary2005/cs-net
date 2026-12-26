@@ -49,6 +49,10 @@ def create_app(maps_dir: Optional[Path] = None, *, start_background: bool = True
         stale = db.reset_stale_extracting()
         if stale:
             print(f"[cs-net] 上次中断了 {len(stale)} 个提取任务，已重新标记为待入库：{stale}")
+        # 提取并发数是库自己的设置。即使调用方只要路由（START_BACKGROUND=False），
+        # 也先把它读进 manager；这样测试和真实启动看到的都是同一个值，start() 时
+        # 就会按这个数量派 worker。
+        jobs.manager.set_workers(config.Config().extract_workers())
 
     from .library_api import bp as libraries_bp
 

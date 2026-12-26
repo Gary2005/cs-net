@@ -34,6 +34,11 @@ The ready queue is no longer FIFO: it is a small list ordered by
 ``(-priority, seq)``.  Priority is per manager (the UI calls these queues), and
 the API's reorder endpoint rewrites a dense priority range from a complete
 ordered list of the queue's pending jobs.
+
+The worker count can also change while the manager is running (the library's
+「提取并发数」 setting).  :meth:`JobManager.set_workers` starts extra workers
+without dropping the queue; lowering the value only stops new jobs from being
+dispatched once the in-flight count falls below the new cap.
 """
 
 from __future__ import annotations
@@ -206,6 +211,7 @@ class JobManager:
     """Fixed-size worker pool with a priority queue and a bounded history."""
 
     def __init__(self, workers: int = 1) -> None:
+        #: 同时允许运行的任务数上限。减少时不会打断已经在跑的任务；见 set_workers。
         self._workers = max(1, int(workers))
         self._lock = threading.Lock()
         self._queue: list[tuple[Job, Callable[[Job], Any]]] = []
@@ -234,10 +240,52 @@ class JobManager:
             if self._threads:
                 return
             self._stopping = False
-            for i in range(self._workers):
-                t = threading.Thread(target=self._loop, name=f"job-worker-{i}", daemon=True)
-                t.start()
-                self._threads.append(t)
+            self._spawn_workers_locked()
+
+    def set_workers(self, workers: int) -> int:
+        """Change how many jobs may run at the same time, without a restart.
+
+        The manager used to bake ``workers`` into a fixed pool at construction.
+        The extraction concurrency setting needs to move at runtime, and doing
+        that by recreating the manager would lose queued / paused jobs.
+
+        Increasing starts the missing worker threads right away.  Decreasing
+        does not interrupt work that is already running: those jobs finish (or
+        hit their own pause/cancel checkpoints), and only then does the lower
+        cap apply to the next queued job.  Extra threads stay alive as sleepers
+        so raising the value again is instant; the ``_running < _workers`` test
+        in :meth:`_loop` is the real limit.
+        """
+        workers = max(1, int(workers))
+        with self._lock:
+            self._workers = workers
+            if self._threads and not self._stopping:
+                self._spawn_workers_locked()
+        self._wake.set()
+        return workers
+
+    @property
+    def workers(self) -> int:
+        with self._lock:
+            return self._workers
+
+    def _spawn_workers_locked(self) -> None:
+        """Top the live threads up to the current concurrency cap.
+
+        Caller holds ``_lock`` (or is in ``start`` before any worker exists).
+        An old, stopping worker can still be alive for a moment after ``stop``;
+        pruning those here keeps a later ``start`` from counting them against
+        the new pool.
+        """
+        self._threads = [t for t in self._threads if t.is_alive()]
+        while len(self._threads) < self._workers:
+            t = threading.Thread(
+                target=self._loop,
+                name=f"job-worker-{len(self._threads)}",
+                daemon=True,
+            )
+            t.start()
+            self._threads.append(t)
 
     def stop(self, timeout: float = 3.0) -> None:
         """Ask the workers to exit and wait briefly for them.
@@ -519,7 +567,11 @@ class JobManager:
         while not self._stopping:
             item: Optional[tuple[Job, Callable[[Job], Any]]] = None
             with self._lock:
-                if self._queue:
+                # ``_running`` counts jobs that have been popped but not yet
+                # reached a terminal / paused state.  Multiple workers share it,
+                # so a lowered cap takes effect for every next dispatch, not
+                # just for one thread.
+                if self._queue and self._running < self._workers:
                     item = self._pick_locked()
                     if item is not None:
                         job, _fn = item

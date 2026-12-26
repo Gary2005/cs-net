@@ -885,7 +885,7 @@ def api_config_put():
     allowed = {
         "watched_players", "sampling", "auto_extract", "auto_ai", "auto_map_control", "copy_demo",
         "make_thumbnails", "watch_enabled", "watch_interval_sec",
-        "fetch_avatars", "avatar_ttl_days",
+        "fetch_avatars", "avatar_ttl_days", "extract_workers",
     }
     patch = {k: v for k, v in body.items() if k in allowed}
     if "watched_players" in patch:
@@ -916,10 +916,31 @@ def api_config_put():
             patch["avatar_ttl_days"] = max(1, min(int(patch["avatar_ttl_days"]), 365))
         except (TypeError, ValueError):
             return _bad("avatar_ttl_days 取值无效")
+    if "extract_workers" in patch:
+        raw = patch["extract_workers"]
+        try:
+            workers = int(raw)
+        except (TypeError, ValueError):
+            return _bad(
+                f"extract_workers 必须是 {config.EXTRACT_WORKERS_MIN}–"
+                f"{config.EXTRACT_WORKERS_MAX} 的整数"
+            )
+        if isinstance(raw, bool) or workers != raw or not (
+            config.EXTRACT_WORKERS_MIN <= workers <= config.EXTRACT_WORKERS_MAX
+        ):
+            return _bad(
+                f"extract_workers 必须是 {config.EXTRACT_WORKERS_MIN}–"
+                f"{config.EXTRACT_WORKERS_MAX} 的整数"
+            )
+        patch["extract_workers"] = workers
     if not patch:
         return _bad("没有可更新的字段")
     cfg = config.Config()
     cfg.update(patch)
+    if "extract_workers" in patch:
+        # 不用重启：调大立即补起 worker，调小会让正在跑的自然结束，之后才按
+        # 新上限派发。队列、暂停的 callable 和排序都留在原来的 manager 里。
+        jobs.manager.set_workers(patch["extract_workers"])
     watcher.watcher.poke()
     data = cfg.all()
     if "watched_players" in patch:

@@ -579,6 +579,19 @@ body {
 
 .row-inline { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
 
+/* 提取并发：说明在左，数字输入在右。不要做成整块可点 —— 输入框旁边还有滚轮/键盘。 */
+.worker-setting {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  margin: 2px 0 12px; padding: 11px 13px;
+  border: 1px solid rgba(56, 189, 248, 0.18); border-radius: 10px;
+  background: linear-gradient(120deg, rgba(56, 189, 248, 0.065), rgba(99, 102, 241, 0.05));
+}
+.worker-setting-copy { min-width: 0; }
+.worker-setting-title { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); cursor: pointer; }
+.worker-setting-note { margin-top: 4px; font-size: 11.5px; line-height: 1.65; color: var(--text-dim); }
+.worker-setting-control { flex: none; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+.worker-setting-control .input { width: 64px; padding: 6px 8px; text-align: center; font-family: var(--mono); font-weight: 600; color: var(--cyan-bright); }
+
 /* 删除确认 */
 
 .del-body { font-size: 12.5px; color: var(--text-dim); }

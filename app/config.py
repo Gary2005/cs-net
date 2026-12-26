@@ -319,6 +319,12 @@ def infer_source(*names: str) -> str:
 
 # ── defaults ─────────────────────────────────────────────────────────────────
 
+#: Bounds for the extraction queue concurrency setting.  The lower bound is
+#: the old behaviour; the upper bound is deliberately modest because every
+#: extraction is a separate Python process with its own decoded demo and caches.
+EXTRACT_WORKERS_MIN = 1
+EXTRACT_WORKERS_MAX = 8
+
 DEFAULTS: dict[str, Any] = {
     "watch_roots": [],          # [{path, depth, source, enabled, label}]
     "watch_enabled": True,
@@ -339,6 +345,8 @@ DEFAULTS: dict[str, Any] = {
     # the library self-contained, so the whole folder can be moved or shared.
     "copy_demo": False,
     "make_thumbnails": True,
+    # 主提取队列同时运行的任务数（设置页「提取并发数」）。1 是原来的一路排队；
+    # 调大能从多核并行中受益，但每个提取进程也要有自己的内存。
     "extract_workers": 1,
     # Steam avatars.  A demo carries SteamID64s, not pictures, so these are
     # fetched from steamcommunity.com (no API key, no login -- see app/avatars).
@@ -447,3 +455,11 @@ class Config:
         if mode == "interval":
             return f"每 {sampling.get('interval')} 秒"
         return "每个 tick"
+
+    def extract_workers(self) -> int:
+        """The validated extraction concurrency (also tolerates a hand-edited file)."""
+        try:
+            n = int(self.get("extract_workers", 1))
+        except (TypeError, ValueError):
+            n = EXTRACT_WORKERS_MIN
+        return max(EXTRACT_WORKERS_MIN, min(n, EXTRACT_WORKERS_MAX))

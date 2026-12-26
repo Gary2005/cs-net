@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.library">cs-net — Demo 库</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/lib-static/css/library.css?v=20261226a">
+<link rel="stylesheet" href="/lib-static/css/library.css?v=20261226b">
 <link rel="stylesheet" href="/lib-static/css/tokens.css?v=20261226a">
 </head>
 <body>
@@ -235,6 +235,18 @@
           </label>
         </div>
         <p class="sect-note"><span data-i18n="lib.settings.samplingNote">下蹲过渡约 200 ms（13 tick），降采样会把它丢掉。想看完整蹲起就不要降采样。</span></p>
+        <div class="worker-setting">
+          <div class="worker-setting-copy">
+            <label class="worker-setting-title" id="extract-workers-label" for="extract-workers"
+                   data-i18n="lib.settings.extractWorkers">提取并发数</label>
+            <p class="worker-setting-note" data-i18n="lib.settings.extractWorkersNote">同时最多运行几个提取任务（1–8）。保存后立即生效；调大通常能更快清空积压，但太多会互相抢 CPU 和内存。正在运行的任务不会被打断。只影响提取队列，AI 分析仍逐个进行。</p>
+          </div>
+          <div class="worker-setting-control">
+            <input id="extract-workers" class="input" type="number" min="1" max="8" step="1"
+                   inputmode="numeric" aria-labelledby="extract-workers-label">
+            <span data-i18n="lib.settings.extractWorkersUnit">路</span>
+          </div>
+        </div>
         <div class="row-inline">
           <label class="chk"><input type="checkbox" id="auto-extract"> <span data-i18n="lib.settings.autoExtract">发现新 demo 后自动提取</span></label>
           <label class="chk"><input type="checkbox" id="auto-ai"> <span data-i18n="lib.settings.autoAi">入库后自动运行 AI 分析</span></label>
@@ -353,6 +365,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="/lib-static/js/library.js?v=20261226a"></script>
+<script type="module" src="/lib-static/js/library.js?v=20261226b"></script>
 </body>
 </html>

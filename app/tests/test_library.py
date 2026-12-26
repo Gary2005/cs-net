@@ -648,6 +648,15 @@ def test_config_defaults() -> None:
 
         check("avatars are on by default", cfg.get("fetch_avatars") is True)
         eq("the default ttl is a week", cfg.get("avatar_ttl_days"), 7)
+        eq("the extraction queue starts with one worker", cfg.get("extract_workers"), 1)
+        eq("the concurrency helper reads it", cfg.extract_workers(), 1)
+        cfg.update({"extract_workers": 3})
+        eq("the concurrency helper reads a saved value", cfg.extract_workers(), 3)
+        cfg.update({"extract_workers": "hand-edited"})
+        eq("a hand-edited bad value falls back to one", cfg.extract_workers(), 1)
+        cfg.update({"extract_workers": 99})
+        eq("a hand-edited large value is capped",
+           cfg.extract_workers(), config.EXTRACT_WORKERS_MAX)
 
         # Simulate a config.json written before the avatar keys existed.
         config.CONFIG_PATH.write_text(
@@ -1108,6 +1117,62 @@ def test_job_control() -> None:
         manager.stop(timeout=2.0)
 
 
+def test_job_concurrency() -> None:
+    """Changing workers at runtime changes how many jobs may run at once.
+
+    The setting used to be a constructor argument (``workers=1``).  A config
+    change has to reach the live manager without dropping its queue: raising
+    must start another queued job, while lowering must let the already running
+    jobs finish and only then dispatch under the smaller cap.
+    """
+    print("\njob concurrency: change workers while running")
+    from app import jobs
+
+    manager = jobs.JobManager(workers=1)
+    gates = [threading.Event() for _ in range(3)]
+
+    def hold(gate):
+        return lambda job: gate.wait(timeout=10.0)
+
+    try:
+        manager.start()
+        a = manager.submit("x", "a", hold(gates[0]))
+        eq("the only worker takes the first job", _wait_job(a, ("running",)), "running")
+        b = manager.submit("x", "b", hold(gates[1]))
+        c = manager.submit("x", "c", lambda job: None)
+        time.sleep(0.05)
+        eq("with one worker the next job stays queued", b.state, "queued")
+        eq("running count is one", manager.running_count(), 1)
+
+        eq("set_workers returns the applied value", manager.set_workers(2), 2)
+        eq("raising the limit immediately starts the queued job",
+           _wait_job(b, ("running",)), "running")
+        time.sleep(0.05)
+        eq("but still no more than two jobs start", c.state, "queued")
+        eq("two jobs are really running together", manager.running_count(), 2)
+
+        manager.set_workers(1)
+        gates[0].set()
+        eq("an in-flight job is not interrupted by lowering the limit",
+           _wait_job(a, ("done",)), "done")
+        time.sleep(0.12)
+        eq("the other in-flight job keeps running", b.state, "running")
+        eq("no next job is dispatched above the new cap", c.state, "queued")
+        gates[1].set()
+        eq("once enough in-flight work ends the queued job runs",
+           _wait_job(c, ("done",)), "done")
+
+        eq("the manager reports its configured concurrency", manager.workers, 1)
+        eq("a worker set after a drop can be raised again", manager.set_workers(2), 2)
+        d = manager.submit("x", "d", hold(gates[2]))
+        eq("the raised worker is live", _wait_job(d, ("running",)), "running")
+        eq("the manager exposes the new limit", manager.workers, 2)
+    finally:
+        for gate in gates:
+            gate.set()
+        manager.stop(timeout=2.0)
+
+
 def main() -> int:
     test_source_inference()
     test_team_grouping()
@@ -1128,6 +1193,7 @@ def main() -> int:
     test_stop_drops_queued_jobs()
     test_duplicate_extraction_guard()
     test_job_control()
+    test_job_concurrency()
     print(f"\n{_passed} passed, {len(_failed)} failed")
     if _failed:
         for name in _failed:

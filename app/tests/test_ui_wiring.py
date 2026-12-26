@@ -1206,6 +1206,34 @@ def test_ai_prewarm_wiring() -> None:
     check("a disabled glass button looks disabled", ".btn-glass:disabled" in css)
 
 
+def test_extract_workers_wiring() -> None:
+    """The extraction-concurrency field is present, loaded, saved and styled."""
+    print("\nextraction concurrency setting wiring")
+    html = LIB_HTML.read_text(encoding="utf-8")
+    js = strip_js_comments(LIB_JS.read_text(encoding="utf-8"))
+    css = LIB_CSS.read_text(encoding="utf-8")
+    i18n = I18N_LIB.read_text(encoding="utf-8")
+
+    check("the settings modal has the workers input", 'id="extract-workers"' in html)
+    check("the input is bounded 1..8",
+          'id="extract-workers"' in html and 'min="1"' in html
+          and 'max="8"' in html and 'step="1"' in html)
+    check("the label is wired for accessibility",
+          'for="extract-workers"' in html and 'aria-labelledby="extract-workers-label"' in html)
+    check("library.js loads the saved value", "CFG.extract_workers ?? 1" in js)
+    check("library.js sends the number back",
+          "extract_workers: Number($('extract-workers').value)" in js)
+    check("the Chinese copy exists", "'lib.settings.extractWorkers'" in i18n
+          and "提取并发数" in i18n)
+    check("the English copy exists", "'lib.settings.extractWorkers': 'Extraction concurrency'" in i18n)
+    check("the note is translated", "lib.settings.extractWorkersNote" in i18n)
+    check("the control has its own styling",
+          ".worker-setting" in css and ".worker-setting-control" in css)
+    check("the setting defaults to one worker", "extract_workers" in config.DEFAULTS)
+    check("the max is bounded in config too",
+          config.EXTRACT_WORKERS_MIN == 1 and config.EXTRACT_WORKERS_MAX == 8)
+
+
 def test_map_control_wiring() -> None:
     """设置项 + 回放页图权 UI 的静态接线（运行效果见 test_map_control.mjs）。"""
     print("\nmap-control wiring")
@@ -1515,6 +1543,7 @@ def main() -> int:
     test_replay_stats_panel()
     test_replay_ai_overlay()
     test_ai_prewarm_wiring()
+    test_extract_workers_wiring()
     test_map_control_wiring()
     test_display_layers_wiring()
     test_one_click_analysis_wiring()

@@ -1993,6 +1993,7 @@ async function fillSettings() {
     $('auto-extract').checked = CFG.auto_extract !== false;
     $('auto-ai').checked = CFG.auto_ai !== false;
     $('auto-map-control').checked = CFG.auto_map_control !== false;
+    $('extract-workers').value = CFG.extract_workers ?? 1;
     $('copy-demo').checked = CFG.copy_demo === true;
     $('make-thumbnails').checked = CFG.make_thumbnails !== false;
     $('fetch-avatars').checked = CFG.fetch_avatars !== false;
@@ -2105,6 +2106,7 @@ async function saveSettings() {
       auto_extract: $('auto-extract').checked,
       auto_ai: $('auto-ai').checked,
       auto_map_control: $('auto-map-control').checked,
+      extract_workers: Number($('extract-workers').value),
       copy_demo: $('copy-demo').checked,
       make_thumbnails: $('make-thumbnails').checked,
       fetch_avatars: $('fetch-avatars').checked,

@@ -117,6 +117,8 @@ def _activate(opener: Callable[[str], dict[str, Any]], raw_path: Any):
     library.remember(info["root"])
     db.init_db()
     db.reset_stale_extracting()
+    # 新库的「提取并发数」从新库的 config.json 来，而不是继续沿用旧库的值。
+    jobs.manager.set_workers(config.Config().extract_workers())
     # 库刚打开，用户接下来几秒都在看库页面：趁这会儿把 AI 运行时装进进程。
     # 排在后台线程里，等两秒再开始，不耽误首屏（见 `app/preload.py`）。
     preload.start()

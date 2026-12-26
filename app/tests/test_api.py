@@ -468,6 +468,7 @@ def test_config(c) -> None:
     check("maps available", isinstance(j["maps_available"], list))
     check("sampling label", isinstance(j["sampling_label"], str) and j["sampling_label"])
     eq("default sampling mode", j["sampling"]["mode"], "tick")
+    eq("default extraction concurrency", j["extract_workers"], 1)
 
     r = c.put("/api/library/config", json={
         "watched_players": ["ZywOo", " donk ", "", "m0NESY"],
@@ -497,6 +498,26 @@ def test_config(c) -> None:
     c.put("/api/library/config", json={"library_db": r"D:\evil.db", "watched_players": []})
     j = c.get("/api/library/config").get_json()
     eq("unknown key not stored", "library_db" in j, False)
+
+    print("  extraction concurrency")
+    from app import jobs
+
+    eq("manager has the default too", jobs.manager.workers, 1)
+    r = c.put("/api/library/config", json={"extract_workers": 3})
+    eq("saving a concurrency is accepted", r.status_code, 200)
+    eq("it is persisted", c.get("/api/library/config").get_json()["extract_workers"], 3)
+    eq("the live manager follows immediately", jobs.manager.workers, 3)
+    for bad in (0, 9, -1, True, "3", 2.5, None):
+        eq(f"invalid concurrency {bad!r} rejected",
+           c.put("/api/library/config", json={"extract_workers": bad}).status_code, 400)
+        eq(f"manager still has 3 after {bad!r}", jobs.manager.workers, 3)
+    eq("the persisted value is still 3",
+       c.get("/api/library/config").get_json()["extract_workers"], 3)
+    check("the concurrency is written to disk too",
+          config.Config().extract_workers() == 3)
+    eq("set back to the default",
+       c.put("/api/library/config", json={"extract_workers": 1}).status_code, 200)
+    eq("and the manager is back to one", jobs.manager.workers, 1)
 
 
 def test_jobs_and_errors(c) -> None:
