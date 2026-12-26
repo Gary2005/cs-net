@@ -1220,8 +1220,8 @@ node visualizer/tests/test_map_raycast.mjs
 
 **第二层：BVH vs three.js 自己的 raycaster，在真实地图上**。用真实玩家的眼睛 +
 瞄准方向当射线（再补几条朝上朝下的），逐条比对距离。
-注意要把地图材质的 `side` 临时改成 `DoubleSide` —— three 默认 `FrontSide` 不命中背面，
-而瞄准射线两面都要挡，不改就是不公平对比。
+测试里仍显式把地图材质的 `side` 临时设成 `DoubleSide`，让这条对比不依赖地图材质当前
+设置 —— 瞄准射线两面都要挡，不改就是不公平对比。
 
 同一支测试还会读**真实场景图里那条 `THREE.Line` 的两个端点**，验证：起点 ==
 `(game_x, game_z + eye_height, game_y) × SCALE`、方向 == yaw/pitch、长度 ==
@@ -2011,6 +2011,11 @@ CDP + headless Chrome 量的是场景图和 DOM，不是内部变量：
 地图 OBJ 是 Open3D 导出的**纯几何**：`v` 行 211 万条，`vt` / `vn` / `usemtl` / `mtllib`
 **各 0 条**。所以"地图是白的"不是材质没设，而是每个三角形都不知道自己是什么表面，
 `map-loader.js` 只能按法线糊一层水泥灰，再叠点噪声假装混凝土。
+
+> **双面渲染**：这份几何不是封闭实体，不少墙只保留了朝向可玩区的一面（法线从另一侧
+> 看是背面）。`setupMapMaterials()` 和 `xrayMapMaterial` 因而都设了 `side: DoubleSide`：
+> Three 默认的 `FrontSide` 会做背面剔除，自由机位绕到围墙外侧时会整片消失，看起来像
+> 「单面透明墙」（Inferno T 出生点外沿就是一例）。射线/BVH 一直按双面命中，和渲染无关。
 
 材质在游戏里一点没丢。`game/csgo/maps/de_inferno.vpk` 里的 `maps/de_inferno/worldnodes/`
 是 784 个聚合网格，带 `TEXCOORD_0` 和材质：**779 个节点只有 1 个材质**，全图 **327 个

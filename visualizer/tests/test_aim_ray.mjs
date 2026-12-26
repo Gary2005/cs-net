@@ -8,8 +8,8 @@
  *   `Raycaster` 当参考实现，逐条比对 `map-raycast.js` 的 BVH 结果。
  *   朴素 raycast 45 ms/条，所以只跑十几条 —— 但足以覆盖"BVH 遍历剪枝写错了"
  *   这类 bug（遍历 bug 几乎必然在随机方向上暴露）。
- *   注意要把地图材质的 side 临时改成 DoubleSide：three 默认 FrontSide 不命中背面，
- *   而瞄准射线两边都要挡。
+ *   测试里显式把地图材质的 side 临时设成 DoubleSide，让这条对比不依赖地图材质
+ *   当前设置（瞄准射线两边都要挡）。
  *
  * **B. 画出来的射线**
  *   直接读场景图里 `THREE.Line` 的两个端点，验证：
@@ -150,8 +150,8 @@ const cross = await evaluate(`(async () => {
   const map = window.__v5.scene.getObjectByName('map-root');
   const S = 0.0254;
 
-  // three 的 Mesh.raycast 只看 material.side；地图默认 FrontSide 不命中背面，
-  // 而瞄准射线两面都要挡 —— 临时改成 DoubleSide 才是公平对比。
+  // three 的 Mesh.raycast 会看 material.side。这里显式设成 DoubleSide，让
+  // 逐 raycast 对比不依赖地图材质当前设置（瞄准射线无论哪面都要挡）。
   const sides = [];
   map.traverse((o) => { if (o.isMesh && o.material) { sides.push([o.material, o.material.side]);
     o.material.side = THREE.DoubleSide; } });
@@ -235,10 +235,12 @@ if (found) {
   // 起点 = 真实眼睛
   const S = 0.0254;
   const eyeY = shooter.z * S + (shooter.eye_height != null ? shooter.eye_height : 64.0938) * S;
+  // BufferGeometry 把起点 / 终点都存成 Float32；坐标几十米时 1e-6 已经低于
+  // float32 的精度（同文件下面的长度断言也说明了这一点），这里用 1e-5。
   check('the ray starts at the real eye (crouch-aware eye height)',
-    Math.abs(r.start[0] - shooter.y * S) < 1e-6
-    && Math.abs(r.start[1] - eyeY) < 1e-6
-    && Math.abs(r.start[2] - shooter.x * S) < 1e-6,
+    Math.abs(r.start[0] - shooter.y * S) < 1e-5
+    && Math.abs(r.start[1] - eyeY) < 1e-5
+    && Math.abs(r.start[2] - shooter.x * S) < 1e-5,
     `start=${JSON.stringify(r.start.map((v) => v.toFixed(4)))} eyeY=${eyeY.toFixed(4)}`);
 
   // 方向 = 瞄准方向
@@ -262,14 +264,14 @@ if (found) {
     `#${r.color.toString(16)}`);
   check('an impact marker is drawn', r.markVisible
     && Math.hypot(r.markPos[0] - r.end[0], r.markPos[1] - r.end[1],
-                  r.markPos[2] - r.end[2]) < 1e-6);
+                  r.markPos[2] - r.end[2]) < 1e-5);
 
   // 终点必须落在**目标碰撞盒的表面**上（独立验证，不依赖距离是怎么算的）
   const hw = 16 * S;
   const th = (target.crouching ? 54 : 72) * S;
   const lo = [target.y * S - hw, target.z * S, target.x * S - hw];
   const hi = [target.y * S + hw, target.z * S + th, target.x * S + hw];
-  const inside = r.end.every((v, k) => v >= lo[k] - 1e-6 && v <= hi[k] + 1e-6);
+  const inside = r.end.every((v, k) => v >= lo[k] - 1e-5 && v <= hi[k] + 1e-5);
   // 到最近一个面的距离（在盒内时是"离表面多远"）
   const distToSurface = Math.min(...[0, 1, 2].map((k) => Math.min(
     Math.abs(r.end[k] - lo[k]), Math.abs(r.end[k] - hi[k]))));

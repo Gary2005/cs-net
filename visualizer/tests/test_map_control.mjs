@@ -176,6 +176,20 @@ for (let i = 0; i < 120 && !mapReady; i++) {
 }
 check('地图 OBJ 已加载（下面才能核对图权下的建筑可见度）', mapReady);
 
+// The OBJ is a triangle soup from the game's world geometry. Some walls (notably
+// the T-spawn boundary on Inferno) only have a face pointing away from the
+// playable area. The old FrontSide material culled that face and made the wall
+// look single-sided see-through. The map material must render both sides.
+const mapSides = await evaluate(`(() => {
+  const root=window.__v5.scene.getObjectByName('map-root');
+  const meshes=[]; root?.traverse(o=>{if(o.isMesh) meshes.push(o);});
+  return { n:meshes.length, sides:[...new Set(meshes.map(m=>m.material?.side))],
+    types:[...new Set(meshes.map(m=>m.material?.type))] };
+})()`);
+check('地图常规材质双面渲染：背面不因默认 FrontSide 剔除而消失',
+  mapSides.n > 0 && mapSides.sides.length === 1 && mapSides.sides[0] === 2,
+  JSON.stringify(mapSides));
+
 // ── 显示选项收口：底部一个「图层」入口，图权 / AI 三个开关在右栏 ──────────
 const layers0 = await evaluate(`(() => {
   const p=document.getElementById('display-layers-panel');
@@ -260,13 +274,14 @@ const mapXray = await evaluate(`(() => {
   const mat=mats.values().next().value;
   return { meshes:meshes.length, withVertexColors:meshes.filter(m=>m.geometry.getAttribute('color')).length,
     materials:mats.size, type:mat?.type, opacity:mat?.opacity, transparent:mat?.transparent,
-    vertexColors:mat?.vertexColors, color:mat?.color?.getHexString() };
+    vertexColors:mat?.vertexColors, color:mat?.color?.getHexString(), side:mat?.side };
 })()`);
 check('图权模式下建筑仍看得出形状：保留顶点色明暗、透明度从 15% 提到 30%',
   mapXray.meshes > 0 && mapXray.withVertexColors === mapXray.meshes && mapXray.materials === 1
   && mapXray.type === 'MeshBasicMaterial' && mapXray.transparent === true
   && mapXray.vertexColors === true && mapXray.color === 'ffffff'
-  && mapXray.opacity >= 0.28 && mapXray.opacity <= 0.4, JSON.stringify(mapXray));
+  && mapXray.opacity >= 0.28 && mapXray.opacity <= 0.4 && mapXray.side === 2,
+  JSON.stringify(mapXray));
 const layer = await evaluate(`(() => {
   const g=window.__v5.scene.getObjectByName('map-control-layer');
   const meshes=g.children.filter(c=>c.isMesh);

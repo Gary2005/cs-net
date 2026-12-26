@@ -1035,7 +1035,9 @@ const xrayMapMaterial = new THREE.MeshBasicMaterial({
   // 以前是纯灰 0x5a6a7a、15% 不透明。图权层叠在上面时，墙面和平台几乎只剩
   // 一层薄雾，分不出建筑形状。保留地图的顶点色（地面 / 墙面 / 高度的明暗差
   // 都在里面），把不透明度提到 30%：既仍能透出后面的图权体素，也能读清布局。
+  // 双面同 map-loader：透视地图也要能从围墙背面看，不能比正常材质多一道缺口。
   color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.30, depthWrite: true,
+  side: THREE.DoubleSide,
 });
 
 /** 幽灵（只能透视看到）的不透明度 / 自发光强度 / 绘制顺序。 */
