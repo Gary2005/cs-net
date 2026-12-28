@@ -16,7 +16,8 @@ import {
   initScene, renderFrame, resetCamera, scene, camera, renderer, controls,
   renderMinimap, setCameraMode, setFocusedPlayer, cameraMode, raycaster, mapGroup,
   minimapRenderer, minimapCamera, minimapGlyphMetrics, setMinimapMode2D,
-  minimapPlayerAt, minimapHitDebug,
+  minimapPlayerAt, minimapHitDebug, minimapCameraDebug, zoomMinimapAt, panMinimapBy,
+  minimapZoomDebug,
   gameToThree, flyCameraTo, SCALE,
   setFollowPlayer, getFollowPlayer, isCameraAnimating, setManualMoveHandler,
 } from './scene.js';
@@ -4950,10 +4951,30 @@ function bindEvents() {
   // 而不是「跟着镜头走的雷达」，位置关系要稳定，箭头也不能长得把房间盖住。
   const mmBox = $('minimap-container');
   const mmIsExpanded = () => mmBox.classList.contains('mm-expanded');
-  /** 放大态是正方形：视口短边留 32px（雷达底图是方的，拉伸只会露出图外） */
+  let mmDrag = null;
+  let mmSuppressClick = false;
+  /**
+   * 普通地图放大态是正方形：视口短边留 32px（雷达底图是方的，拉伸只会露出图外）。
+   * Nuke 的分栏容器由 scene.js 标成 `mm-layered` 并给出 `--mm-aspect`：放大时按
+   * 这个长宽比把整块宽矩形装进视口（左右留 32px，必要时以高度为准反算宽度）。
+   */
   const layoutMinimap = () => {
     if (!mmIsExpanded()) return;
     const vp = $('viewport');
+    if (mmBox.classList.contains('mm-layered')) {
+      const aspect = Number(mmBox.style.getPropertyValue('--mm-aspect')) || 1;
+      const maxW = Math.max(1, vp.clientWidth - 32);
+      const maxH = Math.max(1, vp.clientHeight - 32);
+      let width = maxW;
+      let height = width / aspect;
+      if (height > maxH) {
+        height = maxH;
+        width = height * aspect;
+      }
+      mmBox.style.width = `${Math.max(1, Math.round(width))}px`;
+      mmBox.style.height = `${Math.max(1, Math.round(height))}px`;
+      return;
+    }
     const side = Math.max(240, Math.min(vp.clientWidth, vp.clientHeight) - 32);
     mmBox.style.width = `${side}px`;
     mmBox.style.height = `${side}px`;
@@ -4992,6 +5013,12 @@ function bindEvents() {
   };
 
   mmBox.addEventListener('click', (e) => {
+    if (mmSuppressClick) {
+      // A drag must not also count as "click blank space to collapse" or
+      // "click a player name to jump"; the next pointerdown starts fresh.
+      mmSuppressClick = false;
+      return;
+    }
     if (mmIsExpanded()) {
       // 放大态：点箭头 / 名字 = 选中这名选手，点空白处才是收起。坐标要按
       // `#minimap-overlay` 算 —— 容器有 1px 边框，直接拿容器的 rect 会差一点。
@@ -5001,12 +5028,83 @@ function bindEvents() {
     }
     setMinimapExpanded(!mmIsExpanded());
   });
-  // 指到箭头 / 名字上换小手：不然没人知道这些字能点
+  // 放大后按住左键拖动平移。先观察 4px 阈值，只有真的移动才算拖动；
+  // 没放大的小地图仍保持原来的“点一下开合 / 点名字选人”。
+  mmBox.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest?.('#minimap-close')) return;
+    mmSuppressClick = false;
+    mmDrag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      panning: false,
+      checked: false,
+    };
+  });
   mmBox.addEventListener('pointermove', (e) => {
-    if (!mmIsExpanded()) { mmBox.style.cursor = ''; return; }
+    const drag = mmDrag;
+    if (drag && drag.pointerId === e.pointerId) {
+      if (!drag.panning && !drag.checked) {
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (dx * dx + dy * dy >= 16) {
+          if (panMinimapBy(drag.startX, drag.startY, dx, dy)) {
+            drag.panning = true;
+            drag.lastX = e.clientX;
+            drag.lastY = e.clientY;
+            mmSuppressClick = true;
+            try { mmBox.setPointerCapture(e.pointerId); } catch (_) { /* old browser */ }
+            mmBox.style.cursor = 'grabbing';
+            e.preventDefault();
+          } else {
+            drag.checked = true;
+          }
+        }
+      } else if (drag.panning) {
+        const dx = e.clientX - drag.lastX;
+        const dy = e.clientY - drag.lastY;
+        drag.lastX = e.clientX;
+        drag.lastY = e.clientY;
+        if (panMinimapBy(drag.startX, drag.startY, dx, dy)) e.preventDefault();
+        mmBox.style.cursor = 'grabbing';
+      }
+      // 拖动期间不要用“指针下面是名字”覆盖成小手。
+      if (drag.panning) return;
+    }
+    if (!mmIsExpanded()) {
+      if (!drag?.panning) mmBox.style.cursor = '';
+      return;
+    }
+    if (drag?.panning) return;
     const r = $('minimap-overlay').getBoundingClientRect();
     mmBox.style.cursor = minimapPlayerAt(e.clientX - r.left, e.clientY - r.top) >= 0 ? 'pointer' : '';
   });
+  const endMinimapDrag = (e) => {
+    if (!mmDrag || mmDrag.pointerId !== e.pointerId) return;
+    const wasPanning = mmDrag.panning;
+    mmDrag = null;
+    if (wasPanning) {
+      mmSuppressClick = true;
+      try { mmBox.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+    }
+    mmBox.style.cursor = '';
+  };
+  mmBox.addEventListener('pointerup', endMinimapDrag);
+  mmBox.addEventListener('pointercancel', endMinimapDrag);
+  // 滚轮只缩放那一块小地图：页面不应跟着滚。Nuke 只缩指针所在的楼层；
+  // 单层地图缩到 1× 时重新接回原来的自动跟随取景。标记在独立 2D 层上按
+  // CSS 像素定尺寸，所以相机放大后箭头和炸弹仍然是同样大小。
+  mmBox.addEventListener('wheel', (e) => {
+    if (e.ctrlKey) return;                  // Ctrl+滚轮留给浏览器缩放
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const delta = e.deltaY * unit;
+    if (!delta) return;
+    if (!zoomMinimapAt(e.clientX, e.clientY, delta)) return;
+    e.preventDefault();
+  }, { passive: false });
   // 容器是 role=button：键盘用户和点表格里的数字一样，Enter / 空格也能开合
   mmBox.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -5019,6 +5117,9 @@ function bindEvents() {
     setMinimapExpanded(false);
   });
   window.addEventListener('resize', layoutMinimap);
+  // 雷达底图异步载入后 scene.js 会切到 / 切回 `mm-layered`；放大态的内联宽高
+  // 必须跟着换，否则会停在旧的正方形尺寸。
+  window.addEventListener('minimap-layout-change', layoutMinimap);
 
   // 键盘
   document.addEventListener('keydown', (e) => {
@@ -5225,12 +5326,23 @@ function init() {
     get minimap() {
       const box = $('minimap-container');
       const r = box.getBoundingClientRect();
+      const radar = currentMinimapRadar();
       return {
         expanded: box.classList.contains('mm-expanded'),
+        layered: box.classList.contains('mm-layered'),
         size: [Math.round(r.width), Math.round(r.height)],
         canvas: $('minimap-canvas').width,
         overlay: $('minimap-overlay').width,
+        canvasSize: [$('minimap-canvas').width, $('minimap-canvas').height],
         glyph: minimapGlyphMetrics(),
+        layers: (radar?.layers ?? []).map((layer) => ({
+          id: layer.id,
+          crop: layer.crop,
+          aspect: layer.aspect,
+        })),
+        floorBelowZ: radar?.lowerBelowZ ?? null,
+        cameraBoxes: minimapCameraDebug(),
+        zoom: minimapZoomDebug(),
         // 2D 回放里每个箭头 + 名字的点击热区（相对画布的 CSS 像素）：测试照着它点
         hits: minimapHitDebug(),
       };

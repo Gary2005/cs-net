@@ -88,6 +88,15 @@ body { background: var(--ink-0); }
   border: 1px solid var(--rule);
   border-radius: 2px;
 }
+.minimap-floor-labels::before { background: var(--rule-strong); box-shadow: none; }
+.mm-floor-label {
+  font-family: var(--mono);
+  color: var(--t2);
+  background: rgba(12, 14, 17, 0.9);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  text-shadow: none;
+}
 .minimap-close {
   background: rgba(12, 14, 17, 0.9);
   border: 1px solid var(--rule);

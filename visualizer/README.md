@@ -95,12 +95,13 @@ curl -X POST http://127.0.0.1:5000/api/load \
 | `panorama/images/overheadmaps/<map>_radar_psd.vtex_c` | 1024²、透明底、带 A/B 点格子和房间名 |
 | `resource/overviews/<map>.txt` | `pos_x` / `pos_y` / `scale`，世界坐标 → 像素的变换 |
 
-从 VPK 里抽出来、归位到 `visualizer/static/assets/radar/`（PNG + `map.json`）。
-这些文件**已随仓库提交**，运行时不需要重新抽取：
+从 VPK 里抽出来、归位到 `visualizer/static/assets/radar/`（PNG + `map.json` +
+Nuke 分栏用的 `layers.json`）。这些文件**已随仓库提交**，运行时不需要重新抽取：
 
 ```bash
 visualizer/static/assets/radar/<map>_radar.png
 visualizer/static/assets/radar/map.json
+visualizer/static/assets/radar/layers.json
 ```
 
 变换和游戏内雷达是同一个式子（`minimap-radar.js`、`app/radar.py` 都用它）：
@@ -121,7 +122,8 @@ inferno 跑到 **99.96%**，四个错误轴组合只有 16%–33%。
    原来那行 `up.set` 写在 `lookAt` 后面，其实一直没生效。
 2. **多层地图**。nuke / train / vertigo 有上下两张雷达图，`verticalsections` 的
    `AltitudeMax` 是分界（nuke 是 -495），按玩家高度切；`map.json` 里存成
-   `lower` + `lower_below_z`。
+   `lower` + `lower_below_z`。train / vertigo 仍沿用原来的「按跟随玩家 / 多数人高度
+   切换单张底图」；Nuke 在 `layers.json` 里配了裁切，走 §2.5.2 的上下层并排。
 3. **`rotate` 字段**。dust2 的 overview 写着 `"rotate" "1"`，但导出的 vtex 已经是世界
    朝向，再转 90° 反而错位（用 100 万几何顶点验证过 0° 最优）。所以 `map.json` 不存
    这个字段，直接用图。
@@ -161,12 +163,15 @@ inferno `+0.761`（该取景框有一角超出图外，被裁掉了）。
 
 ### 2.5.1 点一下放大：2D 回放
 
-点小地图（或 focus 之后按 Enter）= 把它放大成视口正中一块正方形；`Esc` / 再点一次 /
-右上角 ✕ 都能收起。实现上**没有第二套渲染**：同一块画布、同一个正交相机，只是容器变大，
-`syncMinimapCanvasSize()` 每帧把后备分辨率同步到显示尺寸（256 → 最多 1024，收起时降
-回去）。CSS 那边 `.minimap-container.mm-expanded` 只负责定位和层级（压过曲线卡和指标表；
-击杀播报例外地提到地图之上，2D 视野里也得看得见谁刚死），边长由 `main.js::layoutMinimap()`
-按「视口短边 − 32」写成内联宽高，窗口尺寸变了会重算。3D 画面同时降到 `opacity: 0.16`
+点小地图（或 focus 之后按 Enter）= 把它放大成视口正中一块 2D 视图；`Esc` / 再点一次 /
+右上角 ✕ 都能收起。普通地图是正方形，Nuke 则是保持「下层 B | 上层」比例的宽矩形
+（见 §2.5.2）。实现上**没有第二套小地图组件**：仍是同一块画布、同一组正交相机
+（Nuke 每层一台），只是容器变大；`syncMinimapCanvasSize()` 每帧把后备分辨率同步到
+显示尺寸（按短边 256 → 最多 1024，宽矩形按显示长宽比同步宽度，收起时降回去）。CSS 那边
+`.minimap-container.mm-expanded` 只负责定位和层级（压过曲线卡和指标表；击杀播报例外地
+提到地图之上，2D 视野里也得看得见谁刚死）。普通地图的边长由 `main.js::layoutMinimap()`
+按「视口短边 − 32」写成内联宽高；Nuke 按 `--mm-aspect` 把整块宽矩形装进视口（左右留 32px，
+必要时以高度为准反算宽度）。窗口尺寸变了会重算。3D 画面同时降到 `opacity: 0.16`
 当背景 —— 露出旁边那块亮场景只会抢注意力。
 
 这一档的取景**锁死成整张地图**，不跟着存活玩家缩放、也不平移（`scene.js::setMinimapMode2D`
@@ -196,6 +201,31 @@ inferno `+0.761`（该取景框有一角超出图外，被裁掉了）。
 开着的话你只能看着一块 0.16 透明度的背景，等于没跳。点空白处才是收起（和以前一样）。
 鼠标移到箭头/名字上会变成小手（`pointermove` 里做同一套判定）。
 
+**滚轮缩放。** `main.js` 在 `#minimap-container` 上监听非 passive 的 `wheel`，把归一化后的
+像素滚动量交给 `scene.js::zoomMinimapAt(clientX, clientY, deltaY)`。指针在哪一层，就只缩哪
+一层；以光标为中心（1–6×），页面本身不跟着滚。单层地图在未手动缩放时仍保持原来的自动跟随
+取景；一旦滚轮进入 >1×，`mmSingleZoom / mmSingleSpanX / mmSingleCenter` 接管相机，直到滚回
+1× 才恢复自动取景。Nuke 的两个 pane 各存 `{zoom, u, v}`，每帧在 `frameLayerCamera()` 的
+基础取景上应用，所以窗口尺寸变化后仍锚在同一块相对位置。
+
+底图（`minimapRadarScene`）和 3D 人物 / 烟 / 火都走同一组 `pane.camera`，所以滚轮缩放或
+拖动后是整个画面一起变，不是只动独立的 2D overlay；`redrawMinimap()` 会立即重画，
+正常播放时主循环每 3 帧也会刷新一次。
+
+箭头 / 炸弹 / 名字画在独立的 2D overlay 上，尺寸本来就是 CSS 像素常量；滚轮只改正交相机的
+`left/right/top/bottom`，**不参与 `glyphSizes()`**，所以放大后仍保持 14px / 7px（角落）或
+10px / 5px（2D 回放）。`mmHits` 在每次重画时按新相机重算，缩放后的命中判定照样对得上。
+切进 / 切出 2D 回放或换地图会重置缩放；角落态也支持滚轮，状态可在
+`window.__v5.minimap.zoom`（`minimapZoomDebug()`）里查。Ctrl+滚轮留给浏览器。
+
+**放大后按住左键拖动。** `main.js` 的 `pointerdown / pointermove / pointerup` 在同一个
+`#minimap-container` 上做 4px 阈值：只有真的移动才算拖动，随后才捕获指针；`scene.js::panMinimapBy()`
+把像素位移换算成世界坐标，底图、玩家、烟 / 火和炸弹由同一台相机一起平移。Nuke 用拖拽开始时
+固定的指针位置选楼层，所以只平移鼠标起点所在的那一层，另一层不动；单层地图同样会夹在地图
+边界内。放大后才生效，没放大时点击开合 / 点名字选人的行为不变；一次拖动产生的 click 会被
+吞掉，不会把 2D 视图误当“点空白”收起。角落小地图和 2D 回放都支持；拖动后滚动回到 1× 仍会
+恢复整图取景，标记继续保持 CSS 定尺。
+
 > 顺带修了一个老 bug：`updatePlayerPanelFrame()` 每帧用 `card.className = 'player-card ct'`
 > 整串覆盖，把 `togglePlayerDetail` 刚加上的 `expanded` 抹掉了 —— 所以卡片虽然展开了，
 > 高亮描边和箭头翻转从来没显示过。现在覆盖时把 `expanded` 带过去。
@@ -203,9 +233,63 @@ inferno `+0.761`（该取景框有一角超出图外，被裁掉了）。
 测试：`node visualizer/tests/test_minimap_zoom.mjs <server-url> <match.csz>`。它会读
 `#minimap-overlay` 的像素，量炸弹点的实际直径（不是只断言常量），验放大 / 收起 / 键盘 /
 改窗口尺寸这几条路径；再验 2D 档的取景（取景宽度 = 雷达图宽度，且推进两秒后相机一动不动）；
+随后在 2D 视图里真的滚一格，验相机缩小、箭头 / 炸弹的 CSS 尺寸不变、页面不滚动，再按住左键拖动验相机平移、
+视野大小不变且视图不误收起，并滚回 1× 验整图取景恢复；
 验名字（每个箭头都有名字 + 按队伍色数到字的笔画）和点击（点箭头 / 点名字都会选中并收起，
 点空白只收起不改选中）；最后切到烟雾最多的那个回合，把「小地图渲染那一刻」的烟雾材质颜色
 抓出来，比「画时变暗、画完还原」（3D 场景那份不动）。
+
+### 2.5.2 Nuke：上下层分栏，同时显示
+
+Nuke 的小地图**不再按高度切换底图**，而是把两层并排放在同一块 canvas 里：
+左边是窄的「下层 B」、右边是宽的「上层」。角落态和点开的 2D 回放都保持这个布局。
+其他地图（包括同样有 lower 图的 train / vertigo）不受影响。
+
+裁切来自 `visualizer/static/assets/radar/layers.json`：两张官方 1024² 雷达图大部分是
+透明像素以及另一层的淡色底图，分栏直接并排会各浪费一大块空白。裁切矩形取 alpha ≥ 200
+的内容包围盒，只用于分栏显示，**不改世界坐标变换，也不改原图**：
+
+| layer | crop `(x, y, width, height)`（源图像素） |
+|---|---|
+| `lower` | `(494, 281, 236, 484)` |
+| `upper` | `(63, 281, 936, 489)` |
+
+实现要点：
+
+* 容器由 `scene.js::syncMinimapLayout` 加 `mm-layered` 并写两个 CSS 变量：
+  `--mm-aspect` 是两层裁切宽高比之和（约 2.402），`--mm-lower-share` 是下层占的宽度
+  （约 20.3%）。CSS 用 `aspect-ratio` 保持比例：角落态约 160px 高，宽度取「160 ×
+  比例 / 视口宽减 28 / 视口宽 70%」三者最小；窗口变窄会自动缩宽。放大态由
+  `layoutMinimap()` 按同样比例 fit 进视口，事件 `minimap-layout-change` 负责在雷达异步
+  就绪后重算。
+* 两个 pane 各有正交相机，取景锁在各自的裁切范围（**不随存活玩家缩放平移**）。
+  `frameLayerCamera()` 还在顶部预留 22px（角落）/ 34px（2D）的 CSS 标签带，并让相机
+  底边贴住地图底边；所以玩家箭头和名字不会压在「下层 B / 上层」标签下面。
+  滚轮缩放按层独立存储，再在基础取景上应用；只缩指针所在楼层，滚动不传到页面。
+  放大后用左键拖动只平移指针起始楼层，另一层的镜头与缩放不变；拖动不会被误当成收起或点名。
+* 雷达底图放在独立的 `minimapRadarScene`：主场景按楼层裁切时底图不能被另一层的裁切面
+  切掉。每个 pane 的画法都是「底图 scene（不裁切）→ 主 scene（裁切）」。
+* 主场景用 `renderer.clippingPlanes = [THREE.Plane(…)]` 按 `lower_below_z * SCALE`
+  筛 3D 人物 / 烟 / 火 / 炸弹 / 弹道等所有可见物；两个方向相反的平面分别只留下层和
+  上层。`clippingPlanes`、viewport、scissor、`autoClear`、清屏色等在 `finally` 里
+  全部恢复，烟雾压暗的 `minimapPassHook` 仍只在主场景那一趟生效。
+* `#minimap-overlay` 还是同一块 2D 画布，`drawMinimapMarkers` 现在逐 pane 投影：玩家按
+  `state.z < lower_below_z` 只进本层，炸弹按 `bombPos[2]` 只进本层，名字避让也按 pane
+  分别计算；下层 pane 窄于 120 CSS px 时只画箭头、不写名字（否则窄窗口下的名字会被
+  pane 裁成一团），命中（`mmHits`）仍记为**相对整块 overlay 的 CSS 像素**，所以点箭头
+  的逻辑不用改。点击下层箭头仍会选中玩家、镜头跟随并把 2D 收起。
+
+层名标签写在 `index.html` 的 `.minimap-floor-labels` 里，由 i18n 的
+`replay.minimap.floor.lowerB` / `replay.minimap.floor.upper` 驱动；标签层
+`pointer-events: none`，不会吃掉小地图的点击。其他地图没有 `mm-layered` 时这套 DOM
+完全隐藏，仍然是原来的 200² / 140² 小地图。
+
+测试：`node visualizer/tests/test_minimap_nuke.mjs <server-url> <nuke-match.csz>`。
+它验两层顺序 / 裁切比例、角落与放大态的宽高、标签可见与不抢点击、滚轮只缩上层且下层相机
+不动、缩放前后 2D 标记 CSS 尺寸不变并滚回 1×、两趟底图 + 两趟主
+场景的裁切面方向、绘制后 renderer 状态还原、每个命中只落在正确的 pane、以及点下层箭头
+选中并收起 2D；最后缩到 600px 视口，确认下层 pane 窄到不写名字时箭头仍有点击热区。
+需要服务端已选好 Demo 库；比赛必须是 `de_nuke`。
 
 ---
 
@@ -2555,13 +2639,16 @@ visualizer/
 │  │  ├─ i18n/                   ★ **中英双语**：index.js（选语言 / t() / 刷 DOM /
 │  │  │                          顶栏开关）+ common/replay/library/players 四张文案表（见 §4.16）
 │  │  └─ loading.js             加载动画（从 cs-net copy）
-│  └─ three/                    Three.js r 本地副本（build + OrbitControls + OBJLoader）
+│  ├─ three/                    Three.js r 本地副本（build + OrbitControls + OBJLoader）
+│  └─ assets/                   CS-NET 图标 / 雷达（含 radar/layers.json）/ 武器图等原始资产
 ├─ tests/
 │  ├─ check_player_loadout.mjs      玩家面板装备分组 / 排序 / 去重（纯 node）
 │  ├─ test_voxel_parity.py           JS 体素解码器 vs voxel.py 的逐位一致性测试
 │  ├─ test_grenade_trajectories.py   一个投掷物 = 一条轨迹（按 eid 分组）的回归测试
 │  ├─ test_crouch_payload.py         .csz → server.py → replay-core.js 的下蹲端到端一致性
 │  ├─ test_crouch_render.mjs         headless Chrome 里验证渲染出的几何（需要 node + Chrome）
+│  ├─ test_minimap_zoom.mjs          **小地图**：放大 / 收起 / 滚轮缩放 / 左键平移 / 标记定尺 / 命名点击 / 烟压暗 / 方向（需要 node + Chrome + 服务端 + .csz）
+│  ├─ test_minimap_nuke.mjs          **Nuke 上下层分栏**：裁切、标签、滚轮单层缩放、左键单层平移、两趟裁剪、命中与点击（需要 node + Chrome + 服务端 + Nuke .csz）
 │  ├─ test_map_raycast.mjs           BVH vs 暴力扫描对拍（纯 node，2 万三角形 / 4000 射线）
 │  ├─ test_aim_ray.mjs               BVH vs three 朴素 raycast + 瞄准射线截断（需要 node + Chrome）
 │  ├─ test_tracers.mjs               子弹曳光：开火事件源 / 起点方向终点 / 飞行与停止（需要 node + Chrome）

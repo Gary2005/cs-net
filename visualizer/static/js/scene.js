@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { eyeHeightFor, playerName } from './replay-core.js';
 import { applyMinimapMapStyle, restoreMapStyle } from './map-loader.js';
-import { currentMinimapRadar, radarRect } from './minimap-radar.js';
+import { currentMinimapRadar, radarRect, radarLayerRect } from './minimap-radar.js';
 
 export const SCALE = 0.0254;
 
@@ -43,6 +43,13 @@ export let mouse;
 // Minimap
 export let minimapRenderer = null;
 export let minimapCamera = null;
+
+/** 单层地图沿用的小地图相机（切换地图时不能让它继承上一层的手动状态） */
+let minimapDefaultCamera = null;
+/** 分层地图的两台相机，按 `lower` / `upper` 缓存 */
+const minimapLayerCameras = new Map();
+/** 雷达底图单独一个 scene：双层绘制时只有它可以不受楼层裁切影响 */
+let minimapRadarScene = null;
 
 /** 小地图上那一层的 2D context（玩家箭头 / 炸弹），见 `drawMinimapMarkers` */
 let minimapOverlay = null;
@@ -243,6 +250,25 @@ let currentFPS = 0;
 
 // ── Initialization ──────────────────────────────────────────────────────────
 
+/**
+ * 小地图正交相机。相机基：右 = +Z（世界 x），上 = +X（世界 y）。
+ *
+ * 这是**游戏内雷达的朝向**：overview 里的 u 轴（图像列）长在世界 x 上，
+ * v 轴（图像行，向下）长在世界 y 上。three 里 x=game y、z=game x，所以
+ * 屏幕上「右」是 +z、「上」是 +x —— 取景框的 left/right 用 z，top/bottom 用 x。
+ *
+ * 顺序要紧：`up` 必须在 `lookAt` **之前**设好。`lookAt` 当场用 `this.up`
+ * 算四元数，之后再改 `up` 不会重算。俯视时 up 与视线平行，写反了 three 自己
+ * 挑的方向会让整张雷达转 90°；自己的灰阶底图看不出来，带 A/B 点的官方图会歪。
+ */
+function createMinimapCamera() {
+  const cam = new THREE.OrthographicCamera(-30, 30, 30, -30, 0.1, 200);
+  cam.position.set(0, 100, 0);
+  cam.up.set(1, 0, 0);
+  cam.lookAt(0, 0, 0);
+  return cam;
+}
+
 export function initScene(canvas) {
   // Renderer
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -364,22 +390,9 @@ export function initScene(canvas) {
     mmCanvas.height = mmSize;
     minimapRenderer = new THREE.WebGLRenderer({ canvas: mmCanvas, antialias: true, alpha: true });
     minimapRenderer.setSize(mmSize, mmSize, false);
-    minimapCamera = new THREE.OrthographicCamera(-30, 30, 30, -30, 0.1, 200);
-    // 相机基：右 = +Z（世界 x），上 = +X（世界 y）。
-    //
-    // 这是**游戏内雷达的朝向**：overview 里的 u 轴（图像列）长在世界 x 上，
-    // v 轴（图像行，向下）长在世界 y 上。three 里 x=game y、z=game x，所以
-    // 屏幕上「右」是 +z、「上」是 +x —— 取景框的 left/right 用 z，top/bottom 用 x。
-    //
-    // 之前这里写的是 up=(0,0,-1)（右=+x、上=-z），那是把雷达整体转了 90°，
-    // 用自己的灰阶底图时看不出来，换成带 A/B 点和房间名的官方雷达图后就会歪。
-    //
-    // 顺序要紧：`up` 必须在 `lookAt` **之前**设好。`lookAt` 当场用 `this.up`
-    // 算四元数，之后再改 `up` 不会重算 —— 原来那行 up.set 写在 lookAt 后面，
-    // 其实一直没生效（俯视时 up 与视线平行，three 自己挑了个方向兜底）。
-    minimapCamera.position.set(0, 100, 0);
-    minimapCamera.up.set(1, 0, 0);
-    minimapCamera.lookAt(0, 0, 0);
+    minimapCamera = createMinimapCamera();
+    minimapDefaultCamera = minimapCamera;
+    minimapRadarScene = new THREE.Scene();
 
     // 玩家/炸弹标记画在这块 2D 画布上（`index.html` 里一直就有，之前没用）。
     // 不用 3D 网格的理由见 `drawMinimapMarkers`。
@@ -649,11 +662,212 @@ const MM_NAME_FONT = '"Segoe UI", "PingFang SC", system-ui, sans-serif';
 const MM_NAME_OUTLINE = 'rgba(6, 10, 16, 0.92)';
 const MM_NAME_CT = '#cfe4f7';
 const MM_NAME_T = '#ffd7a8';
+/**
+ * Nuke 的下层 pane 只有整个小地图约 20% 宽。窄窗口 / 2D 放大态下它可能只剩
+ * 七八十 CSS 像素，名字会挤成一团还会被 pane 裁掉；这种宽度下只画箭头，
+ * 玩家名字仍可在左侧卡片和放大态的上层 pane 里看。
+ */
+const MM_MIN_LAYER_NAME_WIDTH = 120;
 
 /** 小地图当前是不是「2D 回放」那一档（固定取景 + 小一号标记），见 `setMinimapMode2D` */
 let minimapMode2D = false;
 /** 下一帧直接落到目标取景、不做缓动（切档时用，省得地图自己滑一段） */
 let mmSnapNext = true;
+
+// ── 小地图手动缩放（滚轮）──────────────────────────────────────────────────
+// 标记仍画在独立 2D 画布上、按 CSS 像素定尺寸，所以滚轮只改正交相机的取景，
+// 箭头 / 炸弹 / 名字的大小不会跟着放大。单层地图用一套绝对视口；Nuke 两个
+// 楼层各存一份「相对基础取景的 zoom + 归一化中心」，这样窗口尺寸变化后仍落在
+// 同一块位置，两层也互不影响。
+const MM_MIN_ZOOM = 1;
+const MM_MAX_ZOOM = 6;
+let mmSingleZoom = 1;
+let mmSingleSpanX = 60;
+const mmSingleCenter = new THREE.Vector2(0, 0); // (z, x)
+const mmLayerZoom = new Map();                  // layerId -> { zoom, u, v }
+let mmLastOverlayLayout = null;                 // { cssW, cssH, panes:[{id, cssX, cssW}] }
+let mmZoomMap = '';
+
+function resetMinimapZoom() {
+  mmSingleZoom = MM_MIN_ZOOM;
+  mmSingleSpanX = 60;
+  mmSingleCenter.set(0, 0);
+  mmLayerZoom.clear();
+}
+
+function clampManualSpanCenter(centerZ, centerX, spanZ, spanX) {
+  const ext = mapExtent();
+  if (!ext) return { centerZ, centerX };
+  const clampAxis = (value, min, max, span) => (
+    max - min > span ? Math.min(max - span / 2, Math.max(min + span / 2, value)) : (min + max) / 2
+  );
+  return {
+    centerZ: clampAxis(centerZ, ext.zMin, ext.zMax, spanZ),
+    centerX: clampAxis(centerX, ext.xMin, ext.xMax, spanX),
+  };
+}
+
+/**
+ * 滚轮缩放小地图：单层地图围绕光标固定世界点；Nuke 则只缩放指针所在楼层。
+ * 返回 false 表示指针不在小地图上（调用方不要 preventDefault，页面照常滚动）。
+ *
+ * @param {number} clientX
+ * @param {number} clientY
+ * @param {number} deltaY
+ * @returns {boolean}
+ */
+export function zoomMinimapAt(clientX, clientY, deltaY) {
+  if (!minimapRenderer || !minimapCamera) return false;
+  if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 0.01) return false;
+  const overlay = minimapOverlay?.canvas;
+  const box = document.getElementById('minimap-container');
+  if (!overlay || !box) return false;
+  const rect = overlay.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const cssX = clientX - rect.left;
+  const cssY = clientY - rect.top;
+  if (cssX < 0 || cssY < 0 || cssX > rect.width || cssY > rect.height) return false;
+  if (!mmLastOverlayLayout) return false;
+
+  const radar = currentMinimapRadar();
+  const layered = Array.isArray(radar?.layers) && radar.layers.length === 2;
+  // 调用方已经把 WheelEvent.deltaMode 归一化到像素。
+  const factor = Math.exp(-Math.max(-1200, Math.min(1200, deltaY)) * 0.0015);
+
+  if (layered) {
+    const pane = mmLastOverlayLayout.panes.find((item) => (
+      cssX >= item.cssX && cssX <= item.cssX + item.cssW
+    ));
+    if (!pane || !pane.id) return false;
+    const old = mmLayerZoom.get(pane.id) ?? { zoom: 1, u: 0.5, v: 0.5 };
+    const nextZoom = Math.min(MM_MAX_ZOOM, Math.max(MM_MIN_ZOOM, old.zoom * factor));
+    if (Math.abs(nextZoom - old.zoom) < 1e-4) return true;
+    const px = Math.min(1, Math.max(0, (cssX - pane.cssX) / Math.max(1, pane.cssW)));
+    const py = Math.min(1, Math.max(0, cssY / Math.max(1, mmLastOverlayLayout.cssH)));
+    if (nextZoom <= MM_MIN_ZOOM + 1e-3) {
+      mmLayerZoom.delete(pane.id);
+      return true;
+    }
+    const baseU = old.u - 0.5 / old.zoom + px / old.zoom;
+    const baseV = old.v - 0.5 / old.zoom + py / old.zoom;
+    const half = 0.5 / nextZoom;
+    mmLayerZoom.set(pane.id, {
+      zoom: nextZoom,
+      u: Math.min(1 - half, Math.max(half, baseU + (0.5 - px) / nextZoom)),
+      v: Math.min(1 - half, Math.max(half, baseV + (0.5 - py) / nextZoom)),
+    });
+    return true;
+  }
+
+  // Single layer (or 2D replay): work in the currently rendered world rectangle.
+  // The 2D HTML canvas rect is the same area the minimap camera projects into.
+  const cam = minimapCamera;
+  const spanZ = cam.right - cam.left;
+  const spanX = cam.top - cam.bottom;
+  if (!(spanZ > 0) || !(spanX > 0)) return false;
+  const px = Math.min(1, Math.max(0, cssX / rect.width));
+  const py = Math.min(1, Math.max(0, cssY / rect.height));
+  const worldZ = cam.left + px * spanZ;
+  const worldX = cam.top - py * spanX;
+  const oldZoom = mmSingleZoom > MM_MIN_ZOOM + 1e-3 ? mmSingleZoom : 1;
+  const nextZoom = Math.min(MM_MAX_ZOOM, Math.max(MM_MIN_ZOOM, oldZoom * factor));
+  if (Math.abs(nextZoom - oldZoom) < 1e-4) return true;
+  if (nextZoom <= MM_MIN_ZOOM + 1e-3) {
+    mmSingleZoom = 1;
+    mmSingleSpanX = 60;
+    mmSingleCenter.set(0, 0);
+    mmSnapNext = true;
+    return true;
+  }
+  // Keep the world point under the cursor fixed. One CSS-pixel aspect ratio
+  // means spanZ / spanX = viewportWidth / viewportHeight; take the vertical
+  // span as the canonical value so camera setup below stays simple.
+  const nextSpanX = spanX * (oldZoom / nextZoom);
+  const nextSpanZ = spanZ * (oldZoom / nextZoom);
+  const centerZ = worldZ + (0.5 - px) * nextSpanZ;
+  const centerX = worldX + (py - 0.5) * nextSpanX;
+  const fixed = clampManualSpanCenter(centerZ, centerX, nextSpanZ, nextSpanX);
+  mmSingleZoom = nextZoom;
+  mmSingleSpanX = nextSpanX;
+  mmSingleCenter.set(fixed.centerZ, fixed.centerX);
+  return true;
+}
+
+/**
+ * 按住左键拖动小地图。只在当前已经放大（>1×）的视野里生效，并把拖动
+ * 换算成世界坐标的平移：图跟着鼠标走，而不是镜头反向跑。
+ *
+ * Nuke 两层各自独立：clientX/clientY 决定拖哪一层，另一层的镜头和缩放
+ * 都不动。调用方传入本层拖拽开始时固定的指针位置，移动量则传两次事件的
+ * 增量；这样拖到地图边缘外 / 越过楼层分隔线时也不会突然跳去拖另一层。
+ * 返回 false 表示指针不在已放大区域（此时不要 preventDefault / 不要接管点击）。
+ *
+ * @param {number} clientX
+ * @param {number} clientY
+ * @param {number} dxPx
+ * @param {number} dyPx
+ * @returns {boolean}
+ */
+export function panMinimapBy(clientX, clientY, dxPx, dyPx) {
+  if (!minimapRenderer || !minimapCamera) return false;
+  if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return false;
+  if (Math.abs(dxPx) < 0.001 && Math.abs(dyPx) < 0.001) return false;
+  const overlay = minimapOverlay?.canvas;
+  const box = document.getElementById('minimap-container');
+  if (!overlay || !box) return false;
+  const rect = overlay.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const cssX = clientX - rect.left;
+  const cssY = clientY - rect.top;
+  if (cssX < 0 || cssY < 0 || cssX > rect.width || cssY > rect.height) return false;
+  if (!mmLastOverlayLayout) return false;
+
+  const radar = currentMinimapRadar();
+  const layered = Array.isArray(radar?.layers) && radar.layers.length === 2;
+
+  if (layered) {
+    const pane = mmLastOverlayLayout.panes.find((item) => (
+      cssX >= item.cssX && cssX <= item.cssX + item.cssW
+    ));
+    if (!pane || !pane.id) return false;
+    const state = mmLayerZoom.get(pane.id);
+    if (!state || state.zoom <= MM_MIN_ZOOM + 1e-3) return false;
+    const half = 0.5 / state.zoom;
+    const u = Math.min(1 - half, Math.max(half,
+      state.u - dxPx / (Math.max(1, pane.cssW) * state.zoom)));
+    const v = Math.min(1 - half, Math.max(half,
+      state.v - dyPx / (Math.max(1, mmLastOverlayLayout.cssH) * state.zoom)));
+    if (Math.abs(u - state.u) < 1e-9 && Math.abs(v - state.v) < 1e-9) return true;
+    mmLayerZoom.set(pane.id, { ...state, u, v });
+    return true;
+  }
+
+  if (mmSingleZoom <= MM_MIN_ZOOM + 1e-3) return false;
+  const spanX = mmSingleSpanX;
+  const spanZ = spanX * (rect.width / Math.max(1, rect.height));
+  const centerZ = mmSingleCenter.x - (dxPx / Math.max(1, rect.width)) * spanZ;
+  const centerX = mmSingleCenter.y + (dyPx / Math.max(1, rect.height)) * spanX;
+  const fixed = clampManualSpanCenter(centerZ, centerX, spanZ, spanX);
+  if (Math.abs(fixed.centerZ - mmSingleCenter.x) < 1e-9
+      && Math.abs(fixed.centerX - mmSingleCenter.y) < 1e-9) return true;
+  mmSingleCenter.set(fixed.centerZ, fixed.centerX);
+  return true;
+}
+
+/** 当前小地图手动缩放状态（测试 / 调试用）。 */
+export function minimapZoomDebug() {
+  return {
+    min: MM_MIN_ZOOM,
+    max: MM_MAX_ZOOM,
+    single: {
+      zoom: mmSingleZoom,
+      spanX: mmSingleSpanX,
+      center: [mmSingleCenter.x, mmSingleCenter.y],
+    },
+    layers: Object.fromEntries([...mmLayerZoom].map(([id, state]) => [id, { ...state }])),
+    lastLayout: mmLastOverlayLayout,
+  };
+}
 
 /**
  * 2D 回放里每个箭头 + 名字的点击热区（CSS 像素，相对画布左上角）。
@@ -675,6 +889,7 @@ export function setMinimapMode2D(on) {
   if (on === minimapMode2D) return;
   minimapMode2D = on;
   mmSnapNext = true;
+  resetMinimapZoom();
 }
 
 /** 面板变大时标记的放大系数：按 √面积 长，封顶 2 倍（2D 回放那一档不用它） */
@@ -699,29 +914,22 @@ function glyphSizes(css) {
  * @param {number[]|null} bombPos
  * @param {number} w - 画布后备宽（像素）
  * @param {number} h - 画布后备高（像素）
- * @param {number} css - 画布的显示边长（CSS 像素）
+ * @param {{cssW:number, cssH:number, lowerBelowZ:number|null, panes:Array<object>}} layout
+ *   - 每个 pane 有自己的正交相机和楼层（单层时 `floor` 为 null）
  */
-function drawMinimapMarkers(playerStates, teams, bombPos, w, h, css) {
+function drawMinimapMarkers(playerStates, teams, bombPos, w, h, layout) {
   const ctx = minimapOverlay;
   if (!ctx) return;
   ctx.clearRect(0, 0, w, h);
-
-  const cam = minimapCamera;
-  const spanZ = cam ? cam.right - cam.left : 0;
-  const spanX = cam ? cam.top - cam.bottom : 0;
-  if (!(spanZ > 0) || !(spanX > 0)) return;
-
-  const toScreen = (p) => [
-    (p.z - cam.left) / spanZ * w,
-    (cam.top - p.x) / spanX * h,
-  ];
-  const visible = ([x, y]) => x > -32 && y > -32 && x < w + 32 && y < h + 32;
+  mmHits.length = 0;
 
   // 尺寸都写成 CSS 像素再换算成后备像素：面板放大时后备分辨率跟着翻，标记不该
   // 跟着翻（那是 `grow` 单独管的事，而且只长一半），否则同一块地图上箭头会比小
-  // 地图里大一个数量级。
-  const ui = w / Math.max(css, 1);
-  const sizes = glyphSizes(css);
+  // 地图里大一个数量级。分栏后宽高比不再相同，两个方向各有一个比例，取平均。
+  const uiX = w / Math.max(layout.cssW, 1);
+  const uiY = h / Math.max(layout.cssH, 1);
+  const ui = (uiX + uiY) / 2;
+  const sizes = glyphSizes(Math.min(layout.cssW, layout.cssH));
   const arrow = sizes.arrow * ui;
   const bomb = sizes.bomb * ui;
 
@@ -732,135 +940,178 @@ function drawMinimapMarkers(playerStates, teams, bombPos, w, h, css) {
   const W = arrow * 0.32;
   const N = arrow * 0.31;
 
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 1 * ui;
-  ctx.strokeStyle = MM_OUTLINE;
-  ctx.shadowColor = MM_SHADOW;
-  ctx.shadowBlur = 2 * ui;
-  ctx.shadowOffsetY = 0.8 * ui;
-
-  mmHits.length = 0;
-  const spots = [];                     // 名字那一趟要复用投影结果
-
-  for (let i = 0; i < playerStates.length; i++) {
-    const s = playerStates[i];
-    if (!s || !s.alive) continue;
-    const [sx, sy] = toScreen(gameToThree(s.x, s.y, s.z));
-    if (!visible([sx, sy])) continue;
-    spots.push({ idx: i, sx, sy });
+  for (const pane of layout.panes) {
+    const cam = pane.camera;
+    const spanZ = cam ? cam.right - cam.left : 0;
+    const spanX = cam ? cam.top - cam.bottom : 0;
+    if (!(spanZ > 0) || !(spanX > 0)) continue;
+    const pw = pane.w;
+    const ph = pane.h;
+    const minTextY = (pane.topInset || 0) + 1;
+    const toScreen = (p) => [
+      (p.z - cam.left) / spanZ * pw,
+      (cam.top - p.x) / spanX * ph,
+    ];
+    const visible = ([x, y]) => x > -32 && y > -32 && x < pw + 32 && y < ph + 32;
+    // 双层模式下每一层只收本层高度范围的标记；单层地图的 pane.floor 是 null。
+    const onFloor = (z) => {
+      if (!pane.floor) return true;
+      if (!Number.isFinite(z)) return false;
+      return (z < layout.lowerBelowZ ? 'lower' : 'upper') === pane.floor;
+    };
 
     ctx.save();
-    ctx.translate(sx, sy);
-    // 世界朝向 (game x, game y) = (cos yaw, sin yaw)；屏幕右 = +game x、屏幕上 =
-    // +game y，所以屏幕方向是 (cos yaw, -sin yaw)，也就是 canvas 旋转 -yaw。
-    ctx.rotate(-(s.yaw || 0) * Math.PI / 180);
     ctx.beginPath();
-    ctx.moveTo(L, 0);
-    ctx.lineTo(-B, W);
-    ctx.lineTo(-N, 0);
-    ctx.lineTo(-B, -W);
-    ctx.closePath();
-    ctx.fillStyle = teams[i] === 'CT' ? '#5b9bd5' : '#e8a240';
-    ctx.fill();
-    ctx.shadowColor = 'transparent';   // 填充已经带过阴影，描边不要再叠一层
-    ctx.stroke();
-    ctx.restore();
-  }
+    ctx.rect(pane.x, pane.y, pw, ph);
+    ctx.clip();
+    ctx.translate(pane.x, pane.y);
 
-  // ── 名字：只有 2D 回放这一档画 ────────────────────────────────────────
-  // 角落那块 200px 的地图上 10 个名字会糊成一片，而且那里本来就只是"人在哪"的
-  // 参考；点开的 2D 回放才是"看清楚谁是谁"的地方。
-  //
-  // 位置要**避让**：一坨人挤在同一个房间时，名字全写右边就会叠成一串
-  // （"XANTARESJimpthat"）。所以每个名字按「右 → 左 → 右下/右上 …→ 正上/正下」
-  // 依次试，取第一个既不出画布、又不压已放好的名字、也不压任何箭头的位置。
-  // 名字单独一趟、画在所有箭头之后：写名字的时候箭头已经全部落笔。
-  if (minimapMode2D) {
-    ctx.save();
-    ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 3 * ui;
-    ctx.strokeStyle = MM_NAME_OUTLINE;
-    ctx.shadowColor = 'transparent';
-    ctx.font = `600 ${MM_NAME_CSS * ui}px ${MM_NAME_FONT}`;
-    const halfText = MM_NAME_CSS * ui * 0.62;
-    const lineH = MM_NAME_CSS * ui * 1.35;
-    const gap = arrow * 0.55 + 2 * ui;
-    const pad = 2 * ui;
+    ctx.lineWidth = 1 * ui;
+    ctx.strokeStyle = MM_OUTLINE;
+    ctx.shadowColor = MM_SHADOW;
+    ctx.shadowBlur = 2 * ui;
+    ctx.shadowOffsetY = 0.8 * ui;
+    const spots = [];                   // 名字那一趟要复用本 pane 的投影结果
 
-    const rectOf = (c, tw) => {
-      const x0 = c.align === 'left' ? c.x : c.align === 'right' ? c.x - tw : c.x - tw / 2;
-      return { x0, x1: x0 + tw, y0: c.y - halfText, y1: c.y + halfText };
-    };
-    const clash = (a, b) =>
-      a.x0 < b.x1 + pad && a.x1 > b.x0 - pad && a.y0 < b.y1 + pad && a.y1 > b.y0 - pad;
-    const hitsCircle = (r, cx, cy, cr) => {
-      const dx = Math.max(r.x0 - cx, 0, cx - r.x1);
-      const dy = Math.max(r.y0 - cy, 0, cy - r.y1);
-      return dx * dx + dy * dy < cr * cr;
-    };
+    for (let i = 0; i < playerStates.length; i++) {
+      const s = playerStates[i];
+      if (!s || !s.alive || !onFloor(s.z)) continue;
+      const [sx, sy] = toScreen(gameToThree(s.x, s.y, s.z));
+      if (!visible([sx, sy])) continue;
+      spots.push({ idx: i, sx, sy });
 
-    const taken = [];
-    for (const { idx, sx, sy } of spots) {
-      const text = playerName(idx);
-      if (!text) continue;
-      const tw = ctx.measureText(text).width;
-      const cands = [
-        { x: sx + gap, y: sy, align: 'left' },
-        { x: sx - gap, y: sy, align: 'right' },
-        { x: sx + gap, y: sy - lineH, align: 'left' },
-        { x: sx + gap, y: sy + lineH, align: 'left' },
-        { x: sx - gap, y: sy - lineH, align: 'right' },
-        { x: sx - gap, y: sy + lineH, align: 'right' },
-        { x: sx, y: sy - arrow * 0.85 - halfText, align: 'center' },
-        { x: sx, y: sy + arrow * 0.85 + halfText, align: 'center' },
-      ];
-      let pick = null;
-      for (const c of cands) {
-        const r = rectOf(c, tw);
-        if (r.x0 < 1 || r.x1 > w - 1 || r.y0 < 1 || r.y1 > h - 1) continue;
-        if (taken.some((t) => clash(r, t))) continue;
-        if (spots.some((s) => hitsCircle(r, s.sx, s.sy, arrow * 0.55))) continue;
-        pick = { c, r };
-        break;
-      }
-      // 实在挤不下（10 个人贴在一起）：退回右边那一档，宁可压一点也别把名字丢了
-      if (!pick) pick = { c: cands[0], r: rectOf(cands[0], tw) };
-      taken.push(pick.r);
-
-      ctx.textAlign = pick.c.align;
-      ctx.strokeText(text, pick.c.x, pick.c.y);
-      ctx.fillStyle = teams[idx] === 'CT' ? MM_NAME_CT : MM_NAME_T;
-      ctx.fillText(text, pick.c.x, pick.c.y);
-
-      // 热区记在 CSS 像素上：点击是 DOM 事件给的坐标，别在这里再来回换算
-      mmHits.push({
-        idx,
-        x: sx / ui,
-        y: sy / ui,
-        r: Math.max(sizes.arrow * 0.75, 8),
-        nx0: pick.r.x0 / ui - 1, nx1: pick.r.x1 / ui + 1,
-        ny0: pick.r.y0 / ui, ny1: pick.r.y1 / ui,
-      });
+      ctx.save();
+      ctx.translate(sx, sy);
+      // 世界朝向 (game x, game y) = (cos yaw, sin yaw)；屏幕右 = +game x、屏幕上 =
+      // +game y，所以屏幕方向是 (cos yaw, -sin yaw)，也就是 canvas 旋转 -yaw。
+      ctx.rotate(-(s.yaw || 0) * Math.PI / 180);
+      ctx.beginPath();
+      ctx.moveTo(L, 0);
+      ctx.lineTo(-B, W);
+      ctx.lineTo(-N, 0);
+      ctx.lineTo(-B, -W);
+      ctx.closePath();
+      ctx.fillStyle = teams[i] === 'CT' ? '#5b9bd5' : '#e8a240';
+      ctx.fill();
+      ctx.shadowColor = 'transparent'; // 填充已经带过阴影，描边不要再叠一层
+      ctx.stroke();
+      ctx.restore();
     }
+
+    // ── 名字：只有 2D 回放这一档画 ──────────────────────────────────────
+    // 角落那块 200px 的地图上 10 个名字会糊成一片，而且那里本来就只是"人在哪"的
+    // 参考；点开的 2D 回放才是"看清楚谁是谁"的地方。
+    //
+    // 位置要**避让**：一坨人挤在同一个房间时，名字全写右边就会叠成一串
+    // （"XANTARESJimpthat"）。所以每个名字按「右 → 左 → 右下/右上 …→ 正上/正下」
+    // 依次试，取第一个既不出 pane、又不压已放好的名字、也不压任何箭头的位置。
+    // Nuke 的两个 pane 各算各的避让，名字不会越过中间的分隔线。
+    if (minimapMode2D && (!pane.floor || pw / uiX >= MM_MIN_LAYER_NAME_WIDTH)) {
+      ctx.save();
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3 * ui;
+      ctx.strokeStyle = MM_NAME_OUTLINE;
+      ctx.shadowColor = 'transparent';
+      ctx.font = `600 ${MM_NAME_CSS * ui}px ${MM_NAME_FONT}`;
+      const halfText = MM_NAME_CSS * ui * 0.62;
+      const lineH = MM_NAME_CSS * ui * 1.35;
+      const gap = arrow * 0.55 + 2 * ui;
+      const pad = 2 * ui;
+
+      const rectOf = (c, tw) => {
+        const x0 = c.align === 'left' ? c.x : c.align === 'right' ? c.x - tw : c.x - tw / 2;
+        return { x0, x1: x0 + tw, y0: c.y - halfText, y1: c.y + halfText };
+      };
+      const clash = (a, b) =>
+        a.x0 < b.x1 + pad && a.x1 > b.x0 - pad && a.y0 < b.y1 + pad && a.y1 > b.y0 - pad;
+      const hitsCircle = (r, cx, cy, cr) => {
+        const dx = Math.max(r.x0 - cx, 0, cx - r.x1);
+        const dy = Math.max(r.y0 - cy, 0, cy - r.y1);
+        return dx * dx + dy * dy < cr * cr;
+      };
+
+      const taken = [];
+      for (const { idx, sx, sy } of spots) {
+        const text = playerName(idx);
+        if (!text) continue;
+        const tw = ctx.measureText(text).width;
+        const cands = [
+          { x: sx + gap, y: sy, align: 'left' },
+          { x: sx - gap, y: sy, align: 'right' },
+          { x: sx + gap, y: sy - lineH, align: 'left' },
+          { x: sx + gap, y: sy + lineH, align: 'left' },
+          { x: sx - gap, y: sy - lineH, align: 'right' },
+          { x: sx - gap, y: sy + lineH, align: 'right' },
+          { x: sx, y: sy - arrow * 0.85 - halfText, align: 'center' },
+          { x: sx, y: sy + arrow * 0.85 + halfText, align: 'center' },
+        ];
+        let pick = null;
+        for (const c of cands) {
+          const r = rectOf(c, tw);
+          if (r.x0 < 1 || r.x1 > pw - 1 || r.y0 < minTextY || r.y1 > ph - 1) continue;
+          if (taken.some((t) => clash(r, t))) continue;
+          if (spots.some((s) => hitsCircle(r, s.sx, s.sy, arrow * 0.55))) continue;
+          pick = { c, r };
+          break;
+        }
+        // 实在挤不下（10 个人贴在一起）：退回右边那一档，宁可压一点也别把名字丢了
+        if (!pick) pick = { c: cands[0], r: rectOf(cands[0], tw) };
+        taken.push(pick.r);
+
+        ctx.textAlign = pick.c.align;
+        ctx.strokeText(text, pick.c.x, pick.c.y);
+        ctx.fillStyle = teams[idx] === 'CT' ? MM_NAME_CT : MM_NAME_T;
+        ctx.fillText(text, pick.c.x, pick.c.y);
+
+        // 热区记在 CSS 像素上（相对整张 overlay）：点击是 DOM 事件给的坐标。
+        mmHits.push({
+          idx,
+          x: (pane.x + sx) / uiX,
+          y: (pane.y + sy) / uiY,
+          r: Math.max(sizes.arrow * 0.75, 8),
+          nx0: (pane.x + pick.r.x0) / uiX - 1,
+          nx1: (pane.x + pick.r.x1) / uiX + 1,
+          ny0: (pane.y + pick.r.y0) / uiY,
+          ny1: (pane.y + pick.r.y1) / uiY,
+          floor: pane.floor ?? null,
+        });
+      }
+      ctx.restore();
+    } else if (minimapMode2D) {
+      // 窄的下层 pane 不写名字，但箭头仍必须可点：补一份只有圆形热区的命中。
+      // 名字矩形退化成箭头中心一个点，`minimapPlayerAt` 的「先圆后矩形」两趟判定
+      // 对它等价于「只按箭头找」。
+      for (const { idx, sx, sy } of spots) {
+        const x = (pane.x + sx) / uiX;
+        const y = (pane.y + sy) / uiY;
+        mmHits.push({
+          idx,
+          x, y,
+          r: Math.max(sizes.arrow * 0.75, 8),
+          nx0: x, nx1: x,
+          ny0: y, ny1: y,
+          floor: pane.floor ?? null,
+        });
+      }
+    }
+
+    if (bombPos && onFloor(bombPos[2])) {
+      const [bx, by] = toScreen(gameToThree(bombPos[0], bombPos[1], bombPos[2]));
+      if (visible([bx, by])) {
+        const r = bomb / 2 * (1 + 0.08 * Math.sin(performance.now() / 300));
+        ctx.beginPath();
+        ctx.arc(bx, by, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff2b2b';
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.stroke();
+      }
+    }
+
     ctx.restore();
   }
-
-  if (bombPos) {
-    const [bx, by] = toScreen(gameToThree(bombPos[0], bombPos[1], bombPos[2]));
-    if (visible([bx, by])) {
-      const r = bomb / 2 * (1 + 0.08 * Math.sin(performance.now() / 300));
-      ctx.beginPath();
-      ctx.arc(bx, by, r, 0, Math.PI * 2);
-      ctx.fillStyle = '#ff2b2b';
-      ctx.fill();
-      ctx.shadowColor = 'transparent';
-      ctx.stroke();
-    }
-  }
-
-  ctx.restore();
 }
 
 /**
@@ -899,7 +1150,8 @@ export function minimapHitDebug() {
  * 测试拿它核对「炸弹比箭头小」，截图脚本也能用它把量到的像素换回来 —— 这几个
  * 数不该只活在绘制函数里。
  *
- * @returns {{mode: string, css: number, canvas: number, grow: number,
+ * @returns {{mode: string, css: number, canvas: number, cssSize: number[],
+ *            canvasSize: number[], grow: number,
  *            arrow: number, bomb: number}|null}
  */
 export function minimapGlyphMetrics() {
@@ -912,10 +1164,34 @@ export function minimapGlyphMetrics() {
     mode: minimapMode2D ? '2d' : 'small',
     css,
     canvas: el.width,
+    cssSize: [el.clientWidth, el.clientHeight],
+    canvasSize: [el.width, el.height],
     grow: m.grow,
     arrow: m.arrow,
     bomb: m.bomb,
   };
+}
+
+/**
+ * 分层地图各 pane 的正交相机取景框（调试 / 测试用）：
+ * `{lower: {left, right, bottom, top}, upper: {...}}`。单层时返回 `null`
+ * —— 单层仍然直接读导出的 `minimapCamera`，和旧测试保持同一口径。
+ */
+export function minimapCameraDebug() {
+  const radar = currentMinimapRadar();
+  if (!radar?.layers?.length) return null;
+  const out = {};
+  for (const layer of radar.layers) {
+    const cam = minimapLayerCameras.get(layer.id);
+    if (!cam) continue;
+    out[layer.id] = {
+      left: cam.left,
+      right: cam.right,
+      bottom: cam.bottom,
+      top: cam.top,
+    };
+  }
+  return out;
 }
 
 // ── 雷达贴图平面 ────────────────────────────────────────────────────────────
@@ -939,7 +1215,7 @@ const RADAR_PLANE_Y = 0.02;
 function ensureRadarMesh(radar) {
   if (radarMesh && radarMeshMap === radar.map) return radarMesh;
   if (radarMesh) {
-    scene.remove(radarMesh);
+    minimapRadarScene.remove(radarMesh);
     radarMesh.geometry.dispose();
     radarMesh.material.dispose();
     radarMesh = null;
@@ -975,7 +1251,9 @@ function ensureRadarMesh(radar) {
   mesh.name = 'minimap-radar';
   mesh.renderOrder = -1;
   mesh.frustumCulled = false;
-  scene.add(mesh);
+  // 底图单独一个 scene：Nuke 双层绘制时主场景要按楼层用 clipping plane 裁切，
+  // 而底图平面必须两层都完整可见。放主 scene 里会被另一层的裁切面切掉。
+  minimapRadarScene.add(mesh);
 
   radarMesh = mesh;
   radarMeshMap = radar.map;
@@ -983,8 +1261,9 @@ function ensureRadarMesh(radar) {
 }
 
 /**
- * nuke / train / vertigo 有上下两层雷达图，和游戏一样按高度切换：
- * 优先看第一人称视角跟随的那名玩家，否则看存活玩家里的多数。
+ * train / vertigo（以及没配置分栏的旧 Nuke 资产）有上下两层雷达图：
+ * 和原来一样按高度切换，优先看第一人称跟随的玩家，否则看存活玩家里的多数。
+ * Nuke 则在 `layers.json` 里配置了双层并排显示，走 `buildMinimapPanes`。
  */
 function pickRadarTexture(radar, playerStates, focusIdx) {
   if (!radar.lowerTexture || radar.lowerBelowZ === null) return radar.texture;
@@ -1005,6 +1284,92 @@ function pickRadarTexture(radar, playerStates, focusIdx) {
 }
 
 /**
+ * 给分层地图准备两台相机。单层地图用 `minimapDefaultCamera`，这样在 Nuke 切回
+ * 其它地图时，不会沿用 Nuke 旧相机上的取景。
+ */
+function ensureMinimapCameras(radar) {
+  if (!radar || !radar.layers || radar.layers.length !== 2) {
+    minimapCamera = minimapDefaultCamera;
+    return;
+  }
+  for (const layer of radar.layers) {
+    if (!minimapLayerCameras.has(layer.id)) {
+      minimapLayerCameras.set(layer.id, createMinimapCamera());
+    }
+  }
+  const upper = minimapLayerCameras.get('upper');
+  const lower = minimapLayerCameras.get('lower');
+  if (!upper || !lower) {
+    // 配置异常时按单层处理，避免把视角交给一台不存在的相机
+    minimapCamera = minimapDefaultCamera;
+    return;
+  }
+  minimapCamera = upper;
+}
+
+/**
+ * 把一层的地图裁切完整放进它自己的 pane（contain，不拉伸），并在顶部留出
+ * CSS 层名标签带。
+ *
+ * 相机水平轴 = 世界 z、垂直轴 = 世界 x，所以直接以裁切中心做正交取景。标签带
+ * 是屏幕空间的概念：相机垂直视口按 `heightPx / (heightPx - topInsetPx)` 放大，
+ * 多出来的世界范围全部放在地图上方（相机底边贴着地图底边）。这样箭头和 2D
+ * 名字不会压在「下层 B / 上层」标签下面，地图只是略微缩小。
+ */
+function frameLayerCamera(camera, rect, widthPx, heightPx, topInsetPx) {
+  const halfX = (rect.xTop - rect.xBottom) / 2;
+  const halfZ = (rect.zRight - rect.zLeft) / 2;
+  const inset = Math.min(Math.max(topInsetPx, 0), heightPx * 0.4);
+  const usableHeight = Math.max(1, heightPx - inset);
+  const availableAspect = widthPx / usableHeight;
+  const fitHalfVertical = Math.max(halfX, halfZ / Math.max(availableAspect, 1e-6));
+  const halfVertical = fitHalfVertical * (heightPx / usableHeight);
+  const halfHorizontal = halfVertical * (widthPx / heightPx);
+  const centerZ = (rect.zLeft + rect.zRight) / 2;
+  camera.left = centerZ - halfHorizontal;
+  camera.right = centerZ + halfHorizontal;
+  camera.bottom = rect.xBottom;
+  camera.top = rect.xBottom + halfVertical * 2;
+  camera.updateProjectionMatrix();
+}
+
+/**
+ * 分栏布局和 DOM 的联动：给容器加 `mm-layered`（CSS 据此改宽高比、显示层名），
+ * 并在模式切换时通知 main.js 重新算放大态的尺寸。
+ *
+ * 全屏放大态的长宽由 main.js 写内联样式，所以只改 class 不够，需要广播一个事件。
+ * 单层地图会移掉 Nuke 留下的 CSS 变量，回到原来的 200² / 140²。
+ */
+function syncMinimapLayout(radar) {
+  const box = document.getElementById('minimap-container');
+  if (!box) return;
+  const layers = radar?.layers;
+  const layered = Array.isArray(layers) && layers.length === 2;
+  const prevLayered = box.classList.contains('mm-layered');
+  const prevAspect = Number(box.style.getPropertyValue('--mm-aspect')) || null;
+
+  let aspect = 1;
+  let lowerShare = 0.5;
+  if (layered) {
+    aspect = layers.reduce((sum, layer) => sum + layer.aspect, 0);
+    const lower = layers.find((layer) => layer.id === 'lower');
+    lowerShare = lower ? lower.aspect / aspect : 0.5;
+  }
+
+  box.classList.toggle('mm-layered', layered);
+  if (layered) {
+    box.style.setProperty('--mm-aspect', aspect.toFixed(6));
+    box.style.setProperty('--mm-lower-share', `${(lowerShare * 100).toFixed(4)}%`);
+  } else {
+    box.style.removeProperty('--mm-aspect');
+    box.style.removeProperty('--mm-lower-share');
+  }
+  if (prevLayered !== layered || Math.abs((prevAspect ?? 1) - aspect) > 1e-6) {
+    window.dispatchEvent(new CustomEvent('minimap-layout-change'));
+  }
+}
+
+/**
  * 后备分辨率跟着**显示尺寸**走。
  *
  * 角落那块小地图是 200px，256 的后备画布够锐；点开成 2D 回放后同一块画布会有
@@ -1014,22 +1379,31 @@ function pickRadarTexture(radar, playerStates, focusIdx) {
  * 每帧量一次 `clientWidth` 就够了：放大 / 缩小窗口、点开 2D 回放都会在这一步
  * 自动跟上，调用方不需要再通知谁。
  *
- * @returns {number} 画布的显示边长（CSS 像素）；面板还没显示出来时是 0
+ * 单层地图的显示区域是正方形，后备画布也保持方形（256²）；Nuke 的双层分栏是
+ * 宽矩形，所以后备高度仍按短边取 256 起步，宽度按实际显示长宽比放大。这样每层
+ * 地图的像素密度和原来的小地图一致，不会因为分栏变宽而变糊。
+ *
+ * @returns {{cssW:number, cssH:number}|null} 画布的显示尺寸（CSS 像素）
  */
 function syncMinimapCanvasSize() {
   const el = minimapRenderer.domElement;
-  const css = Math.min(el.clientWidth, el.clientHeight);
-  if (!css) return 0;
+  const cssW = el.clientWidth;
+  const cssH = el.clientHeight;
+  if (!cssW || !cssH) return null;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const target = Math.max(256, Math.min(1024, Math.round(css * dpr)));
-  if (el.width !== target) {
-    minimapRenderer.setSize(target, target, false);   // false = 别动 CSS
+  const shortSide = Math.min(cssW, cssH);
+  // 方形的单层地图：targetH = targetW = clamp(短边 * dpr, 256, 1024)，和以前一致。
+  // 分栏的宽矩形：高度照旧，宽度跟显示长宽比走。
+  const targetH = Math.max(256, Math.min(1024, Math.round(shortSide * dpr)));
+  const targetW = Math.max(1, Math.round(targetH * (cssW / Math.max(cssH, 1))));
+  if (el.width !== targetW || el.height !== targetH) {
+    minimapRenderer.setSize(targetW, targetH, false);   // false = 别动 CSS
     if (minimapOverlay) {
-      minimapOverlay.canvas.width = target;
-      minimapOverlay.canvas.height = target;
+      minimapOverlay.canvas.width = targetW;
+      minimapOverlay.canvas.height = targetH;
     }
   }
-  return css;
+  return { cssW, cssH };
 }
 
 /**
@@ -1086,19 +1460,95 @@ export function registerMinimapPass(fn) {
 }
 
 /**
+ * 把整块小地图分成 pane：单层地图就是一块，Nuke 是「下层 B | 上层」。
+ *
+ * 分栏宽度按两层裁切的宽高比分配（下层很窄、上层很宽），每台相机只框自己那层
+ * 的裁切范围。两层都用固定取景：角落态和放大态都铺满各自楼层，不会因为下层
+ * 只剩一个人就自动把另一层挤掉，也不随存活玩家平移。
+ *
+ * `clipPlane` 是给主 3D 场景用的世界空间裁切面（three 的 y = 游戏 z），只筛
+ * 3D 人物 / 烟 / 火 / 炸弹 / 弹道等可见物；2D 箭头和炸弹另在 `onFloor` 里筛。
+ */
+function buildMinimapPanes(radar, w, h, cssW, cssH) {
+  const layers = radar?.layers;
+  if (!Array.isArray(layers) || layers.length !== 2) {
+    return [{
+      id: null,
+      floor: null,
+      x: 0, y: 0, w, h,
+      cssW, cssH,
+      topInset: 0,
+      camera: minimapCamera,
+      layer: null,
+      clipPlane: null,
+    }];
+  }
+
+  const totalAspect = layers.reduce((sum, layer) => sum + layer.aspect, 0);
+  const thresholdY = radar.lowerBelowZ * SCALE;
+  // 与 CSS 的标签 / 收起按钮对应：角落态约 22px，2D 放大态约 34px。
+  const bandCss = minimapMode2D ? 34 : 22;
+  let x = 0;
+  return layers.map((layer, index) => {
+    const pw = index === layers.length - 1
+      ? w - x
+      : Math.max(1, Math.min(w - x - 1, Math.round(w * layer.aspect / totalAspect)));
+    const camera = minimapLayerCameras.get(layer.id);
+    const topInset = bandCss * (h / Math.max(cssH, 1));
+    if (camera) frameLayerCamera(camera, radarLayerRect(radar, layer), pw, h, topInset);
+    const isLower = layer.id === 'lower';
+    const clipPlane = new THREE.Plane(
+      new THREE.Vector3(0, isLower ? -1 : 1, 0),
+      isLower ? thresholdY : -thresholdY,
+    );
+    const pane = {
+      id: layer.id,
+      floor: layer.id,
+      x, y: 0, w: pw, h,
+      cssW, cssH,
+      topInset,
+      camera,
+      layer,
+      clipPlane,
+    };
+    x += pw;
+    return pane;
+  });
+}
+
+/**
  * 渲染小地图：底图（雷达图 / OBJ 俯视）+ 2D 叠加层上的玩家箭头和炸弹标记。
  */
 export function renderMinimap(playerStates, teams, bombPos) {
   if (!minimapRenderer || !minimapCamera) return;
 
+  const radar = currentMinimapRadar();
+  syncMinimapLayout(radar);
+  ensureMinimapCameras(radar);
   const css = syncMinimapCanvasSize();
   if (!css) return;                       // #app 还藏着，没有可量的尺寸
 
+  const zoomMap = radar?.map ?? '';
+  if (zoomMap !== mmZoomMap) {
+    mmZoomMap = zoomMap;
+    resetMinimapZoom();
+    mmSnapNext = true;
+  }
+
   const w = minimapRenderer.domElement.width;
   const h = minimapRenderer.domElement.height;
+  const layered = !!(radar?.layers?.length === 2);
+  const singleManual = !layered && mmSingleZoom > MM_MIN_ZOOM + 1e-3;
 
   // ── 取景 ──────────────────────────────────────────────────────────────
-  if (minimapMode2D) {
+  // Nuke 双层分栏的取景在 buildMinimapPanes 里按各层裁切固定好；单层地图沿用
+  // 原来的「角落跟存活玩家缩放 / 2D 回放锁整张图」逻辑。
+  if (layered) {
+    mmSnapNext = false;
+  } else if (singleManual) {
+    // 滚轮缩放后把取景锁定在光标周围，直到滚回 1×。不再跟着存活玩家移动，
+    // 否则用户刚放大看清的位置会被下一帧的自动跟随挪走。
+  } else if (minimapMode2D) {
     // 2D 回放：整张地图、固定不动。这一档是「看回放」，位置关系要的是稳定参照 ——
     // 跟着存活玩家缩放 / 平移的话，每换一个采样点地图就自己动一下。
     const ext = mapExtent();
@@ -1147,78 +1597,184 @@ export function renderMinimap(playerStates, teams, bombPos) {
     }
   }
 
-  if (mmSnapNext) {
-    // 刚切档：直接落位，别让地图自己滑一段（切过去的第一帧就是最终取景）
-    mmCurSpan = mmTargetSpan;
-    mmCurCenter.copy(mmTargetCenter);
-    mmSnapNext = false;
-  } else {
-    mmCurCenter.x += (mmTargetCenter.x - mmCurCenter.x) * 0.08;   // z
-    mmCurCenter.y += (mmTargetCenter.y - mmCurCenter.y) * 0.08;   // x
-    mmCurSpan += (mmTargetSpan - mmCurSpan) * 0.08;
+  if (!layered) {
+    if (singleManual) {
+      // 手动缩放：mmSingleSpanX 是垂直（世界 x）视野，水平按画布宽高比展开。
+      const halfSpan = mmSingleSpanX / 2;
+      const hsx = halfSpan * (w / h);
+      minimapCamera.left = mmSingleCenter.x - hsx;
+      minimapCamera.right = mmSingleCenter.x + hsx;
+      minimapCamera.bottom = mmSingleCenter.y - halfSpan;
+      minimapCamera.top = mmSingleCenter.y + halfSpan;
+      minimapCamera.updateProjectionMatrix();
+    } else {
+      if (mmSnapNext) {
+        // 刚切档：直接落位，别让地图自己滑一段（切过去的第一帧就是最终取景）
+        mmCurSpan = mmTargetSpan;
+        mmCurCenter.copy(mmTargetCenter);
+        mmSnapNext = false;
+      } else {
+        mmCurCenter.x += (mmTargetCenter.x - mmCurCenter.x) * 0.08;   // z
+        mmCurCenter.y += (mmTargetCenter.y - mmCurCenter.y) * 0.08;   // x
+        mmCurSpan += (mmTargetSpan - mmCurSpan) * 0.08;
+      }
+
+      const halfSpan = mmCurSpan / 2;
+      const hsx = halfSpan * (w / h);
+      minimapCamera.left   = mmCurCenter.x - hsx;          // 水平轴 = z
+      minimapCamera.right  = mmCurCenter.x + hsx;
+      minimapCamera.bottom = mmCurCenter.y - halfSpan;     // 垂直轴 = x
+      minimapCamera.top    = mmCurCenter.y + halfSpan;
+      minimapCamera.updateProjectionMatrix();
+    }
   }
 
-  const halfSpan = mmCurSpan / 2;
-  const hsx = halfSpan * (w / h);
-  minimapCamera.left   = mmCurCenter.x - hsx;          // 水平轴 = z
-  minimapCamera.right  = mmCurCenter.x + hsx;
-  minimapCamera.bottom = mmCurCenter.y - halfSpan;     // 垂直轴 = x
-  minimapCamera.top    = mmCurCenter.y + halfSpan;
-  minimapCamera.updateProjectionMatrix();
+  const panes = buildMinimapPanes(radar, w, h, css.cssW, css.cssH);
+  // Nuke 各层的手动缩放是在基础取景上的比例 / 归一化中心。必须在
+  // frameLayerCamera 之后应用；图层底图裁切矩形仍来自 layer，不随缩放变化。
+  if (layered) {
+    for (const pane of panes) {
+      const state = mmLayerZoom.get(pane.id);
+      const cam = pane.camera;
+      if (!state || !cam || state.zoom <= 1.0001) continue;
+      const baseLeft = cam.left;
+      const baseRight = cam.right;
+      const baseTop = cam.top;
+      const baseBottom = cam.bottom;
+      const baseSpanZ = baseRight - baseLeft;
+      const baseSpanX = baseTop - baseBottom;
+      const spanZ = baseSpanZ / state.zoom;
+      const spanX = baseSpanX / state.zoom;
+      const centerZ = baseLeft + state.u * baseSpanZ;
+      const centerX = baseTop - state.v * baseSpanX;
+      cam.left = Math.min(baseRight - spanZ, Math.max(baseLeft, centerZ - spanZ / 2));
+      cam.right = cam.left + spanZ;
+      cam.top = Math.min(baseTop, Math.max(baseBottom + spanX, centerX + spanX / 2));
+      cam.bottom = cam.top - spanX;
+      cam.updateProjectionMatrix();
+    }
+  }
+  mmLastOverlayLayout = {
+    cssW: css.cssW,
+    cssH: css.cssH,
+    panes: panes.map((pane) => ({
+      id: pane.id,
+      cssX: (pane.x / Math.max(1, w)) * css.cssW,
+      cssW: (pane.w / Math.max(1, w)) * css.cssW,
+    })),
+  };
+  const layout = {
+    ...css,
+    lowerBelowZ: layered ? radar.lowerBelowZ : null,
+    panes,
+  };
 
   // 标记的屏幕上大小是固定的（画在 2D 叠加层上，按像素写死），所以这里不需要
   // 再按取景缩放去补偿。
 
-  // ── Render everything in one pass ─────────────────────────────────────
-  // 有官方雷达图时：把 OBJ 藏掉、铺一块贴了雷达图的平面，地图不用再切灰阶材质；
-  // 没有时退回原来的「OBJ 俯视 + 高程灰阶」，所以老地图/没抽资产的环境照样能用。
+  // 有官方雷达图时：把 OBJ 藏掉，先在独立的雷达 scene 里铺各层底图，再渲染
+  // 人物 / 道具；双层模式的主场景用世界空间 clipping plane 筛楼层。没有雷达图时
+  // 退回原来的「OBJ 俯视 + 高程灰阶」，老地图 / 没抽资产的环境照样能用。
   const origBg = scene.background;
   const origFog = scene.fog;
-  scene.background = new THREE.Color(0x1a2a3a);
-  scene.fog = null;
-
-  const radar = currentMinimapRadar();
   const useRadar = !!(radar && radar.texture);
   const sceneGrid = useRadar ? scene.getObjectByName('scene-grid') : null;
-  if (useRadar) {
-    const mesh = ensureRadarMesh(radar);
-    const tex = pickRadarTexture(radar, playerStates, cameraMode === 'first' ? focusedPlayerIdx : -1);
-    if (mesh.material.map !== tex) {
-      mesh.material.map = tex;
-      mesh.material.needsUpdate = true;
-    }
-    mesh.visible = true;
-    mapGroup.visible = false;
-    if (sceneGrid) sceneGrid.visible = false;
-  }
   // 图权是主视图的透明叠层，不是小地图的底层数据；小地图期间先藏掉，画完再恢复。
   const mapControlLayer = scene.getObjectByName('map-control-layer');
   const mapControlWasVisible = mapControlLayer ? mapControlLayer.visible : false;
+  const mapGroupWasVisible = mapGroup.visible;
+  const sceneGridWasVisible = sceneGrid ? sceneGrid.visible : false;
   if (mapControlLayer) mapControlLayer.visible = false;
-  try {
-    // 只在这一次绘制期间生效的视觉调整（现在只有「烟压暗」），画完必须还原
-    if (minimapPassHook) minimapPassHook(true);
-    if (!useRadar) applyMinimapMapStyle();
-    minimapRenderer.render(scene, minimapCamera);
-  } finally {
-    if (minimapPassHook) minimapPassHook(false);
-    if (useRadar) {
-      mapGroup.visible = true;
-      if (radarMesh) radarMesh.visible = false;
-      if (sceneGrid) sceneGrid.visible = true;
-    } else {
-      restoreMapStyle();
-    }
-    if (mapControlLayer) mapControlLayer.visible = mapControlWasVisible;
-  }
 
-  scene.background = origBg;
-  scene.fog = origFog;
+  if (useRadar) {
+    const mesh = ensureRadarMesh(radar);
+    mesh.visible = true;
+    if (!layered) {
+      const tex = pickRadarTexture(radar, playerStates, cameraMode === 'first' ? focusedPlayerIdx : -1);
+      if (mesh.material.map !== tex) {
+        mesh.material.map = tex;
+        mesh.material.needsUpdate = true;
+      }
+    }
+    mapGroup.visible = false;
+    if (sceneGrid) sceneGrid.visible = false;
+
+    const r = minimapRenderer;
+    const prevAutoClear = r.autoClear;
+    const prevScissorTest = r.getScissorTest();
+    const prevViewport = r.getViewport(new THREE.Vector4());
+    const prevScissor = r.getScissor(new THREE.Vector4());
+    const prevClearColor = r.getClearColor(new THREE.Color());
+    const prevClearAlpha = r.getClearAlpha();
+    const prevClippingPlanes = r.clippingPlanes;
+    scene.background = null;
+    scene.fog = null;
+    try {
+      r.autoClear = false;
+      r.setScissorTest(false);
+      r.setViewport(0, 0, w, h);
+      r.setClearColor(0x1a2a3a, 1);
+      r.clear(true, true, true);
+
+      for (const pane of panes) {
+        r.setViewport(pane.x, pane.y, pane.w, pane.h);
+        r.setScissor(pane.x, pane.y, pane.w, pane.h);
+        r.setScissorTest(true);
+
+        // 底图不裁切：每层先铺自己的整张裁切；下层 B 的底图平面也在世界 y≈0，
+        // 若跟着主场景一起裁会被「只留下层」的平面切掉。
+        r.clippingPlanes = [];
+        if (layered && pane.layer) {
+          if (mesh.material.map !== pane.layer.texture) {
+            mesh.material.map = pane.layer.texture;
+            mesh.material.needsUpdate = true;
+          }
+        }
+        r.render(minimapRadarScene, pane.camera);
+
+        // 人物 / 烟 / 火 / 炸弹等 3D 物件按楼层裁切，只让小地图那一趟生效。
+        r.clippingPlanes = pane.clipPlane ? [pane.clipPlane] : [];
+        if (minimapPassHook) minimapPassHook(true);
+        try {
+          r.render(scene, pane.camera);
+        } finally {
+          if (minimapPassHook) minimapPassHook(false);
+        }
+      }
+    } finally {
+      r.clippingPlanes = prevClippingPlanes;
+      r.setScissorTest(prevScissorTest);
+      r.setViewport(prevViewport.x, prevViewport.y, prevViewport.z, prevViewport.w);
+      r.setScissor(prevScissor.x, prevScissor.y, prevScissor.z, prevScissor.w);
+      r.setClearColor(prevClearColor, prevClearAlpha);
+      r.autoClear = prevAutoClear;
+      mapGroup.visible = mapGroupWasVisible;
+      if (sceneGrid) sceneGrid.visible = sceneGridWasVisible;
+      if (mapControlLayer) mapControlLayer.visible = mapControlWasVisible;
+      scene.background = origBg;
+      scene.fog = origFog;
+    }
+  } else {
+    // 没有官方雷达资产时的旧画法：OBJ 俯视 + 高程灰阶。
+    scene.background = new THREE.Color(0x1a2a3a);
+    scene.fog = null;
+    applyMinimapMapStyle();
+    try {
+      if (minimapPassHook) minimapPassHook(true);
+      minimapRenderer.render(scene, minimapCamera);
+    } finally {
+      if (minimapPassHook) minimapPassHook(false);
+      restoreMapStyle();
+      if (mapControlLayer) mapControlLayer.visible = mapControlWasVisible;
+      scene.background = origBg;
+      scene.fog = origFog;
+    }
+  }
 
   // ── 标记画到 2D 叠加层 ───────────────────────────────────────────────
   // 底图渲染完之后再画，读代码时顺序就是「先底图、再标记」；两块画布本来就是分开的
   // （`#minimap-overlay` 在 DOM 里排在 `#minimap-canvas` 后面），所以这里只是叙事顺序。
-  drawMinimapMarkers(playerStates, teams, bombPos, w, h, css);
+  drawMinimapMarkers(playerStates, teams, bombPos, w, h, layout);
 }
 
 export function focusOn(pos) {

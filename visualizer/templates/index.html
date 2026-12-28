@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="doc.replay">cs-net — 可视化回放</title>
 <link rel="stylesheet" href="/static/css/topbar.css?v=20261207b">
-<link rel="stylesheet" href="/static/css/style.css?v=20261226a">
-<link rel="stylesheet" href="/static/css/theme.css?v=20261226a">
+<link rel="stylesheet" href="/static/css/style.css?v=20261228a">
+<link rel="stylesheet" href="/static/css/theme.css?v=20261228a">
 <link rel="stylesheet" href="/static/css/stats.css?v=20261222a">
 
 <script type="importmap">
@@ -139,18 +139,23 @@
 
       <!-- 小地图。点一下放大成一块 2D 回放视野（Esc / 再点一次收起）：放大的是
            同一块画布、同一个正交相机，`scene.js::renderMinimap` 每帧按显示尺寸
-           同步后备分辨率，所以位置和朝向不会重算一套。 -->
+           同步后备分辨率，所以位置和朝向不会重算一套。Nuke 会在同一块画布上
+           分成「下层 B | 上层」两个 pane，各用一台固定取景的正交相机。 -->
       <div id="minimap-container" class="minimap-container"
            role="button" tabindex="0"
-           title="点击放大：2D 回放视图" data-i18n-title="replay.minimap.expand.title"
-           aria-label="小地图，点击放大成 2D 回放视图" data-i18n-aria-label="replay.minimap.aria">
+           title="点击放大：2D 回放视图 · 滚轮缩放 · 放大后左键拖动" data-i18n-title="replay.minimap.expand.title"
+           aria-label="小地图，点击放大成 2D 回放视图，滚轮缩放，放大后按住左键拖动" data-i18n-aria-label="replay.minimap.aria">
         <canvas id="minimap-canvas" width="200" height="200"></canvas>
         <canvas id="minimap-overlay" width="200" height="200"></canvas>
+        <div class="minimap-floor-labels" aria-hidden="true">
+          <span class="mm-floor-label" data-floor="lower" data-i18n="replay.minimap.floor.lowerB">下层 B</span>
+          <span class="mm-floor-label" data-floor="upper" data-i18n="replay.minimap.floor.upper">上层</span>
+        </div>
         <div class="minimap-label"><span class="mm-label-mini">MINIMAP</span><span class="mm-label-2d" data-i18n="replay.minimap.label2d">2D 回放</span></div>
         <button id="minimap-close" class="minimap-close"
                 title="收起（Esc）" data-i18n-title="replay.minimap.close.title"
                 aria-label="收起小地图" data-i18n-aria-label="replay.minimap.close.label">✕</button>
-        <div class="minimap-zoom-hint" data-i18n="replay.minimap.zoomHint">点选手箭头或名字＝跟随他 · 点空白处 / Esc 收起</div>
+        <div class="minimap-zoom-hint" data-i18n="replay.minimap.zoomHint">点选手箭头或名字＝跟随他 · 滚轮缩放 · 放大后按住左键拖动 · 点空白处 / Esc 收起</div>
       </div>
 
       <div id="camera-hint" class="camera-hint" data-i18n="replay.hint.camera">
@@ -723,6 +728,6 @@
   <div id="loading-overlay-text" data-i18n="common.action.loading">加载中…</div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261226a"></script>
+<script type="module" src="/static/js/main.js?v=20261228c"></script>
 </body>
 </html>

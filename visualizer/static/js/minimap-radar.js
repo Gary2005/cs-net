@@ -26,9 +26,13 @@
 import * as THREE from 'three';
 
 const BASE = '/static/assets/radar';
+const LAYERS_FILE = `${BASE}/layers.json`;
 
 /** @type {Promise<object>|null} map.json（只取一次） */
 let tablePromise = null;
+
+/** @type {Promise<object>|null} layers.json（只取一次） */
+let layerTablePromise = null;
 
 /** @type {Map<string, Promise<object|null>>} 每张图的纹理，按地图名缓存 */
 const textureCache = new Map();
@@ -56,6 +60,61 @@ export function loadRadarTable() {
 }
 
 /**
+ * 读 `radar/layers.json`：目前只有 de_nuke 配了上下层的裁切矩形。
+ *
+ * 两张 1024² 官方雷达图里大部分像素是透明的（以及另一层的淡色底图），直接
+ * 并排会各自浪费一大块空白。裁切矩形来自 alpha ≥ 200 的连通内容包围盒，只用于
+ * 小地图分栏显示，不改变世界坐标变换，也不改原图。
+ *
+ * @returns {Promise<object>}
+ */
+export function loadRadarLayerTable() {
+  if (!layerTablePromise) {
+    layerTablePromise = fetch(LAYERS_FILE)
+      .then((r) => (r.ok ? r.json() : {}))
+      .catch(() => ({}));
+  }
+  return layerTablePromise;
+}
+
+/**
+ * 把配置里的两层裁切与已载入的纹理拼成运行时数据。
+ *
+ * 目前只有「下层 B + 上层」这一对；配置不完整、少纹理或裁切越界时退回单层，
+ * 老环境没有 `layers.json` 也能照常显示。每层保留源图里的像素裁切，`scene.js`
+ * 据此换算出各层自己的正交相机范围。
+ *
+ * @param {object|null} def
+ * @param {object} info
+ * @param {{texture: THREE.Texture, lower: THREE.Texture|null}} textures
+ * @returns {Array<object>|null}
+ */
+function buildLayers(def, info, textures) {
+  if (!def || !Array.isArray(def.layers) || !textures.lower) return null;
+  if (typeof info.lower_below_z !== 'number') return null;
+  const byId = new Map();
+  for (const spec of def.layers) {
+    if (spec.id !== 'lower' && spec.id !== 'upper') return null;
+    const crop = Array.isArray(spec.crop) ? spec.crop.map(Number) : [];
+    if (crop.length !== 4 || crop.some((v) => !Number.isFinite(v)) || crop[2] <= 0 || crop[3] <= 0) {
+      return null;
+    }
+    if (crop[0] < 0 || crop[1] < 0
+      || crop[0] + crop[2] > info.width || crop[1] + crop[3] > info.height) {
+      return null;
+    }
+    byId.set(spec.id, {
+      id: spec.id,
+      texture: spec.id === 'lower' ? textures.lower : textures.texture,
+      crop,
+      aspect: crop[2] / crop[3],
+    });
+  }
+  if (!byId.has('lower') || !byId.has('upper')) return null;
+  return ['lower', 'upper'].map((id) => byId.get(id));
+}
+
+/**
  * 载入一张地图的雷达图。
  *
  * 返回的对象同时给出像素尺寸和世界矩形，`scene.js` 据此把图贴成一块平面：
@@ -68,7 +127,7 @@ export function loadRadarTable() {
  */
 export async function loadMinimapRadar(mapName) {
   requested = mapName;
-  const table = await loadRadarTable();
+  const [table, layerTable] = await Promise.all([loadRadarTable(), loadRadarLayerTable()]);
   const info = table[mapName];
   if (!info) {
     if (requested === mapName) current = null;
@@ -106,10 +165,15 @@ export async function loadMinimapRadar(mapName) {
 
   const u0 = info.pos_x;
   const v1 = info.pos_y;
+  const layers = buildLayers(layerTable?.maps?.[mapName], info, tex);
+  if (layerTable?.maps?.[mapName] && !layers) {
+    console.warn(`[minimap] ${mapName} 的分层雷达配置无效，退回单层显示`);
+  }
   current = {
     map: mapName,
     texture: tex.texture,
     lowerTexture: tex.lower,
+    layers,
     lowerBelowZ: typeof info.lower_below_z === 'number' ? info.lower_below_z : null,
     scale: info.scale,
     u0,
@@ -140,5 +204,30 @@ export function radarRect(radar) {
     xBottom: radar.v0 * SCALE,
     zLeft: radar.u0 * SCALE,
     zRight: radar.u1 * SCALE,
+  };
+}
+
+/**
+ * 一层雷达裁切在世界里的范围（three.js 坐标）。
+ *
+ * 行向下对应游戏 `-y`，也就是 three 的 `-x`；列向右对应游戏 `+x`，即 three 的
+ * `+z`。相机本来就是「屏幕右 = +z、屏幕上 = +x」，所以这里每个 pane 的取景框
+ * 只需要中心 + 宽高，不需要额外旋转。
+ *
+ * @param {object} radar
+ * @param {{crop: number[]}} layer
+ * @returns {{xTop:number, xBottom:number, zLeft:number, zRight:number}}
+ */
+export function radarLayerRect(radar, layer) {
+  const [cx, cy, cw, ch] = layer.crop;
+  const uLeft = radar.u0 + cx * radar.scale;
+  const uRight = uLeft + cw * radar.scale;
+  const vTop = radar.v1 - cy * radar.scale;
+  const vBottom = vTop - ch * radar.scale;
+  return {
+    xTop: vTop * SCALE,
+    xBottom: vBottom * SCALE,
+    zLeft: uLeft * SCALE,
+    zRight: uRight * SCALE,
   };
 }

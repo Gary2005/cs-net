@@ -171,6 +171,16 @@ if (!ready) {
 }
 await sleep(600);   // 让雷达底图和第一帧小地图画出来
 
+// 雷达图（map.json + 贴图 + layers.json）和 141 MB 的 OBJ 是并行加载的；无头
+// SwiftShader 下这两条链路谁先完成不固定。等底图就绪再做「2D 取景 = 整张雷达」
+// 的断言，避免把载入时延误判成取景回退。
+let radarReady = false;
+for (let i = 0; i < 80 && !radarReady; i++) {
+  radarReady = await evaluate('Boolean(window.__v5.radar && window.__v5.radar.texture)').catch(() => false);
+  if (!radarReady) await sleep(250);
+}
+check('官方雷达底图已载入', radarReady);
+
 const mm = () => evaluate(`window.__v5.minimap`);
 
 /** 读 2D 叠加层：红色斑点（炸弹）的包围盒 + 箭头像素数，长度都换算成 CSS 像素 */
@@ -334,6 +344,76 @@ const bigCam2 = await camBox();
 check('2D 回放：推进两秒 + 重画后取景一动不动（不缩放不平移）',
   bigCam2.every((v, i) => Math.abs(v - bigCam[i]) < 1e-9),
   `${JSON.stringify(bigCam)} → ${JSON.stringify(bigCam2)}`);
+
+// ── 2a. 滚轮缩放：放大相机的取景，但不放大箭头 / 炸弹字号 ───────────────────
+const wheelAt = async (x, y, deltaY) => {
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel', x, y, deltaX: 0, deltaY,
+  });
+};
+const zoomOverlay = await evaluate(`(() => {
+  const r = document.getElementById('minimap-overlay').getBoundingClientRect();
+  return { x: r.left + r.width * 0.55, y: r.top + r.height * 0.45 };
+})()`);
+const scrollBefore = await evaluate('window.scrollY');
+const glyphBeforeZoom = m1.glyph;
+await wheelAt(zoomOverlay.x, zoomOverlay.y, -300);
+await sleep(250);
+await evaluate('window.__v5.redrawMinimap()');
+const zoomIn = await mm();
+const camIn = await camBox();
+check('2D 回放里滚轮 +1：单层相机放大，zoom 进入 1–6×',
+  zoomIn.zoom.single.zoom > 1.05 && zoomIn.zoom.single.zoom <= 6.001,
+  JSON.stringify(zoomIn.zoom.single));
+check('滚轮缩放不改变页面滚动位置',
+  Math.abs((await evaluate('window.scrollY')) - scrollBefore) <= 1,
+  `${scrollBefore} → ${await evaluate('window.scrollY')}`);
+check('滚轮缩放时相机视野确实变小',
+  (camIn[1] - camIn[0]) < (bigCam2[1] - bigCam2[0]) * 0.95,
+  `${(bigCam2[1] - bigCam2[0]).toFixed(3)} → ${(camIn[1] - camIn[0]).toFixed(3)}`);
+check('滚轮缩放不用重算箭头 / 炸弹的 CSS 尺寸',
+  zoomIn.glyph.mode === glyphBeforeZoom.mode
+  && zoomIn.glyph.arrow === glyphBeforeZoom.arrow
+  && zoomIn.glyph.bomb === glyphBeforeZoom.bomb,
+  `${JSON.stringify(glyphBeforeZoom)} → ${JSON.stringify(zoomIn.glyph)}`);
+// 放大后按住左键拖动：视角平移但不改变缩放倍率，也不把 2D 视图误收起。
+const mmDrag = async (x, y, dx, dy) => {
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1,
+  });
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved', x: x + dx, y: y + dy, button: 'left', buttons: 1,
+  });
+  await sleep(150);
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: x + dx, y: y + dy, button: 'left', buttons: 0, clickCount: 1,
+  });
+  await sleep(150);
+};
+await mmDrag(zoomOverlay.x, zoomOverlay.y, -90, -36);
+const panned = await mm();
+const camPanned = await camBox();
+const camCentre = (box) => ({ z: (box[0] + box[1]) / 2, x: (box[2] + box[3]) / 2 });
+const panBefore = camCentre(camIn);
+const panAfter = camCentre(camPanned);
+const spanBefore = camIn[1] - camIn[0];
+const spanAfter = camPanned[1] - camPanned[0];
+check('放大后按住左键拖动：相机平移、视野大小不变',
+  (Math.abs(panAfter.z - panBefore.z) > 0.05 || Math.abs(panAfter.x - panBefore.x) > 0.05)
+  && Math.abs(spanAfter - spanBefore) < 1e-6
+  && Math.abs(panned.zoom.single.zoom - zoomIn.zoom.single.zoom) < 1e-6,
+  `${JSON.stringify(panBefore)} → ${JSON.stringify(panAfter)}, spans ${spanBefore.toFixed(3)} / ${spanAfter.toFixed(3)}`);
+check('拖动不会把 2D 回放误当成点击收起',
+  panned.expanded === true, String(panned.expanded));
+await wheelAt(zoomOverlay.x, zoomOverlay.y, 300);
+await sleep(250);
+await evaluate('window.__v5.redrawMinimap()');
+const zoomOut = await mm();
+const camOut = await camBox();
+check('滚轮缩回 1× 后恢复整图取景',
+  Math.abs(zoomOut.zoom.single.zoom - 1) < 0.01
+  && camOut.every((v, i) => Math.abs(v - bigCam2[i]) < 1e-6),
+  `${JSON.stringify(zoomOut.zoom.single)} ${JSON.stringify(camOut)}`);
 
 // ── 2b. 箭头旁边的名字 + 点箭头跳转 ───────────────────────────────────────
 const hits0 = (await mm()).hits;

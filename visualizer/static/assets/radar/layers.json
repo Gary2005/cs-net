@@ -1,0 +1,17 @@
+{
+  "format": "csnet-radar-layers.v1",
+  "maps": {
+    "de_nuke": {
+      "layers": [
+        {
+          "id": "lower",
+          "crop": [494, 281, 236, 484]
+        },
+        {
+          "id": "upper",
+          "crop": [63, 281, 936, 489]
+        }
+      ]
+    }
+  }
+}

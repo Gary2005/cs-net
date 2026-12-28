@@ -537,6 +537,58 @@ body {
 }
 .mm-label-2d { display: none; }
 
+/* Nuke 双层分栏（scene.js 根据 radar/layers.json 加 `mm-layered`）。
+   宽高比由两层裁切之和 `--mm-aspect` 决定：理想高度 160px，宽度同时受父容器
+   （视口栏）宽减 28px、父容器 70% 限制，靠 aspect-ratio 自动缩高。放大态的
+   宽高由 main.js 内联覆盖。 */
+.minimap-container.mm-layered {
+  width: min(calc(160px * var(--mm-aspect, 2.4017)), calc(100% - 28px), 70%);
+  height: auto;
+  aspect-ratio: var(--mm-aspect, 2.4017);
+}
+/* 层名写在各自的 pane 左上角；分隔线和文字都不吃鼠标事件（点击仍归小地图）。 */
+.minimap-floor-labels {
+  display: none;
+  position: absolute; inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.minimap-container.mm-layered .minimap-floor-labels { display: block; }
+.minimap-container.mm-layered .minimap-label { display: none; }
+/* 放大态仍在顶部标签带右侧保留「2D 回放」，和收起按钮并排。 */
+.minimap-container.mm-layered.mm-expanded .minimap-label {
+  display: block;
+  left: auto;
+  right: 44px;
+  top: 8px;
+}
+.minimap-floor-labels::before {
+  content: "";
+  position: absolute; top: 0; bottom: 0;
+  left: var(--mm-lower-share, 20.3%);
+  width: 1px;
+  background: rgba(125, 211, 252, 0.34);
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.25);
+}
+.mm-floor-label {
+  position: absolute; top: 4px;
+  padding: 3px 6px;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 1.2px;
+  white-space: nowrap;
+  color: rgba(186, 221, 250, 0.94);
+  background: rgba(8, 14, 28, 0.84);
+  border: 1px solid rgba(120, 170, 255, 0.32);
+  border-radius: 3px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+.mm-floor-label[data-floor="lower"] { left: 5px; }
+.mm-floor-label[data-floor="upper"] { left: calc(var(--mm-lower-share, 20.3%) + 5px); }
+
 /* 放大态：视口正中一块方的 2D 回放视野。宽高由 main.js 写内联（视口短边 - 32），
    这里的 50% 只是没有 JS 时的兜底。层级压过击杀播报等视口浮层；AI 曲线和指标表
    在右栏文档流里，不受它影响。 */
@@ -560,6 +612,16 @@ body {
 .minimap-close, .minimap-zoom-hint { display: none; }
 .minimap-container.mm-expanded .minimap-close,
 .minimap-container.mm-expanded .minimap-zoom-hint { display: block; }
+.minimap-container.mm-expanded .mm-floor-label {
+  top: 8px;
+  padding: 4px 8px;
+  font-size: 10px;
+  letter-spacing: 1.6px;
+}
+.minimap-container.mm-expanded .mm-floor-label[data-floor="lower"] { left: 8px; }
+.minimap-container.mm-expanded .mm-floor-label[data-floor="upper"] {
+  left: calc(var(--mm-lower-share, 20.3%) + 8px);
+}
 .minimap-close {
   position: absolute; top: 8px; right: 8px;
   width: 26px; height: 26px; padding: 0;
@@ -1422,6 +1484,9 @@ body {
   .main-container { grid-template-columns: 1fr; }
   #left-panel { display: none; }
   .minimap-container { width: 140px; height: 140px; }
+  .minimap-container.mm-layered {
+    width: min(calc(140px * var(--mm-aspect, 2.4017)), calc(100% - 28px));
+  }
 }
 /* ═════════════════════════════════════════════════════════════════════
    cs-net-v5 新增：数据检查面板
